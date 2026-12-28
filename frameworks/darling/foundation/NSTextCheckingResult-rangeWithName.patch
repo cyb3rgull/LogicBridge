@@ -1,0 +1,73 @@
+--- a/src/NSRegularExpression.m
++++ b/src/NSRegularExpression.m
+@@ -206,6 +206,23 @@
+     return count;
+ }
+ 
++// LogicBridge: the number of a named capture group ((?<name>...)), or NSNotFound; used by
++// -[NSTextCheckingResult rangeWithName:].
++- (NSUInteger)_groupNumberForName:(NSString *)name
++{
++    URegularExpression *regexp = (URegularExpression *)_internal;
++    NSUInteger length = [name length];
++    if (regexp == NULL || length == 0 || length > 256)
++    {
++        return NSNotFound;
++    }
++    UChar buffer[256];
++    [name getCharacters:(unichar *)buffer range:NSMakeRange(0, length)];
++    UErrorCode status = 0;
++    int32_t number = uregex_groupNumberFromName(regexp, buffer, (int32_t)length, &status);
++    return U_SUCCESS(status) && number >= 0 ? (NSUInteger)number : NSNotFound;
++}
++
+ @end
+ 
+ @implementation NSRegularExpression (NSMatching)
+--- a/src/NSTextCheckingResult.m
++++ b/src/NSTextCheckingResult.m
+@@ -28,6 +28,8 @@
+ NSString * const NSTextCheckingAirlineKey = @"Airline";
+ NSString * const NSTextCheckingFlightKey = @"Flight";
+ 
++#import <objc/message.h>
++
+ @implementation NSTextCheckingResult
+ 
+ + (BOOL)supportsSecureCoding
+@@ -126,6 +128,23 @@
+     return [self retain];
+ }
+ 
++// LogicBridge: the range of a named capture group of a regular expression match (macOS 10.13);
++// {NSNotFound, 0} when there is no group of that name.
++- (NSRange)rangeWithName:(NSString *)name
++{
++    NSRegularExpression *expression = [self regularExpression];
++    NSUInteger number = NSNotFound;
++    if ([expression respondsToSelector:@selector(_groupNumberForName:)])
++    {
++        number = ((NSUInteger (*)(id, SEL, NSString *))objc_msgSend)(expression, @selector(_groupNumberForName:), name);
++    }
++    if (number == NSNotFound || number >= [self numberOfRanges])
++    {
++        return NSMakeRange(NSNotFound, 0);
++    }
++    return [self rangeAtIndex:number];
++}
++
+ 
+ @end
+ 
+diff --git a/include/Foundation/NSTextCheckingResult.h b/include/Foundation/NSTextCheckingResult.h
+index edcd734..d4a6bd7 100644
+--- a/include/Foundation/NSTextCheckingResult.h
++++ b/include/Foundation/NSTextCheckingResult.h
+@@ -61,6 +61,7 @@ typedef NS_OPTIONS(uint64_t, NSTextCheckingTypes) {
+ @property (readonly) NSUInteger numberOfRanges;
+ 
+ - (NSRange)rangeAtIndex:(NSUInteger)idx;
++- (NSRange)rangeWithName:(NSString *)name;
+ - (NSTextCheckingResult *)resultByAdjustingRangesWithOffset:(NSInteger)offset;
+ 
+ @end

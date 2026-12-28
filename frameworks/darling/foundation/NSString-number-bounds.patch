@@ -1,0 +1,55 @@
+--- a/NSString.m
++++ b/NSString.m
+@@ -6,7 +6,7 @@
+ //
+ 
+ #import <Foundation/NSString.h>
+-#include "CFOnce.h"
++#import "LBStringBuild.h"
+ 
+ #import <Foundation/NSArray.h>
+ #import <Foundation/NSCache.h>
+@@ -35,8 +35,6 @@
+ #if !DARLING_NO_LIBDISPATCH
+ #import <dispatch/dispatch.h>
+ #endif
+-#import <unicode/uchar.h>
+-#import <unicode/ucsdet.h>
+ 
+ NSString* const NSStringEncodingDetectionAllowLossyKey = @"NSStringEncodingDetectionAllowLossyKey";
+ NSString* const NSStringEncodingDetectionDisallowedEncodingsKey = @"NSStringEncodingDetectionDisallowedEncodingsKey";
+@@ -2121,10 +2119,10 @@
+     SInt32 numChars = 0;
+     SInt32 capacity = STACK_BUFFER_SIZE;
+     unichar ch;
+-    if (invertedWhitespaceSet == nil)
+-    {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
+         invertedWhitespaceSet = [[[NSCharacterSet whitespaceCharacterSet] invertedSet] retain];
+-    }
++    });
+ 
+     NSRange found = [self rangeOfCharacterFromSet:invertedWhitespaceSet];
+     if (found.location == NSNotFound)
+@@ -2133,9 +2131,9 @@
+         return NO;
+     }
+     NSUInteger index = found.location;
+-
+-    ch = [self characterAtIndex:index];
+-    while ((ch < 127 && __NSNumberSet[ch >> 3] & (1 << (ch & 7))))
++    const NSUInteger length = [self length];
++    while (index < length && (ch = [self characterAtIndex:index]) < 127 &&
++           (__NSNumberSet[ch >> 3] & (1 << (ch & 7))))
+     {
+         if (numChars >= capacity - 1)
+         {
+@@ -2152,7 +2150,6 @@
+         }
+         charPtr[numChars++] = (char)ch;
+         index++;
+-        ch = [self characterAtIndex:index];
+     }
+     charPtr[numChars++] = 0;
+     if (type == NSNumericLongValue)

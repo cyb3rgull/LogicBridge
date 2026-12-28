@@ -1,0 +1,17 @@
+3814a3815,3817
+> // The view whose drawing covers what is behind `view`: the nearest opaque view at or above it - or the nearest one
+> // with a layer of its own, whose contents the compositor blends over what is behind it (a layer-backed view does not
+> // make its ancestors draw again, as in AppKit).
+3816,3818d3818
+<     NSView *opaque = [view opaqueAncestor];
+<     if (opaque != nil)
+<         return opaque;
+3820,3821c3820,3824
+<     while ([root superview] != nil)
+<         root = [root superview];
+---
+>     for (NSView *v = view; v != nil; v = [v superview]) {
+>         root = v;
+>         if ([v isOpaque] || [v layer] != nil)
+>             return v;
+>     }

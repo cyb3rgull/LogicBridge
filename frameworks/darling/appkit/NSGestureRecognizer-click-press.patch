@@ -1,0 +1,324 @@
+--- a/AppKit/NSClickGestureRecognizer.m
++++ b/AppKit/NSClickGestureRecognizer.m
+@@ -19,21 +19,114 @@
+ 
+ #import "NSGestureRecognizer-Private.h"
+ #import <AppKit/NSClickGestureRecognizer.h>
++#import <AppKit/NSEvent.h>
++#include <math.h>
+ 
++#define EXTRA NS_EXTRA(NSClickGestureRecognizer, self)
++
++// How far, in window points, the pointer may move between a button going down
++// and coming up for it still to be a click. Provisional (the drag distance
++// AppKit's own controls use); to be checked against macOS.
++static const CGFloat kClickMovement = 4.0;
++
++static BOOL buttonInMask(NSUInteger mask, NSInteger button) {
++    return button >= 0 && button < (NSInteger) (sizeof(NSUInteger) * 8) && (mask & ((NSUInteger) 1 << button)) != 0;
++}
++
++static CGFloat distanceBetween(NSPoint a, NSPoint b) {
++    return hypot(a.x - b.x, a.y - b.y);
++}
++
++// A discrete recognizer: it ends when a button of buttonMask comes up for the
++// numberOfClicksRequired-th time in a click sequence (NSEvent's clickCount),
++// without the pointer having moved away; moving away, too many clicks or
++// another button fails it.
+ @implementation NSClickGestureRecognizer
+ 
+ + (unsigned int) _defaultDelayedEvents {
+     return _NSGestureRecognizerDelaysPrimaryMouseButtonEvents;
+ }
+ 
+-- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+-{
+-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
++- (void) _setDefaults {
++    EXTRA->_buttonMask = 1;
++    EXTRA->_numberOfClicksRequired = 1;
++    EXTRA->_numberOfTouchesRequired = 1;
++}
++
++- (instancetype) initWithTarget: (id) target action: (SEL) action {
++    if ((self = [super initWithTarget: target action: action]))
++        [self _setDefaults];
++    return self;
++}
++
++- (instancetype) initWithCoder: (NSCoder *) coder {
++    if ((self = [super initWithCoder: coder])) {
++        [self _setDefaults];
++        if ([coder containsValueForKey: @"NSClickGestureRecognizer.buttonMask"])
++            EXTRA->_buttonMask = [coder decodeIntegerForKey: @"NSClickGestureRecognizer.buttonMask"];
++        if ([coder containsValueForKey: @"NSClickGestureRecognizer.numberOfClicksRequired"])
++            EXTRA->_numberOfClicksRequired = [coder decodeIntegerForKey: @"NSClickGestureRecognizer.numberOfClicksRequired"];
++    }
++    return self;
+ }
+ 
+-- (void)forwardInvocation:(NSInvocation *)anInvocation
+-{
+-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
++- (void) dealloc {
++    NS_EXTRA_FREE(NSClickGestureRecognizer, self);
++    [super dealloc];
+ }
+ 
++- (NSUInteger) buttonMask { return EXTRA->_buttonMask; }
++- (void) setButtonMask: (NSUInteger) mask { EXTRA->_buttonMask = mask; }
++- (NSInteger) numberOfClicksRequired { return EXTRA->_numberOfClicksRequired; }
++- (void) setNumberOfClicksRequired: (NSInteger) count { EXTRA->_numberOfClicksRequired = count < 1 ? 1 : count; }
++// Darling has no touch input; the value is kept for those who read it back.
++- (NSInteger) numberOfTouchesRequired { return EXTRA->_numberOfTouchesRequired; }
++- (void) setNumberOfTouchesRequired: (NSInteger) count { EXTRA->_numberOfTouchesRequired = count; }
++
++- (void) reset {
++    EXTRA->_tracking = NO;
++    [super reset];
++}
++
++- (void) _buttonDown: (NSEvent *) event button: (NSInteger) button {
++    if ([self state] != NSGestureRecognizerStatePossible)
++        return;
++    if (!buttonInMask(EXTRA->_buttonMask, button) || (EXTRA->_tracking && button != EXTRA->_trackedButton) ||
++        [event clickCount] > EXTRA->_numberOfClicksRequired) {
++        [self setState: NSGestureRecognizerStateFailed];
++        return;
++    }
++    if (!EXTRA->_tracking || [event clickCount] <= 1)
++        EXTRA->_startLocation = [event locationInWindow];
++    EXTRA->_tracking = YES;
++    EXTRA->_trackedButton = button;
++}
++
++- (void) _buttonDragged: (NSEvent *) event button: (NSInteger) button {
++    if (EXTRA->_tracking && [self state] == NSGestureRecognizerStatePossible &&
++        distanceBetween([event locationInWindow], EXTRA->_startLocation) > kClickMovement)
++        [self setState: NSGestureRecognizerStateFailed];
++}
++
++- (void) _buttonUp: (NSEvent *) event button: (NSInteger) button {
++    if (!EXTRA->_tracking || button != EXTRA->_trackedButton || [self state] != NSGestureRecognizerStatePossible)
++        return;
++    if (distanceBetween([event locationInWindow], EXTRA->_startLocation) > kClickMovement) {
++        [self setState: NSGestureRecognizerStateFailed];
++        return;
++    }
++    if ([event clickCount] >= EXTRA->_numberOfClicksRequired)
++        [self setState: NSGestureRecognizerStateEnded];
++}
++
++- (void) mouseDown: (NSEvent *) event { [self _buttonDown: event button: 0]; }
++- (void) rightMouseDown: (NSEvent *) event { [self _buttonDown: event button: 1]; }
++- (void) otherMouseDown: (NSEvent *) event { [self _buttonDown: event button: [event buttonNumber]]; }
++- (void) mouseDragged: (NSEvent *) event { [self _buttonDragged: event button: 0]; }
++- (void) rightMouseDragged: (NSEvent *) event { [self _buttonDragged: event button: 1]; }
++- (void) otherMouseDragged: (NSEvent *) event { [self _buttonDragged: event button: [event buttonNumber]]; }
++- (void) mouseUp: (NSEvent *) event { [self _buttonUp: event button: 0]; }
++- (void) rightMouseUp: (NSEvent *) event { [self _buttonUp: event button: 1]; }
++- (void) otherMouseUp: (NSEvent *) event { [self _buttonUp: event button: [event buttonNumber]]; }
++
+ @end
+--- a/AppKit/NSPressGestureRecognizer.m
++++ b/AppKit/NSPressGestureRecognizer.m
+@@ -19,21 +19,143 @@
+ 
+ #import "NSGestureRecognizer-Private.h"
+ #import <AppKit/NSPressGestureRecognizer.h>
++#import <AppKit/NSEvent.h>
++#include <math.h>
+ 
++#define EXTRA NS_EXTRA(NSPressGestureRecognizer, self)
++
++static BOOL buttonInMask(NSUInteger mask, NSInteger button) {
++    return button >= 0 && button < (NSInteger) (sizeof(NSUInteger) * 8) && (mask & ((NSUInteger) 1 << button)) != 0;
++}
++
++static CGFloat distanceBetween(NSPoint a, NSPoint b) {
++    return hypot(a.x - b.x, a.y - b.y);
++}
++
++// A continuous recognizer: it begins once a button of buttonMask has been held
++// for minimumPressDuration without the pointer moving more than
++// allowableMovement, changes with each drag after that and ends when the button
++// comes up. Coming up early or moving away first fails it. Defaults 0.5 s and
++// 10 points as in UIKit's long press; provisional, to be checked against macOS.
+ @implementation NSPressGestureRecognizer
+ 
+ + (unsigned int) _defaultDelayedEvents {
+     return _NSGestureRecognizerDelaysPrimaryMouseButtonEvents;
+ }
+ 
+-- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+-{
+-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
++- (void) _setDefaults {
++    EXTRA->_buttonMask = 1;
++    EXTRA->_minimumPressDuration = 0.5;
++    EXTRA->_allowableMovement = 10.0;
++    EXTRA->_numberOfTouchesRequired = 1;
++}
++
++- (instancetype) initWithTarget: (id) target action: (SEL) action {
++    if ((self = [super initWithTarget: target action: action]))
++        [self _setDefaults];
++    return self;
++}
++
++- (instancetype) initWithCoder: (NSCoder *) coder {
++    if ((self = [super initWithCoder: coder])) {
++        [self _setDefaults];
++        if ([coder containsValueForKey: @"NSPressGestureRecognizer.buttonMask"])
++            EXTRA->_buttonMask = [coder decodeIntegerForKey: @"NSPressGestureRecognizer.buttonMask"];
++        if ([coder containsValueForKey: @"NSPressGestureRecognizer.minimumPressDuration"])
++            EXTRA->_minimumPressDuration = [coder decodeDoubleForKey: @"NSPressGestureRecognizer.minimumPressDuration"];
++        if ([coder containsValueForKey: @"NSPressGestureRecognizer.allowableMovement"])
++            EXTRA->_allowableMovement = [coder decodeDoubleForKey: @"NSPressGestureRecognizer.allowableMovement"];
++    }
++    return self;
++}
++
++- (void) _stopTimer {
++    [EXTRA->_timer invalidate];
++    [EXTRA->_timer release];
++    EXTRA->_timer = nil;
+ }
+ 
+-- (void)forwardInvocation:(NSInvocation *)anInvocation
+-{
+-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
++- (void) dealloc {
++    [self _stopTimer];
++    NS_EXTRA_FREE(NSPressGestureRecognizer, self);
++    [super dealloc];
+ }
+ 
++- (NSUInteger) buttonMask { return EXTRA->_buttonMask; }
++- (void) setButtonMask: (NSUInteger) mask { EXTRA->_buttonMask = mask; }
++- (NSTimeInterval) minimumPressDuration { return EXTRA->_minimumPressDuration; }
++- (void) setMinimumPressDuration: (NSTimeInterval) duration { EXTRA->_minimumPressDuration = duration; }
++- (CGFloat) allowableMovement { return EXTRA->_allowableMovement; }
++- (void) setAllowableMovement: (CGFloat) movement { EXTRA->_allowableMovement = movement; }
++// Darling has no touch input; the value is kept for those who read it back.
++- (NSInteger) numberOfTouchesRequired { return EXTRA->_numberOfTouchesRequired; }
++- (void) setNumberOfTouchesRequired: (NSInteger) count { EXTRA->_numberOfTouchesRequired = count; }
++
++- (void) reset {
++    [self _stopTimer];
++    EXTRA->_tracking = NO;
++    [super reset];
++}
++
++- (void) _pressHeld: (NSTimer *) timer {
++    [self _stopTimer];
++    if (EXTRA->_tracking && [self state] == NSGestureRecognizerStatePossible)
++        [self setState: NSGestureRecognizerStateBegan];
++}
++
++- (void) _buttonDown: (NSEvent *) event button: (NSInteger) button {
++    if (EXTRA->_tracking || [self state] != NSGestureRecognizerStatePossible || !buttonInMask(EXTRA->_buttonMask, button))
++        return;
++    EXTRA->_tracking = YES;
++    EXTRA->_trackedButton = button;
++    EXTRA->_startLocation = [event locationInWindow];
++    [self _stopTimer];
++    if (EXTRA->_minimumPressDuration <= 0) {
++        [self setState: NSGestureRecognizerStateBegan];
++        return;
++    }
++    EXTRA->_timer = [[NSTimer timerWithTimeInterval: EXTRA->_minimumPressDuration
++                                             target: self
++                                           selector: @selector(_pressHeld:)
++                                           userInfo: nil
++                                            repeats: NO] retain];
++    // Held buttons run the event-tracking mode, so the timer fires in it too.
++    [[NSRunLoop currentRunLoop] addTimer: EXTRA->_timer forMode: NSRunLoopCommonModes];
++}
++
++- (void) _buttonDragged: (NSEvent *) event button: (NSInteger) button {
++    if (!EXTRA->_tracking || button != EXTRA->_trackedButton)
++        return;
++    NSGestureRecognizerState state = [self state];
++    if (state == NSGestureRecognizerStatePossible) {
++        if (distanceBetween([event locationInWindow], EXTRA->_startLocation) > EXTRA->_allowableMovement) {
++            [self _stopTimer];
++            [self setState: NSGestureRecognizerStateFailed];
++        }
++    } else if (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged)
++        [self setState: NSGestureRecognizerStateChanged];
++}
++
++- (void) _buttonUp: (NSEvent *) event button: (NSInteger) button {
++    if (!EXTRA->_tracking || button != EXTRA->_trackedButton)
++        return;
++    [self _stopTimer];
++    EXTRA->_tracking = NO;
++    NSGestureRecognizerState state = [self state];
++    if (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged)
++        [self setState: NSGestureRecognizerStateEnded];
++    else if (state == NSGestureRecognizerStatePossible)
++        [self setState: NSGestureRecognizerStateFailed];
++}
++
++- (void) mouseDown: (NSEvent *) event { [self _buttonDown: event button: 0]; }
++- (void) rightMouseDown: (NSEvent *) event { [self _buttonDown: event button: 1]; }
++- (void) otherMouseDown: (NSEvent *) event { [self _buttonDown: event button: [event buttonNumber]]; }
++- (void) mouseDragged: (NSEvent *) event { [self _buttonDragged: event button: 0]; }
++- (void) rightMouseDragged: (NSEvent *) event { [self _buttonDragged: event button: 1]; }
++- (void) otherMouseDragged: (NSEvent *) event { [self _buttonDragged: event button: [event buttonNumber]]; }
++- (void) mouseUp: (NSEvent *) event { [self _buttonUp: event button: 0]; }
++- (void) rightMouseUp: (NSEvent *) event { [self _buttonUp: event button: 1]; }
++- (void) otherMouseUp: (NSEvent *) event { [self _buttonUp: event button: [event buttonNumber]]; }
++
+ @end
+--- a/AppKit/include/AppKit/NSClickGestureRecognizer.h
++++ b/AppKit/include/AppKit/NSClickGestureRecognizer.h
+@@ -23,6 +23,19 @@
+ #import <Foundation/Foundation.h>
+ 
+ @interface NSClickGestureRecognizer : NSGestureRecognizer <NSCoding> {
+-    NS_LEGACY_IVAR_PAD(_NSClickGestureRecognizerReserved, 40)
++    NS_LEGACY_IVAR_PAD(_NSClickGestureRecognizerReserved, 36)
++    NS_EXTRA_IVARS_BEGIN(NSClickGestureRecognizer)
++        NSUInteger _buttonMask;
++        NSInteger _numberOfClicksRequired;
++        NSInteger _numberOfTouchesRequired;
++        NSInteger _trackedButton;
++        BOOL _tracking;
++        NSPoint _startLocation;
++    NS_EXTRA_IVARS_END(NSClickGestureRecognizer)
+ }
++
++@property NSUInteger buttonMask;
++@property NSInteger numberOfClicksRequired;
++@property NSInteger numberOfTouchesRequired;
++
+ @end
+--- a/AppKit/include/AppKit/NSPressGestureRecognizer.h
++++ b/AppKit/include/AppKit/NSPressGestureRecognizer.h
+@@ -23,7 +23,22 @@
+ #import <AppKit/NSGestureRecognizer.h>
+ 
+ @interface NSPressGestureRecognizer : NSGestureRecognizer <NSCoding> {
+-    NS_LEGACY_IVAR_PAD(_NSPressGestureRecognizerReserved, 36)
++    NS_LEGACY_IVAR_PAD(_NSPressGestureRecognizerReserved, 32)
++    NS_EXTRA_IVARS_BEGIN(NSPressGestureRecognizer)
++        NSUInteger _buttonMask;
++        NSTimeInterval _minimumPressDuration;
++        CGFloat _allowableMovement;
++        NSInteger _numberOfTouchesRequired;
++        NSInteger _trackedButton;
++        BOOL _tracking;
++        NSPoint _startLocation;
++        NSTimer *_timer;
++    NS_EXTRA_IVARS_END(NSPressGestureRecognizer)
+ }
+ 
++@property NSUInteger buttonMask;
++@property NSTimeInterval minimumPressDuration;
++@property CGFloat allowableMovement;
++@property NSInteger numberOfTouchesRequired;
++
+ @end

@@ -1,0 +1,19 @@
+--- a/CALayer.m
++++ CALayer.m
+@@ -1571,11 +1571,11 @@
+         [NSException raise: NSInvalidArgumentException
+                     format: @"Cannot insert a nil sublayer"];
+     }
+-    if (index > [NS_EXTRA(CALayer, self)->_sublayers count]) {
+-        [NSException raise: NSRangeException
+-                    format: @"Sublayer index %u exceeds count %lu", index,
+-                            (unsigned long)[NS_EXTRA(CALayer, self)->_sublayers count]];
+-    }
++    // LogicBridge: an index past the end appends instead of raising. INFERRED, not verified on a Mac: Logic 12.3.1
++    // (MAGUI's MANodeView, which keeps its own running index of presented nodes) inserts a layer at index 1 into a layer
++    // without sublayers when the first track is created, and that code path works on macOS.
++    if (index > [NS_EXTRA(CALayer, self)->_sublayers count])
++        index = (unsigned int) [NS_EXTRA(CALayer, self)->_sublayers count];
+     for (CALayer *ancestor = self; ancestor != nil; ancestor = [ancestor superlayer]) {
+         if (ancestor == layer) {
+             [NSException raise: NSInvalidArgumentException

@@ -1,0 +1,27 @@
+--- a/AppKit/NSEvent.m
++++ b/AppKit/NSEvent.m
+@@ -1,3 +1,4 @@
++#include <dlfcn.h>
+ /* Copyright (c) 2006-2007 Christopher J. W. Lloyd
+                  2010 Markus Hitter <mah@jump-ing.de>
+ 
+@@ -92,8 +93,18 @@
+             break;
+         if ([localEventMonitors indexOfObjectIdenticalTo: monitor] == NSNotFound)
+             continue;
+-        if (monitor->_mask & NSEventMaskFromType([event type]))
++        if (monitor->_mask & NSEventMaskFromType([event type])) {
++            NSEvent *before = event;
+             event = monitor->_handler(event);
++            if (getenv("LB_TRACE_EVENTS") != NULL && ([before type] == NSEventTypeKeyDown || [before type] == NSEventTypeKeyUp)) {
++                // LogicBridge diagnostic: which local monitor (its block's code) took or replaced a key event.
++                Dl_info info = {0};
++                void *invoke = ((void **) monitor->_handler)[2];
++                dladdr(invoke, &info);
++                fprintf(stderr, "LB_EVENT monitor %s+0x%lx %s key event\n", (info.dli_fname && strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : (info.dli_fname ?: "?")),
++                        (unsigned long) ((char *) invoke - (char *) info.dli_fbase), event == nil ? "consumed" : event == before ? "passed" : "replaced");
++            }
++        }
+     }
+ #endif /* __BLOCKS__ */
+     return event;

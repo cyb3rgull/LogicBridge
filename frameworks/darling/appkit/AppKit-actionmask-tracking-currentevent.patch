@@ -1,0 +1,265 @@
+--- a/AppKit/NSCell.m
++++ b/AppKit/NSCell.m
+@@ -39,6 +39,8 @@
+ #import <AppKit/NSTextView.h>
+ #import <Foundation/NSLocale.h>
+ #import <Foundation/NSNumberFormatter.h>
++// LogicBridge: set when one of AppKit's own -trackMouse:inRect:ofView:untilMouseUp: runs (main thread).
++BOOL NSCellLBAppKitTrackingEntered = NO;
+ 
+ typedef NS_OPTIONS(unsigned int, NSCellAppleFlags) {
+     NSCellAppleFlagOnState              = 1u << 31,
+@@ -553,9 +555,30 @@
+     return NULL;
+ }
+ 
++// LogicBridge: the event mask -sendActionOn: sets and returns follows AppKit. A cell sends its
++// action on mouse-up until told otherwise, and its continuous state is part of the mask: the
++// periodic event for most cells, the left-mouse-dragged event for sliders (see NSSliderCell).
++// Setting a mask with that event makes the cell continuous, one without it makes it not.
++// Frameworks such as MAToolKit read the mask a cell starts with to decide whether its value
++// changes are sent while the mouse is dragged.
++static const NSInteger LBSendActionOnMaskSet = (NSInteger) 1 << 62;
++
++- (NSEventMask) _continuousActionMask {
++    return NSEventMaskPeriodic;
++}
++
+ - (NSInteger) sendActionOn: (NSInteger) mask {
+-    NSInteger old = NS_EXTRA(NSCell, self)->_sendActionOnMask;
+-    NS_EXTRA(NSCell, self)->_sendActionOnMask = mask;
++    NSEventMask continuous = [self _continuousActionMask];
++    // The stored mask carries a marker bit once set, so a new cell (all zero) reads as mouse-up.
++    NSInteger stored = NS_EXTRA(NSCell, self)->_sendActionOnMask;
++    NSInteger old = (stored & LBSendActionOnMaskSet) ? (stored & ~LBSendActionOnMaskSet) : NSEventMaskLeftMouseUp;
++    if (NS_EXTRA(NSCell, self)->_isContinuous)
++        old |= continuous;
++    BOOL isContinuous = (mask & (NSEventMaskPeriodic | NSEventMaskLeftMouseDragged)) ? YES : NO;
++    if (isContinuous)
++        mask &= ~(NSInteger) continuous;
++    NS_EXTRA(NSCell, self)->_sendActionOnMask = (mask & ~LBSendActionOnMaskSet) | LBSendActionOnMaskSet;
++    NS_EXTRA(NSCell, self)->_isContinuous = isContinuous;
+     return old;
+ }
+ 
+@@ -1300,6 +1323,7 @@
+               ofView: (NSView *) view
+         untilMouseUp: (BOOL) untilMouseUp
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     NSPoint lastPoint;
+     BOOL result = NO;
+ 
+--- a/AppKit/NSSliderCell.m
++++ b/AppKit/NSSliderCell.m
+@@ -36,6 +36,12 @@
+ 
+ @implementation NSSliderCell
+ 
++// LogicBridge: a continuous slider acts when the mouse goes down and while it is dragged
++// (see -[NSCell sendActionOn:]); a click into its track acts at once, not only on mouse-up.
++- (NSEventMask) _continuousActionMask {
++    return NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged;
++}
++
+ // LogicBridge: as on macOS, a slider cell keeps its value itself: -setDoubleValue: stores it without sending
+ // -setObjectValue:, and -setObjectValue: of a number goes through -setDoubleValue:. A subclass written against that
+ // (MAToolKit's MAMixerPannerCell: -setObjectValue: -> -setDoubleValue: -> -setValue: -> [super setDoubleValue:])
+--- a/AppKit/NSControl.m
++++ b/AppKit/NSControl.m
+@@ -39,6 +39,7 @@
+ #import "NSKeyValueBinding/NSObject+BindingSupport.h"
+ #import "NSKeyValueBinding/NSTargetBinder.h"
+ #import <objc/runtime.h>
++#include <dlfcn.h>
+ 
+ NSString *const NSControlTextDidBeginEditingNotification =
+         @"NSControlTextDidBeginEditingNotification";
+@@ -911,6 +912,31 @@
+     [_cell drawWithFrame: _bounds inView: self];
+ }
+ 
++// LogicBridge: in AppKit the cell's -trackMouse:inRect:ofView:untilMouseUp: does everything a
++// click means (next state, sending the action); -[NSControl mouseDown:] only starts it. AppKit's
++// own cells here leave that to the control below. A cell class whose tracking comes from another
++// image (MAToolKit's sliders and knobs, for example) does it itself, as on macOS, so the control
++// must not change its state or send its action a second time. Such a class that tracks through
++// AppKit's own code (by calling super) still gets what the control does for AppKit's cells.
++extern BOOL NSCellLBAppKitTrackingEntered;
++
++static BOOL cellTracksOnItsOwn(NSCell *cell) {
++    static IMP appKitTrack;
++    static void *appKitBase;
++    SEL sel = @selector(trackMouse:inRect:ofView:untilMouseUp:);
++    if (appKitTrack == NULL) {
++        Dl_info info;
++        appKitTrack = class_getMethodImplementation([NSCell class], sel);
++        if (dladdr((void *) appKitTrack, &info) != 0)
++            appKitBase = info.dli_fbase;
++    }
++    IMP imp = class_getMethodImplementation([cell class], sel);
++    if (imp == appKitTrack || appKitBase == NULL)
++        return NO;
++    Dl_info info;
++    return dladdr((void *) imp, &info) != 0 && info.dli_fbase != appKitBase;
++}
++
+ - (void) mouseDown: (NSEvent *) event {
+     [[self retain] autorelease];
+     BOOL sendAction = NO;
+@@ -929,10 +955,15 @@
+             [_cell highlight: YES withFrame: [self bounds] inView: self];
+             [self setNeedsDisplay: YES];
+ 
++            NSCellLBAppKitTrackingEntered = NO;
+             if ([_cell trackMouse: event
+                               inRect: [self bounds]
+                               ofView: self
+                         untilMouseUp: untilMouseUp]) {
++                if (!NSCellLBAppKitTrackingEntered && cellTracksOnItsOwn(_cell)) {
++                    [self setNeedsDisplay: YES];
++                    break;
++                }
+                 if ([_cell isKindOfClass: [NSButtonCell class]])
+                     [_cell setNextState];
+                 else
+--- a/AppKit/NSApplication.m
++++ b/AppKit/NSApplication.m
+@@ -2372,7 +2372,10 @@
+                 [pool release];
+     } while (nextEvent == nil && [untilDate timeIntervalSinceNow] > 0);
+ 
+-    if (nextEvent != nil) {
++    // LogicBridge: only an event taken from the queue becomes the current event, as in AppKit. A look
++    // at the next event (dequeue NO, which Logic does all the time during playback) leaves it alone:
++    // tracking loops compare the current event with the mouse-down they started from.
++    if (nextEvent != nil && dequeue) {
+         nextEvent = [nextEvent retain];
+ 
+         pthread_mutex_lock(NS_EXTRA(NSApplication, self)->_lock);
+--- a/AppKit/NSButtonCell.m
++++ b/AppKit/NSButtonCell.m
+@@ -43,6 +43,7 @@
+ #import <AppKit/NSStringDrawing.h>
+ #import <AppKit/NSWindow.h>
+ #import <Foundation/NSKeyedArchiver.h>
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ static CGFloat roundedPushHeightForControlSize(NSControlSize controlSize) {
+     switch (controlSize) {
+@@ -2262,6 +2263,7 @@
+               ofView: (NSView *) view
+         untilMouseUp: (BOOL) untilMouseUp
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     if (event == nil)
+         return NO;
+     if (!untilMouseUp)
+--- a/AppKit/NSPopUpButtonCell.m
++++ b/AppKit/NSPopUpButtonCell.m
+@@ -28,6 +28,7 @@
+ #import <AppKit/NSRaise.h>
+ #import <Foundation/NSKeyedArchiver.h>
+ #import <objc/runtime.h>
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ NSNotificationName NSPopUpButtonCellWillPopUpNotification =
+         @"NSPopUpButtonCellWillPopUpNotification";
+@@ -905,6 +906,7 @@
+               ofView: (NSView *) controlView
+         untilMouseUp: (BOOL) flag
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     NSPoint origin = [controlView bounds].origin;
+ 
+ #if 0
+--- a/AppKit/NSStepperCell.m
++++ b/AppKit/NSStepperCell.m
+@@ -26,6 +26,7 @@
+ #import <AppKit/NSStepperCell.h>
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSWindow.h>
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ @implementation NSStepperCell
+ - (void) encodeWithCoder: (NSCoder *) coder {
+@@ -145,6 +146,7 @@
+               ofView: (NSView *) controlView
+         untilMouseUp: (BOOL) untilMouseUp
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     NSPoint point;
+     double delta = 0.0;
+     NSRect trackFrame;
+--- a/AppKit/NSComboBoxCell.m
++++ b/AppKit/NSComboBoxCell.m
+@@ -25,6 +25,7 @@
+ #import <AppKit/NSRaise.h>
+ #import <AppKit/NSTableView.h>
+ #import <Foundation/NSKeyedArchiver.h>
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ @interface NSComboTableView : NSTableView
+ @end
+@@ -448,6 +449,7 @@
+               ofView: (NSView *) controlView
+         untilMouseUp: (BOOL) flag
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     NSComboBoxWindow *window;
+     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+     NSPoint origin = [controlView bounds].origin;
+--- a/AppKit/NSSearchFieldCell.m
++++ b/AppKit/NSSearchFieldCell.m
+@@ -31,6 +31,7 @@
+ #import <AppKit/NSWindow.h>
+ #import <Foundation/NSDictionary.h>
+ #import <Foundation/NSNotification.h>
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ @interface NSTextFieldCell (AquaRoundedBezel)
+ - (CGFloat) _aquaRoundedBezelHeight;
+@@ -328,6 +329,7 @@
+               ofView: (NSView *) view
+         untilMouseUp: (BOOL) untilMouseUp
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     NSPoint point = [view convertPoint: [event locationInWindow] fromView: nil];
+     NSRect cancelRect = [self cancelButtonRectForBounds: frame];
+ 
+--- a/AppKit/NSPathCell.m
++++ b/AppKit/NSPathCell.m
+@@ -4,6 +4,7 @@
+ #import <AppKit/NSPathComponentCell.h>
+ 
+ #import "AppKit/NSRaise.h"
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ @implementation NSPathCell
+ 
+@@ -193,6 +194,7 @@
+               ofView: (NSView *) controlView
+         untilMouseUp: (BOOL) untilMouseUp
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+ 
+     do {
+         NSPoint point = [controlView convertPoint: [event locationInWindow]
+--- a/AppKit/NSSegmentedControl/NSSegmentedCell.m
++++ b/AppKit/NSSegmentedControl/NSSegmentedCell.m
+@@ -28,6 +28,7 @@
+ #import <AppKit/NSWindow.h>
+ #import <AppKit/NSRaise.h>
+ #import <AppKit/NSSegmentedCell.h>
++extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+ @interface NSSegmentedCell (Private)
+ - (void) _recomputeSegmentWidths;
+@@ -938,6 +939,7 @@
+               ofView: (NSView *) controlView
+         untilMouseUp: (BOOL) flag
+ {
++    NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+     if (!NSIsEmptyRect(cellFrame))
+         _lastDrawRect = cellFrame;
+     NSPoint startPoint = [event locationInWindow];

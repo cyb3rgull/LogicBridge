@@ -1,0 +1,16 @@
+--- /tmp/NSCell.m.orig
++++ NSCell.m
+@@ -406,6 +406,13 @@
+     return NS_EXTRA(NSCell, self)->_objectValue;
+ }
+ 
++// LogicBridge: private accessor of the cell's stored contents (the object value as it was set, before any formatter),
++// named after AppKit's _contents ivar. Selector observed in MAToolKit (-[NSCell proObjectValueContents] of Logic's
++// accessibility category reads it to compare old and new values).
++- (id) _contents {
++    return NS_EXTRA(NSCell, self)->_objectValue;
++}
++
+ - (void) encodeWithCoder: (NSCoder *) coder {
+     unsigned int flags = 0;
+     unsigned int flags2 = 0;

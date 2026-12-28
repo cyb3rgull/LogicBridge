@@ -1,0 +1,44 @@
+--- a/CGGradient.m
++++ CoreGraphics/CGGradient.m
+@@ -210,20 +210,29 @@
+         }
+ 
+         checkNumberOfComponents = CGColorGetNumberOfComponents(color);
+-        if (checkNumberOfComponents != numberOfComponents) {
+-            /* Only the component count is compared; a different count is refused, as nothing converts colours. */
+-            NSLog(@"CGGradientCreateWithColors, colour %ld has %zu components "
+-                  @"but the gradient's space has %zu, and colour conversion is "
+-                  @"not implemented", (long)i, checkNumberOfComponents,
+-                  numberOfComponents);
+-            free(components);
+-            return NULL;
+-        }
+-
+         {
+             const CGFloat *copy = CGColorGetComponents(color);
+-            for (j = 0; j < numberOfComponents; j++)
+-                components[(size_t)i * numberOfComponents + j] = copy[j];
++            CGFloat *target = components + (size_t)i * numberOfComponents;
++            if (checkNumberOfComponents == numberOfComponents) {
++                for (j = 0; j < numberOfComponents; j++)
++                    target[j] = copy[j];
++            } else if (checkNumberOfComponents == 2 && numberOfComponents == 4) {
++                /* LogicBridge: a gray colour in an RGB gradient (white, alpha -> white, white, white, alpha), which is
++                   what Quartz's conversion between the device/generic gray and RGB spaces gives. */
++                target[0] = target[1] = target[2] = copy[0];
++                target[3] = copy[1];
++            } else if (checkNumberOfComponents == 4 && numberOfComponents == 2) {
++                /* RGB in a gray gradient: luminance with the Rec. 601 weights Quartz uses for device RGB -> gray. */
++                target[0] = 0.299 * copy[0] + 0.587 * copy[1] + 0.114 * copy[2];
++                target[1] = copy[3];
++            } else {
++                NSLog(@"CGGradientCreateWithColors, colour %ld has %zu components "
++                      @"but the gradient's space has %zu, and this conversion is "
++                      @"not implemented", (long)i, checkNumberOfComponents,
++                      numberOfComponents);
++                free(components);
++                return NULL;
++            }
+         }
+     }
+ 

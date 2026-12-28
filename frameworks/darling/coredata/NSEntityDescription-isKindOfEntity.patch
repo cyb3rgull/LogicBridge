@@ -1,0 +1,25 @@
+--- a/NSEntityDescription.m
++++ b/darling-cocotron/CoreData/NSEntityDescription.m
+@@ -276,6 +276,22 @@
+     return nil;
+ }
+ 
++// Whether the receiver is the given entity or one of its sub-entities. An entity from another instance of the same
++// model (the same .mom loaded twice, or a copy) counts as the same entity when names and models' entity names agree.
++- (BOOL) isKindOfEntity: (NSEntityDescription *) entity {
++    if (entity == nil)
++        return NO;
++    for (NSEntityDescription *e = self; e; e = [e superentity]) {
++        if (e == entity)
++            return YES;
++        if ([[e name] isEqualToString: [entity name]] &&
++            ([e managedObjectModel] == [entity managedObjectModel] ||
++             [[[[e managedObjectModel] entitiesByName] allKeys] isEqual: [[[entity managedObjectModel] entitiesByName] allKeys]]))
++            return YES;
++    }
++    return NO;
++}
++
+ - (BOOL) _hasBeenInstantiated {
+     return _hasBeenInstantiated;
+ }

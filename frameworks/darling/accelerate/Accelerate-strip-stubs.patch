@@ -1,0 +1,1117 @@
+diff -ru /tmp/acc-orig/vecLib/BLAS/src/BLAS.c Accelerate/vecLib/BLAS/src/BLAS.c
+--- /tmp/acc-orig/vecLib/BLAS/src/BLAS.c
++++ Accelerate/vecLib/BLAS/src/BLAS.c
+@@ -2423,11 +2423,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* cblas_scopy(void)
+ {
+     if (verbose) puts("STUB: cblas_scopy called");
+     return NULL;
+ }
++*/
+ 
+ void* cblas_sdot(void)
+ {
+@@ -2453,11 +2455,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* cblas_sgemv(void)
+ {
+     if (verbose) puts("STUB: cblas_sgemv called");
+     return NULL;
+ }
++*/
+ 
+ void* cblas_sger(void)
+ {
+diff -ru /tmp/acc-orig/vecLib/vDSP/src/vDSP.c Accelerate/vecLib/vDSP/src/vDSP.c
+--- /tmp/acc-orig/vecLib/vDSP/src/vDSP.c
++++ Accelerate/vecLib/vDSP/src/vDSP.c
+@@ -291,11 +291,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_blkman_window(void)
+ {
+     if (verbose) puts("STUB: vDSP_blkman_window called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_blkman_windowD(void)
+ {
+@@ -327,11 +329,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_create_fftsetupD(void)
+ {
+     if (verbose) puts("STUB: vDSP_create_fftsetupD called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_ctoz(void)
+@@ -341,11 +345,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_ctozD(void)
+ {
+     if (verbose) puts("STUB: vDSP_ctozD called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_deq22(void)
+@@ -383,17 +389,21 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_destroy_fftsetupD(void)
+ {
+     if (verbose) puts("STUB: vDSP_destroy_fftsetupD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_distancesq(void)
+ {
+     if (verbose) puts("STUB: vDSP_distancesq called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_distancesqD(void)
+ {
+@@ -605,47 +615,61 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zipD(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zipD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zipt(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zipt called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_ziptD(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_ziptD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zop(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zop called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zopD(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zopD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zopt(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zopt called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zoptD(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zoptD called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_fft_zrip(void)
+@@ -655,29 +679,37 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zripD(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zripD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zript(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zript called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zriptD(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zriptD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_fft_zrop(void)
+ {
+     if (verbose) puts("STUB: vDSP_fft_zrop called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_fft_zropD(void)
+ {
+@@ -793,11 +825,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_hamm_window(void)
+ {
+     if (verbose) puts("STUB: vDSP_hamm_window called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_hamm_windowD(void)
+ {
+@@ -805,17 +839,21 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_hann_window(void)
+ {
+     if (verbose) puts("STUB: vDSP_hann_window called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_hann_windowD(void)
+ {
+     if (verbose) puts("STUB: vDSP_hann_windowD called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_imgfir(void)
+ {
+@@ -823,11 +861,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_imgfirD(void)
+ {
+     if (verbose) puts("STUB: vDSP_imgfirD called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_maxmgv(void)
+@@ -943,11 +983,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_minmgvi(void)
+ {
+     if (verbose) puts("STUB: vDSP_minmgvi called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_minmgviD(void)
+ {
+@@ -987,41 +1029,53 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_mmov(void)
+ {
+     if (verbose) puts("STUB: vDSP_mmov called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_mmovD(void)
+ {
+     if (verbose) puts("STUB: vDSP_mmovD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_mmul(void)
+ {
+     if (verbose) puts("STUB: vDSP_mmul called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_mmulD(void)
+ {
+     if (verbose) puts("STUB: vDSP_mmulD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_mtrans(void)
+ {
+     if (verbose) puts("STUB: vDSP_mtrans called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_mtransD(void)
+ {
+     if (verbose) puts("STUB: vDSP_mtransD called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_mvessq(void)
+@@ -1039,11 +1093,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_normalize(void)
+ {
+     if (verbose) puts("STUB: vDSP_normalize called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_normalizeD(void)
+ {
+@@ -1051,11 +1107,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_nzcros(void)
+ {
+     if (verbose) puts("STUB: vDSP_nzcros called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_nzcrosD(void)
+ {
+@@ -1063,11 +1121,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_polar(void)
+ {
+     if (verbose) puts("STUB: vDSP_polar called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_polarD(void)
+ {
+@@ -1075,11 +1135,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_rect(void)
+ {
+     if (verbose) puts("STUB: vDSP_rect called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_rectD(void)
+ {
+@@ -1103,11 +1165,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_svdiv(void)
+ {
+     if (verbose) puts("STUB: vDSP_svdiv called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_svdivD(void)
+ {
+@@ -1231,11 +1295,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vaddD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vaddD called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vaddi(void)
+ {
+@@ -1279,11 +1345,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vasm(void)
+ {
+     if (verbose) puts("STUB: vDSP_vasm called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vasmD(void)
+ {
+@@ -1317,11 +1385,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vclipc(void)
+ {
+     if (verbose) puts("STUB: vDSP_vclipc called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vclipcD(void)
+ {
+@@ -1365,17 +1435,21 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vdbconD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vdbconD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vdist(void)
+ {
+     if (verbose) puts("STUB: vDSP_vdist called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vdistD(void)
+ {
+@@ -1451,11 +1525,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vfix16(void)
+ {
+     if (verbose) puts("STUB: vDSP_vfix16 called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vfix16D(void)
+ {
+@@ -1463,11 +1539,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vfix32(void)
+ {
+     if (verbose) puts("STUB: vDSP_vfix32 called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vfix32D(void)
+ {
+@@ -1487,11 +1565,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vfixr16(void)
+ {
+     if (verbose) puts("STUB: vDSP_vfixr16 called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vfixr16D(void)
+ {
+@@ -1499,11 +1579,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vfixr32(void)
+ {
+     if (verbose) puts("STUB: vDSP_vfixr32 called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vfixr32D(void)
+ {
+@@ -1595,11 +1677,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vflt16(void)
+ {
+     if (verbose) puts("STUB: vDSP_vflt16 called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vflt16D(void)
+ {
+@@ -1625,11 +1709,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vflt8(void)
+ {
+     if (verbose) puts("STUB: vDSP_vflt8 called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vflt8D(void)
+ {
+@@ -1691,11 +1777,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vfrac(void)
+ {
+     if (verbose) puts("STUB: vDSP_vfrac called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vfracD(void)
+ {
+@@ -1741,11 +1829,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vgenp(void)
+ {
+     if (verbose) puts("STUB: vDSP_vgenp called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vgenpD(void)
+ {
+@@ -1789,11 +1879,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vlim(void)
+ {
+     if (verbose) puts("STUB: vDSP_vlim called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vlimD(void)
+ {
+@@ -1801,11 +1893,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vlint(void)
+ {
+     if (verbose) puts("STUB: vDSP_vlint called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vlintD(void)
+ {
+@@ -1845,11 +1939,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vmaxmg(void)
+ {
+     if (verbose) puts("STUB: vDSP_vmaxmg called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vmaxmgD(void)
+ {
+@@ -1945,11 +2041,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vmulD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vmulD called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_vnabs(void)
+@@ -1997,11 +2095,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vpythg(void)
+ {
+     if (verbose) puts("STUB: vDSP_vpythg called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vpythgD(void)
+ {
+@@ -2009,11 +2109,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vqint(void)
+ {
+     if (verbose) puts("STUB: vDSP_vqint called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vqintD(void)
+ {
+@@ -2037,11 +2139,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vrampmul(void)
+ {
+     if (verbose) puts("STUB: vDSP_vrampmul called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_vrampmul2(void)
+@@ -2087,11 +2191,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vrampmuladd(void)
+ {
+     if (verbose) puts("STUB: vDSP_vrampmuladd called");
+     return NULL;
+ }
++*/
+ 
+ /*
+ void* vDSP_vrampmuladd2(void)
+@@ -2173,11 +2279,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsaddD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsaddD called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vsaddi(void)
+ {
+@@ -2209,11 +2317,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsbsm(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsbsm called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vsbsmD(void)
+ {
+@@ -2281,11 +2391,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsmsa(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsmsa called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vsmsaD(void)
+ {
+@@ -2305,11 +2417,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsmsma(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsmsma called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vsmsmaD(void)
+ {
+@@ -2325,29 +2439,37 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsmulD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsmulD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsort(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsort called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsortD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsortD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsorti(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsorti called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vsortiD(void)
+ {
+@@ -2397,11 +2519,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vsubD(void)
+ {
+     if (verbose) puts("STUB: vDSP_vsubD called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vswap(void)
+ {
+@@ -2415,11 +2539,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vswmax(void)
+ {
+     if (verbose) puts("STUB: vDSP_vswmax called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vswmaxD(void)
+ {
+@@ -2439,11 +2565,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vtabi(void)
+ {
+     if (verbose) puts("STUB: vDSP_vtabi called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vtabiD(void)
+ {
+@@ -2467,11 +2595,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_vthres(void)
+ {
+     if (verbose) puts("STUB: vDSP_vthres called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_vthresD(void)
+ {
+@@ -2515,11 +2645,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_wiener(void)
+ {
+     if (verbose) puts("STUB: vDSP_wiener called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_wienerD(void)
+ {
+@@ -2695,11 +2827,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zrvmul(void)
+ {
+     if (verbose) puts("STUB: vDSP_zrvmul called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zrvmulD(void)
+ {
+@@ -2727,11 +2861,13 @@
+ }
+ */
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_ztocD(void)
+ {
+     if (verbose) puts("STUB: vDSP_ztocD called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_ztrans(void)
+ {
+@@ -2745,11 +2881,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvabs(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvabs called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvabsD(void)
+ {
+@@ -2757,11 +2895,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvadd(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvadd called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvaddD(void)
+ {
+@@ -2769,11 +2909,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvcma(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvcma called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvcmaD(void)
+ {
+@@ -2781,11 +2923,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvcmul(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvcmul called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvcmulD(void)
+ {
+@@ -2841,17 +2985,21 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvmags(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvmags called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvmagsD(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvmagsD called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvmgsa(void)
+ {
+@@ -2915,23 +3063,29 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvphas(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvphas called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvphasD(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvphasD called");
+     return NULL;
+ }
++*/
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvsma(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvsma called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvsmaD(void)
+ {
+@@ -2951,11 +3105,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vDSP_zvzsml(void)
+ {
+     if (verbose) puts("STUB: vDSP_zvzsml called");
+     return NULL;
+ }
++*/
+ 
+ void* vDSP_zvzsmlD(void)
+ {
+diff -ru /tmp/acc-orig/vecLib/vMisc/src/libvMisc.c Accelerate/vecLib/vMisc/src/libvMisc.c
+--- /tmp/acc-orig/vecLib/vMisc/src/libvMisc.c
++++ Accelerate/vecLib/vMisc/src/libvMisc.c
+@@ -2403,11 +2403,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vfabsf(void)
+ {
+     if (verbose) puts("STUB: vfabsf called");
+     return NULL;
+ }
++*/
+ 
+ void* vfloorf(void)
+ {
+@@ -2937,11 +2939,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvexp(void)
+ {
+     if (verbose) puts("STUB: vvexp called");
+     return NULL;
+ }
++*/
+ 
+ void* vvexp2(void)
+ {
+@@ -2955,11 +2959,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvexp2f(void)
+ {
+     if (verbose) puts("STUB: vvexp2f called");
+     return NULL;
+ }
++*/
+ 
+ void* vvexp2f_(void)
+ {
+@@ -3061,11 +3067,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvfloorf(void)
+ {
+     if (verbose) puts("STUB: vvfloorf called");
+     return NULL;
+ }
++*/
+ 
+ void* vvfloorf_(void)
+ {
+@@ -3085,11 +3093,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvfmodf(void)
+ {
+     if (verbose) puts("STUB: vvfmodf called");
+     return NULL;
+ }
++*/
+ 
+ void* vvfmodf_(void)
+ {
+@@ -3121,11 +3131,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvlog(void)
+ {
+     if (verbose) puts("STUB: vvlog called");
+     return NULL;
+ }
++*/
+ 
+ void* vvlog10(void)
+ {
+@@ -3237,11 +3249,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvlogf(void)
+ {
+     if (verbose) puts("STUB: vvlogf called");
+     return NULL;
+ }
++*/
+ 
+ void* vvlogf_(void)
+ {
+@@ -3513,11 +3527,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvsqrt(void)
+ {
+     if (verbose) puts("STUB: vvsqrt called");
+     return NULL;
+ }
++*/
+ 
+ void* vvsqrt_(void)
+ {
+@@ -3525,11 +3541,13 @@
+     return NULL;
+ }
+ 
++/* LogicBridge: implemented in lb_vdsp_logicbridge.c
+ void* vvsqrtf(void)
+ {
+     if (verbose) puts("STUB: vvsqrtf called");
+     return NULL;
+ }
++*/
+ 
+ void* vvsqrtf_(void)
+ {

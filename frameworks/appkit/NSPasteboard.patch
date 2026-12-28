@@ -1,0 +1,33 @@
+--- a/NSPasteboard.m
++++ b/NSPasteboard.m
+@@ -720,6 +720,10 @@
+     if (data == nil)
+         return nil;
+ 
++    const unsigned char *bytes = [data bytes];
++    if ([data length] >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
++        return [[[NSString alloc] initWithData: [data subdataWithRange: NSMakeRange(2, [data length] - 2)]
++                                      encoding: NSUTF16LittleEndianStringEncoding] autorelease];
+     // UTF-8 is what other clients' data is read as; data that is not valid UTF-8 (what -setString:forType:
+     // stores for a type other than the string type) is read as Unicode.
+     NSString *string = [[[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] autorelease];
+@@ -838,6 +842,19 @@
+     NSStringEncoding encoding = [NSPasteboardCanonicalType(type) isEqual: NSPasteboardTypeString]
+             ? NSUTF8StringEncoding : NSUnicodeStringEncoding;
+     NSData *data = [string dataUsingEncoding: encoding];
++    // Unicode begins with its byte order mark, as on macOS. Without it an ASCII text is valid UTF-8 too and read back as its first letter
++    // (the volume "0.71" of a dragged loop as "0": its track went silent).
++    const unsigned char mark[2] = {0xFF, 0xFE};
++    if (encoding == NSUnicodeStringEncoding && data != nil && ([data length] < 2 || memcmp([data bytes], mark, 2) != 0)) {
++        size_t size = [data length] + 2;
++        unsigned char *marked = malloc(size);
++        if (marked == NULL)
++            return NO;
++        memcpy(marked, mark, 2);
++        memcpy(marked + 2, [data bytes], size - 2);
++        data = [NSData dataWithBytes: marked length: size];
++        free(marked);
++    }
+     return [self setData: data forType: type];
+ }
+ 

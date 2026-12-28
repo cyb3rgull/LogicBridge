@@ -1,0 +1,80 @@
+--- a/QuartzCore/CAShapeLayer.m
++++ b/QuartzCore/CAShapeLayer.m
+@@ -161,7 +161,12 @@
+     return NS_EXTRA(CAShapeLayer, self)->_path;
+ }
+ 
++// LogicBridge: setting what the layer already has draws nothing new (Logic sets the same focus-ring path on every
++// layout pass; redrawing it made the compositor composite the whole column again each frame).
+ - (void) setPath: (CGPathRef) path {
++    CGPathRef current = NS_EXTRA(CAShapeLayer, self)->_path;
++    if (current == path || (current != NULL && path != NULL && CGPathEqualToPath(current, path)))
++        return;
+     CGPathRef copy = path ? CGPathCreateCopy(path) : NULL;
+     if (NS_EXTRA(CAShapeLayer, self)->_path)
+         CGPathRelease(NS_EXTRA(CAShapeLayer, self)->_path);
+@@ -174,6 +179,9 @@
+ }
+ 
+ - (void) setFillColor: (CGColorRef) color {
++    CGColorRef current = NS_EXTRA(CAShapeLayer, self)->_fillColor;
++    if (current == color || (current != NULL && color != NULL && CGColorEqualToColor(current, color)))
++        return;
+     replaceColor(&NS_EXTRA(CAShapeLayer, self)->_fillColor, color);
+     [self setNeedsDisplay];
+ }
+@@ -194,6 +202,9 @@
+ }
+ 
+ - (void) setStrokeColor: (CGColorRef) color {
++    CGColorRef current = NS_EXTRA(CAShapeLayer, self)->_strokeColor;
++    if (current == color || (current != NULL && color != NULL && CGColorEqualToColor(current, color)))
++        return;
+     replaceColor(&NS_EXTRA(CAShapeLayer, self)->_strokeColor, color);
+     [self setNeedsDisplay];
+ }
+@@ -203,6 +214,8 @@
+ }
+ 
+ - (void) setStrokeStart: (CGFloat) value {
++    if (NS_EXTRA(CAShapeLayer, self)->_strokeStart == value)
++        return;
+     NS_EXTRA(CAShapeLayer, self)->_strokeStart = value;
+     [self setNeedsDisplay];
+ }
+@@ -212,6 +225,8 @@
+ }
+ 
+ - (void) setStrokeEnd: (CGFloat) value {
++    if (NS_EXTRA(CAShapeLayer, self)->_strokeEnd == value)
++        return;
+     NS_EXTRA(CAShapeLayer, self)->_strokeEnd = value;
+     [self setNeedsDisplay];
+ }
+@@ -221,6 +236,8 @@
+ }
+ 
+ - (void) setLineWidth: (CGFloat) value {
++    if (NS_EXTRA(CAShapeLayer, self)->_lineWidth == value)
++        return;
+     NS_EXTRA(CAShapeLayer, self)->_lineWidth = value;
+     [self setNeedsDisplay];
+ }
+@@ -230,6 +247,8 @@
+ }
+ 
+ - (void) setMiterLimit: (CGFloat) value {
++    if (NS_EXTRA(CAShapeLayer, self)->_miterLimit == value)
++        return;
+     NS_EXTRA(CAShapeLayer, self)->_miterLimit = value;
+     [self setNeedsDisplay];
+ }
+@@ -261,6 +280,8 @@
+ }
+ 
+ - (void) setLineDashPhase: (CGFloat) value {
++    if (NS_EXTRA(CAShapeLayer, self)->_lineDashPhase == value)
++        return;
+     NS_EXTRA(CAShapeLayer, self)->_lineDashPhase = value;
+     [self setNeedsDisplay];
+ }

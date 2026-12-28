@@ -1,0 +1,67 @@
+--- a/NSTabView.m
++++ b/NSTabView.m
+@@ -303,6 +303,10 @@
+     for (i = 0; i < count; i++)
+         total += [self _tabWidthAtIndex: i];
+ 
++    // LogicBridge (R567): long labels (Portuguese) move together, so that none is cut off at the edge
++    if (total > bounds.size.width && count > 0)
++        total = MAX(bounds.size.width, total - count * (NSTabViewTabPadding - 8));
++
+     return NSMakeRect(round((bounds.size.width - total) / 2), NSTabViewStripTop[z], total, NSTabViewStripHeight[z]);
+ }
+ 
+@@ -562,7 +566,11 @@
+                 [[item view] setFrame: [self contentRect]];
+             }
+             [self setNeedsDisplay: YES];
++            // A binding of the selected index follows (LogicBridge R562): the Drum Kit Designer chooses the tabs of its Edit panel here and
++            // reads the choice back through the binding; without it Crash and Kick kept the tabs of the Toms.
++            [self willChangeValueForKey: @"selectedIndex"];
+             _selectedItem = item;
++            [self didChangeValueForKey: @"selectedIndex"];
+ 
+             if ([item initialFirstResponder])
+                 [[self window]
+@@ -607,12 +615,15 @@
+ - (NSRect) rectForItemBorderAtIndex: (unsigned) index {
+     NSRect strip = [self _stripRect];
+     NSUInteger i;
+-    CGFloat x = strip.origin.x;
+-
++    CGFloat x = strip.origin.x, all = 0, less;
++
++    for (i = 0; i < [_items count]; i++)
++        all += [self _tabWidthAtIndex: i];
++    less = [_items count] > 0 ? (all - strip.size.width) / [_items count] : 0;
+     for (i = 0; i < index && i < [_items count]; i++)
+-        x += [self _tabWidthAtIndex: i];
+-
+-    return NSMakeRect(x, strip.origin.y, [self _tabWidthAtIndex: index], strip.size.height);
++        x += [self _tabWidthAtIndex: i] - less;
++
++    return NSMakeRect(x, strip.origin.y, [self _tabWidthAtIndex: index] - less, strip.size.height);
+ }
+ 
+ - (void) drawRect: (NSRect) rect {
+@@ -654,7 +665,7 @@
+     }
+ 
+     case NSNoTabsBezelBorder:
+-        NSDrawButton([self rectForBorder], rect);
++        [style drawTabViewBoxInRect: [self rectForBorder]];
+         break;
+ 
+     case NSNoTabsLineBorder:
+@@ -663,10 +674,7 @@
+         break;
+ 
+     case NSNoTabsNoBorder:
+-        if (_drawsBackground) {
+-            [[NSColor controlColor] setFill];
+-            NSRectFill([self rectForBorder]);
+-        }
++        // The background of a view without tabs and border is that of what it stands in: macOS shows no box here.
+         break;
+ 
+     default:

@@ -1,0 +1,174 @@
+--- a/NSOutlineView.m
++++ b/NSOutlineView.m
+@@ -102,6 +102,16 @@
+ - (NSArray *) _itemsAtRows: (NSIndexSet *) rows;
+ @end
+ 
++@interface NSTableView (LBRowHeights)
++- (CGFloat) _effectiveRowHeight;
++- (NSRect) _spacedFrameOfCellAtColumn: (NSInteger) column row: (NSInteger) row;
++@end
++
++extern NSRect LBTableRectOfRow(NSTableView *self, NSInteger row);
++extern NSRange LBTableRowsInRect(NSTableView *self, NSRect rect);
++extern NSInteger LBTableRowAtPoint(NSTableView *self, NSPoint point);
++extern NSRect LBTableSpacedFrame(NSTableView *self, NSInteger column, NSInteger row);
++
+ @implementation NSOutlineView
+ 
+ + (void) initialize {
+@@ -259,10 +269,11 @@
+         _markerCell = [[NSButtonCell alloc] initImageCell: nil];
+         [_markerCell setBezelStyle: NSDisclosureBezelStyle];
+ 
+-        [self setIndentationPerLevel: _standardRowHeight]; // square it off
++        // The archive holds what differs from the defaults (16 points, and the column of the outline fits its items).
++        [self setIndentationPerLevel: [keyed containsValueForKey: @"NSOutlineViewIndentationPerLevelKey"] ? [keyed decodeDoubleForKey: @"NSOutlineViewIndentationPerLevelKey"] : 16];
+ 
+         [self setIndentationMarkerFollowsCell: YES];
+-        [self setAutoresizesOutlineColumn: YES];
++        [self setAutoresizesOutlineColumn: ![keyed containsValueForKey: @"NSOutlineViewAutoresizesOutlineColumnKey"] || [keyed decodeBoolForKey: @"NSOutlineViewAutoresizesOutlineColumnKey"]];
+         [self setAutosaveExpandedItems: NO];
+ 
+         NS_EXTRA(NSOutlineView, self)->_editingCellPadding = 10.0;
+@@ -533,6 +544,10 @@
+ }
+ 
+ - (void) _tightenUpColumn: (NSTableColumn *) column forItem: (id) item {
++    // The width of a column of views is not that of the cells nobody uses here; it also pushed the other columns out of sight. (Logic's key commands: the
++    // commands took the whole width, the keys were cut off.)
++    if ([self _delegateMakesCellViews])
++        return;
+     CGFloat minWidth = [column width], width;
+     NSInteger rootLevel = [self levelForItem: item];
+     NSInteger i = [self rowForItem: item] + 1,
+@@ -703,7 +718,25 @@
+     CGFloat result = height(_delegate, @selector(outlineView:heightOfRowByItem:), self, [self itemAtRow: row]);
+     if (getenv("LB_TRACE_ROWHEIGHT") != NULL)
+         fprintf(stderr, "LB_ROWHEIGHT %s %p row %ld height %g\n", object_getClassName(self), self, (long) row, result);
+-    return result;
++    // Less than nothing stands for the height of the table's rows: the list of the project chooser says -1 for all rows but its spacers.
++    return result < 0 ? [self _effectiveRowHeight] : result;
++}
++
++// Rows of different heights: past the companion's quick path for tables, which asks only for -tableView:heightOfRow:.
++- (NSRect) rectOfRow: (NSInteger) row {
++    return [self _delegateGivesRowHeights] ? LBTableRectOfRow(self, row) : [super rectOfRow: row];
++}
++
++- (NSRange) rowsInRect: (NSRect) rect {
++    return [self _delegateGivesRowHeights] ? LBTableRowsInRect(self, rect) : [super rowsInRect: rect];
++}
++
++- (NSInteger) rowAtPoint: (NSPoint) point {
++    return [self _delegateGivesRowHeights] ? LBTableRowAtPoint(self, point) : [super rowAtPoint: point];
++}
++
++- (NSRect) _spacedFrameOfCellAtColumn: (NSInteger) column row: (NSInteger) row {
++    return [self _delegateGivesRowHeights] ? LBTableSpacedFrame(self, column, row) : [super _spacedFrameOfCellAtColumn: column row: row];
+ }
+ 
+ - (void) noteNumberOfRowsChanged {
+@@ -1084,21 +1117,27 @@
+     return NS_EXTRA(NSOutlineView, self)->_numberOfCachedRows;
+ }
+ 
+-// The rectangle the disclosure triangle draws in.
++// LogicBridge (R562): how far the item of a row is indented. An outline view of the application can say so itself: Logic's inspectors move the items
++// that have children.
++- (CGFloat) _indentationForRow: (NSInteger) row withLevel: (NSInteger) level isSourceListGroupRow: (BOOL) groupRow {
++    return level * NS_EXTRA(NSOutlineView, self)->_indentationPerLevel;
++}
++
++- (CGFloat) _lbIndentationOfRow: (NSInteger) row {
++    return [self _indentationForRow: row withLevel: [self levelForRow: row] isSourceListGroupRow: NO];
++}
++
++// The rectangle the disclosure triangle draws in: the one a click on it is looked for in (-frameOfOutlineCellAtRow:), as high as the cell. It was as
++// wide as the indentation per level, which is 1 point in Logic's inspectors.
+ - (NSRect) _drawingFrameOfOutlineCellAtRow: (NSInteger) row {
+     NSInteger column =
+             [_tableColumns indexOfObjectIdenticalTo: _outlineTableColumn];
+     NSRect result = [super _drawingFrameOfCellAtColumn: column row: row];
+-    NSInteger level = [self levelForRow: row];
+-    CGFloat indentPixels = level * NS_EXTRA(NSOutlineView, self)->_indentationPerLevel;
+-
+-    result.size.width = indentPixels;
+-
++
++    result.origin.x = NSMinX([self rectOfColumn: column]) + 6;
+     if (NS_EXTRA(NSOutlineView, self)->_indentationMarkerFollowsCell)
+-        result.origin.x += result.size.width;
+-
+-    result.size.width = NS_EXTRA(NSOutlineView, self)->_indentationPerLevel;
+-
++        result.origin.x += [self _lbIndentationOfRow: row];
++    result.size.width = 12;
+     return result;
+ }
+ 
+@@ -1121,7 +1160,7 @@
+ 
+     result.origin.x = NSMinX([self rectOfColumn: column]) + 6;
+     if (NS_EXTRA(NSOutlineView, self)->_indentationMarkerFollowsCell)
+-        result.origin.x += [self levelForRow: row] * NS_EXTRA(NSOutlineView, self)->_indentationPerLevel;
++        result.origin.x += [self _lbIndentationOfRow: row];
+     result.origin.y = NSMinY(cell);
+     result.size = NSMakeSize(12, NSHeight(cell) - (_intercellSpacing.height > 0 ? 1 : 0));
+     return result;
+@@ -1137,8 +1176,9 @@
+     if (tableColumn == _outlineTableColumn) {
+         NSCell *dataCell = [self _dataCellForTableColumn: tableColumn row: row fromDelegate: NULL];
+         CGFloat colMaxX = NSMaxX(cellRect);
+-        CGFloat indentPixels = [self levelForRow: row] * NS_EXTRA(NSOutlineView, self)->_indentationPerLevel;
+-        CGFloat inset = (indentPixels + _standardRowHeight) + _intercellSpacing.width;
++        // The marker's area is 16 points wide, as -frameOfCellAtColumn:row: has it. (It was the row's height: 25 points in Logic's inspectors, whose
++        // names had no room, "Transpo...".)
++        CGFloat inset = [self _lbIndentationOfRow: row] + 16;
+         CGFloat availableWidth = MAX(0.0, cellRect.size.width - inset);
+         CGFloat cellWidth;
+ 
+@@ -1207,7 +1247,7 @@
+     if (tableColumn != nil && tableColumn == _outlineTableColumn && !NSIsEmptyRect(frame) &&
+         ([self _delegateMakesCellViews] ||
+          [self _objectValueForTableColumn: tableColumn byItem: [self itemAtRow: row]] != nil)) {
+-        CGFloat inset = 16 + [self levelForRow: row] * NS_EXTRA(NSOutlineView, self)->_indentationPerLevel;
++        CGFloat inset = 16 + [self _lbIndentationOfRow: row];
+ 
+         frame.origin.x += inset;
+         frame.size.width -= inset;
+@@ -1264,6 +1304,12 @@
+ }
+ 
+ - (void) drawGridInClipRect: (NSRect) clipRect {
++    // LogicBridge: the grid is that of the table alone. The dotted lines from item to item belong to the trees of Windows 95; no outline of
++    // macOS has them (in Logic's Project Audio they ran through every name), and drawing them asked for every item each time.
++    static int tree = -1;
++    if (tree < 0) tree = getenv("LB_OUTLINE_TREE_LINES") != NULL;
++    if (!tree) { [super drawGridInClipRect: clipRect]; return; }
++
+     // this doesn't look right at all when the indentation marker isn't set to
+     // follow the cell
+     NSGraphicsStyle *style = [self graphicsStyle];
+@@ -1670,16 +1716,18 @@
+         [super _establishBindingsWithDestinationIfUnbound: destination];
+         return;
+     }
+-    if ([[self _allUsedBinders] count] == 0) {
++    if ([self _binderForBinding: @"content"] == nil) { // (as in the table view)
+         [self bind: @"content"
+                    toObject: destination
+                 withKeyPath: @"arrangedObjects"
+                     options: nil];
+-        [self bind: @"sortDescriptors"
++        if ([self _binderForBinding: @"sortDescriptors"] == nil)
++            [self bind: @"sortDescriptors"
+                    toObject: destination
+                 withKeyPath: @"sortDescriptors"
+                     options: nil];
+-        [self bind: @"selectionIndexPaths"
++        if ([self _binderForBinding: @"selectionIndexPaths"] == nil)
++            [self bind: @"selectionIndexPaths"
+                    toObject: destination
+                 withKeyPath: @"selectionIndexPaths"
+                     options: nil];

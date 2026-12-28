@@ -1,0 +1,355 @@
+diff --git a/QuartzCore/CALayerContext.m b/QuartzCore/CALayerContext.m
+index 6c13a13..d21e4a3 100644
+--- a/QuartzCore/CALayerContext.m
++++ b/QuartzCore/CALayerContext.m
+@@ -33,6 +33,13 @@ static void UpdateSubwindowEDRContent(CALayer *layer, CGSubWindow *subwindow) {
+         UpdateSubwindowEDRContent(child, subwindow);
+ }
+ 
++@interface CARenderer (LBSoftware)
++- (void) _renderInSoftwareContext: (CGContextRef) context;
++@end
++@interface NSObject (LBSoftwareSubWindow)
++- (void) setSoftwareContents: (id) image;
++@end
++
+ @implementation CALayerContext
+ 
+ @synthesize glContext = _glContext;
+@@ -55,19 +62,21 @@ static void UpdateSubwindowEDRContent(CALayer *layer, CGSubWindow *subwindow) {
+     };
+     GLint numberOfVirtualScreens;
+ 
++    // LogicBridge: without an OpenGL renderer the context composites in software (see -_softwareRender).
+     error = CGLChoosePixelFormat(attributes, &_pixelFormat, &numberOfVirtualScreens);
+     if (error != kCGLNoError) {
+-        NSLog(@"CGLChoosePixelFormat failed with %d", error);
+-        [self release];
+-        return nil;
+-    }
+-
+-    if ((error = CGLCreateContext(_pixelFormat, NULL, &_glContext)) !=
+-        kCGLNoError) {
+-        NSLog(@"CGLCreateContext failed with %d in %s %d", error, __FILE__,
+-              __LINE__);
+-        [self release];
+-        return nil;
++        static BOOL logged;
++        if (!logged) {
++            logged = YES;
++            NSLog(@"CALayerContext: no OpenGL renderer (CGLChoosePixelFormat %d), compositing layers in software", error);
++        }
++        _pixelFormat = NULL;
++        _glContext = NULL;
++        _software = YES;
++    } else if ((error = CGLCreateContext(_pixelFormat, NULL, &_glContext)) != kCGLNoError) {
++        NSLog(@"CGLCreateContext failed with %d in %s %d, compositing layers in software", error, __FILE__, __LINE__);
++        _glContext = NULL;
++        _software = YES;
+     }
+ 
+     _frame = rect;
+@@ -108,7 +117,7 @@ static void UpdateSubwindowEDRContent(CALayer *layer, CGSubWindow *subwindow) {
+     [_subwindow setFrame: _frame];
+ 
+     // The tree may have been set up before there was anything to draw it on.
+-    if (_layer != nil && _cglWindow != NULL)
++    if (_layer != nil && (_cglWindow != NULL || _software))
+         [self startTimerIfNeeded];
+ }
+ 
+@@ -119,7 +128,7 @@ static void UpdateSubwindowEDRContent(CALayer *layer, CGSubWindow *subwindow) {
+     [_subwindow setClipRect: _clipRect];
+ 
+     // The crop applies with the next frame.
+-    if (_layer != nil && _cglWindow != NULL)
++    if (_layer != nil && (_cglWindow != NULL || _software))
+         [self startTimerIfNeeded];
+ }
+ 
+@@ -187,7 +196,7 @@ static void UpdateSubwindowEDRContent(CALayer *layer, CGSubWindow *subwindow) {
+                                                  selector: @selector(backdropDidChange:)
+                                                      name: CGSubWindowBackdropDidChangeNotification
+                                                    object: _subwindow];
+-    _cglWindow = CGLGetWindowForContext(_glContext, [_subwindow nativeWindow]);
++    _cglWindow = _software ? NULL : CGLGetWindowForContext(_glContext, [_subwindow nativeWindow]);
+     _ownsCglWindow = _cglWindow != NULL;
+     _swapInterval = -1;
+ 
+@@ -252,7 +261,7 @@ static GLint metalLayerSwapInterval(CALayer *layer);
+ // window's own drawable (see -[CGSubWindow sharedCGLWindow]); switch to it, or
+ // back to the subwindow's, as that changes.
+ - (void) updateDrawable {
+-    if (_subwindow == nil)
++    if (_subwindow == nil || _software)
+         return;
+ 
+     GLint interval = _layer != nil ? metalLayerSwapInterval(_layer) : -1;
+@@ -339,7 +348,37 @@ static BOOL drawableSizes(CGSubWindow *subwindow, CGSize size, GLint *width,
+     }
+ }
+ 
++// LogicBridge: the software path of -renderLayerTree:. The picture covers the context's frame, in points.
++- (void) _softwareRender {
++    if (_subwindow == nil || _hidden || ![NSThread isMainThread])
++        return;
++    if (![_subwindow respondsToSelector: @selector(setSoftwareContents:)])
++        return;
++    if (!isfinite(_frame.size.width) || !isfinite(_frame.size.height))
++        return;
++    size_t width = ceil(_frame.size.width), height = ceil(_frame.size.height);
++    if (width == 0 || height == 0 || width > 16384 || height > 16384)
++        return;
++
++    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, colorSpace,
++                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
++    CGColorSpaceRelease(colorSpace);
++    if (context == NULL)
++        return;
++    CGContextClearRect(context, CGRectMake(0, 0, width, height));
++    [_renderer _renderInSoftwareContext: context];
++    CGImageRef image = CGBitmapContextCreateImage(context);
++    CGContextRelease(context);
++    [(id) _subwindow setSoftwareContents: (id) image];
++    CGImageRelease(image);
++}
++
+ - (void) renderLayerTree: (CALayer *) layer {
++    if (_software) {
++        [self _softwareRender];
++        return;
++    }
+     // A backend that presents on its own thread cannot be rendered into from
+     // another one.
+     if ([_subwindow requiresMainThreadPresentation] && ![NSThread isMainThread])
+@@ -461,7 +500,7 @@ static BOOL drawableSizes(CGSubWindow *subwindow, CGSize size, GLint *width,
+     [self updateDrawable];
+     // Without a window surface, attaching would leave the context without a
+     // drawable and the tree would be drawn into nothing.
+-    if (_layer == nil || _cglWindow == NULL)
++    if (_layer == nil || (_cglWindow == NULL && !_software))
+         return;
+     [self renderLayer: _layer];
+ }
+@@ -586,6 +625,12 @@ static GLint metalLayerSwapInterval(CALayer *layer) {
+ }
+ 
+ - (void) flush {
++    // LogicBridge: the software picture was handed over in -_softwareRender; the subwindow presents it.
++    if (_software) {
++        if ([NSThread isMainThread])
++            [_subwindow flush];
++        return;
++    }
+     if (_cglWindow == NULL)
+         return;
+ 
+diff --git a/QuartzCore/CARenderer.m b/QuartzCore/CARenderer.m
+index d9179ff..b1abbda 100644
+--- a/QuartzCore/CARenderer.m
++++ b/QuartzCore/CARenderer.m
+@@ -1900,6 +1900,189 @@ static void displayLayerTreeIfNeeded(CALayer *layer) {
+     glFlush();
+ }
+ 
++// ---------------------------------------------------------------------------------------------------------------------
++// LogicBridge: software compositing. Where the platform has no OpenGL for the layer context (CGL reports no renderer),
++// the tree is drawn with CoreGraphics instead, with the geometry, ordering, clipping and animation values of
++// -_renderLayer: above. Not drawn in software: layers that draw themselves with OpenGL or Metal (CAOpenGLLayer,
++// CAMetalLayer), IOSurface contents, masks, shadows, filters, contentsCenter (nine-part stretching) and the
++// perspective part of 3D transforms (the affine part is applied).
++static CGAffineTransform softAffine(CATransform3D t) {
++    return CGAffineTransformMake(t.m11, t.m12, t.m21, t.m22, t.m41, t.m42);
++}
++
++static void softAddRoundedRect(CGContextRef context, CGRect r, CGFloat radius) {
++    radius = MIN(radius, MIN(r.size.width, r.size.height) / 2);
++    if (!(radius > 0)) {
++        CGContextAddRect(context, r);
++        return;
++    }
++    CGFloat minX = CGRectGetMinX(r), maxX = CGRectGetMaxX(r), minY = CGRectGetMinY(r), maxY = CGRectGetMaxY(r);
++    CGContextMoveToPoint(context, minX + radius, minY);
++    CGContextAddArcToPoint(context, maxX, minY, maxX, maxY, radius);
++    CGContextAddArcToPoint(context, maxX, maxY, minX, maxY, radius);
++    CGContextAddArcToPoint(context, minX, maxY, minX, minY, radius);
++    CGContextAddArcToPoint(context, minX, minY, maxX, minY, radius);
++    CGContextClosePath(context);
++}
++
++- (void) _softRenderLayer: (CALayer *) layer
++              currentTime: (CFTimeInterval) currentTime
++            parentOpacity: (CGFloat) parentOpacity
++            parentFlipped: (BOOL) parentFlipped
++                  context: (CGContextRef) context
++                    depth: (int) depth
++{
++    if (layer.hidden || depth > 512)
++        return;
++
++    CGPoint anchorPoint = interpolatePointInLayerKey(layer, @"anchorPoint", currentTime);
++    CGPoint position = interpolatePointInLayerKey(layer, @"position", currentTime);
++    CGRect bounds = interpolateRectInLayerKey(layer, @"bounds", currentTime);
++    CGFloat opacity = interpolateFloatInLayerKey(layer, @"opacity", currentTime) * parentOpacity;
++
++    if (opacity <= 0)
++        return;
++    if (opacity > 1)
++        opacity = 1;
++
++    CGContextSaveGState(context);
++    CGContextTranslateCTM(context, position.x, position.y);
++    CATransform3D transform = layer.transform;
++    if (!CATransform3DIsIdentity(transform))
++        CGContextConcatCTM(context, softAffine(transform));
++    CGContextTranslateCTM(context, -bounds.size.width * anchorPoint.x, -bounds.size.height * anchorPoint.y);
++
++    BOOL flipped = parentFlipped;
++    if (layer.geometryFlipped) {
++        CGContextTranslateCTM(context, 0, bounds.size.height);
++        CGContextScaleCTM(context, 1, -1);
++        flipped = !flipped;
++    }
++
++    BOOL isTransformLayer = [layer isKindOfClass: [CATransformLayer class]];
++    BOOL masks = layer.masksToBounds && !isTransformLayer;
++    CGRect local = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
++    CGFloat radius = layer.maskedCorners != 0 ? layer.cornerRadius : 0;
++
++    if (masks) {
++        if (!(bounds.size.width > 0 && bounds.size.height > 0)) {
++            CGContextRestoreGState(context);
++            return;
++        }
++        CGContextBeginPath(context);
++        softAddRoundedRect(context, local, radius);
++        CGContextClip(context);
++    }
++
++    if (!isTransformLayer) {
++        CGColorRef background = layer.backgroundColor;
++        if (background != NULL && CGColorGetAlpha(background) > 0) {
++            CGContextSetAlpha(context, opacity);
++            CGContextSetFillColorWithColor(context, background);
++            CGContextBeginPath(context);
++            softAddRoundedRect(context, local, radius);
++            CGContextFillPath(context);
++        }
++
++        CGRect rect = local;
++        id contents = [layer _contentsForRendering: &rect];
++        if (contents != nil && isCGImage(contents)) {
++            CGImageRef image = (CGImageRef) contents;
++            size_t pixelsWide = CGImageGetWidth(image), pixelsHigh = CGImageGetHeight(image);
++            CGRect part = interpolateRectInLayerKey(layer, @"contentsRect", currentTime);
++            CGFloat scale = layer.contentsScale > 0 ? layer.contentsScale : 1;
++            CGSize partSize = CGSizeMake(fabs(part.size.width) * pixelsWide / scale,
++                                         fabs(part.size.height) * pixelsHigh / scale);
++            rect = contentsRectForGravity(layer.contentsGravity, rect, partSize);
++
++            // The part's y = 0 is the image edge at the bounds origin: the bottom of the image, or its top when the
++            // layer's coordinates are flipped on screen. A CGImage is cropped in pixels from its top left.
++            CGImageRef drawn = image;
++            if (!CGRectEqualToRect(part, CGRectMake(0, 0, 1, 1)) && pixelsWide > 0 && pixelsHigh > 0) {
++                part = CGRectIntersection(CGRectStandardize(part), CGRectMake(0, 0, 1, 1));
++                if (!CGRectIsNull(part) && part.size.width > 0 && part.size.height > 0) {
++                    CGFloat top = flipped ? part.origin.y : 1 - part.origin.y - part.size.height;
++                    drawn = CGImageCreateWithImageInRect(image, CGRectMake(part.origin.x * pixelsWide, top * pixelsHigh,
++                                                                           part.size.width * pixelsWide,
++                                                                           part.size.height * pixelsHigh));
++                } else {
++                    drawn = NULL;
++                }
++            }
++            if (drawn != NULL && rect.size.width > 0 && rect.size.height > 0) {
++                CGContextSaveGState(context);
++                CGContextSetAlpha(context, opacity);
++                NSString *filter = rect.size.width > partSize.width ? layer.magnificationFilter : layer.minificationFilter;
++                CGContextSetInterpolationQuality(context, [filter isEqualToString: kCAFilterNearest]
++                                                                  ? kCGInterpolationNone : kCGInterpolationDefault);
++                // The image stays upright on screen whichever way the layer's coordinates run.
++                if (flipped) {
++                    CGContextTranslateCTM(context, 0, 2 * rect.origin.y + rect.size.height);
++                    CGContextScaleCTM(context, 1, -1);
++                }
++                CGContextDrawImage(context, rect, drawn);
++                CGContextRestoreGState(context);
++            }
++            if (drawn != image)
++                CGImageRelease(drawn);
++        } else if (contents != nil) {
++            logSkippedContents(contents, "-[CARenderer _softRenderLayer:]");
++        }
++    }
++
++    CGContextSaveGState(context);
++    CATransform3D sublayerTransform = layer.sublayerTransform;
++    if (!CATransform3DIsIdentity(sublayerTransform)) {
++        CGFloat ax = bounds.size.width * anchorPoint.x, ay = bounds.size.height * anchorPoint.y;
++        CGContextTranslateCTM(context, ax, ay);
++        CGContextConcatCTM(context, softAffine(sublayerTransform));
++        CGContextTranslateCTM(context, -ax, -ay);
++    }
++    CGContextTranslateCTM(context, -bounds.origin.x, -bounds.origin.y);
++    for (CALayer *child in sublayersBackToFront(layer, currentTime))
++        [self _softRenderLayer: child
++                   currentTime: currentTime
++                 parentOpacity: opacity
++                 parentFlipped: flipped
++                       context: context
++                         depth: depth + 1];
++    CGContextRestoreGState(context);
++
++    // The border covers the sublayers.
++    CGFloat borderWidth = layer.borderWidth;
++    CGColorRef borderColor = layer.borderColor;
++    if (!isTransformLayer && borderWidth > 0 && borderColor != NULL && CGColorGetAlpha(borderColor) > 0) {
++        CGRect inner = CGRectInset(local, borderWidth / 2, borderWidth / 2);
++        if (inner.size.width > 0 && inner.size.height > 0) {
++            CGContextSetAlpha(context, opacity);
++            CGContextSetStrokeColorWithColor(context, borderColor);
++            CGContextSetLineWidth(context, borderWidth);
++            CGContextBeginPath(context);
++            softAddRoundedRect(context, inner, MAX(0, radius - borderWidth / 2));
++            CGContextStrokePath(context);
++        }
++    }
++
++    CGContextRestoreGState(context);
++}
++
++// Draws the tree into a bitmap context whose coordinates are those of the root layer's superlayer (y up), cleared to
++// transparent first: the caller blends the result over whatever is beneath the layers.
++- (void) _renderInSoftwareContext: (CGContextRef) context {
++    CALayer *root = NS_EXTRA(CARenderer, self)->_rootLayer;
++    [root layoutIfNeeded];
++    displayLayerTreeIfNeeded(root);
++
++    CGContextSaveGState(context);
++    [self _softRenderLayer: root
++               currentTime: CACurrentMediaTime()
++             parentOpacity: 1.0
++             parentFlipped: [root.superlayer contentsAreFlipped]
++                   context: context
++                     depth: 0];
++    CGContextRestoreGState(context);
++}
++
+ - (void) endFrame {
+ }
+ 
+diff --git a/QuartzCore/include/QuartzCore/CALayerContext.h b/QuartzCore/include/QuartzCore/CALayerContext.h
+index a5691ce..9273c7d 100644
+--- a/QuartzCore/include/QuartzCore/CALayerContext.h
++++ b/QuartzCore/include/QuartzCore/CALayerContext.h
+@@ -26,6 +26,9 @@
+     // The swap interval last set for the Metal layers in the tree, or -1.
+     GLint _swapInterval;
+     BOOL _renderInProgress;
++    // LogicBridge: no OpenGL for this context; the tree is composited with CoreGraphics and handed to the
++    // subwindow as an image (-setSoftwareContents:).
++    BOOL _software;
+ }
+ 
+ @property(readonly) CGLContextObj glContext;

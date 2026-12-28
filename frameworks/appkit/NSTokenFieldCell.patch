@@ -1,0 +1,28 @@
+--- a/NSTokenFieldCell.m
++++ b/NSTokenFieldCell.m
+@@ -17,8 +17,13 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
++#import <AppKit/NSTokenField.h>
+ #import <AppKit/NSTokenFieldCell.h>
+ #import <Foundation/NSCharacterSet.h>
++
++@interface NSTokenField (LBTokens)
++- (BOOL) _lbDrawTokensInRect: (NSRect) frame;
++@end
+ 
+ @implementation NSTokenFieldCell
+ 
+@@ -98,4 +103,11 @@
+     return [parts componentsJoinedByString: tokenSeparator([self tokenizingCharacterSet])];
+ }
+ 
++// LogicBridge (R561): the field draws its tokens itself (NSTokenField.m).
++- (void) drawInteriorWithFrame: (NSRect) frame inView: (NSView *) view {
++    if ([view isKindOfClass: [NSTokenField class]] && [(NSTokenField *) view _lbDrawTokensInRect: frame])
++        return;
++    [super drawInteriorWithFrame: frame inView: view];
++}
++
+ @end

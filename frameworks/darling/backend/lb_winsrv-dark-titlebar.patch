@@ -1,0 +1,32 @@
+--- backup/lb_winsrv.hpp.pre-darkcaption
++++ runtime/lb_winsrv.hpp
+@@ -14,8 +14,11 @@
+ //   CoreGraphics' global display space (1 point = 1 pixel for now).
+ #include <windows.h>
+ #include <windowsx.h>
++#include <dwmapi.h>
++#pragma comment(lib, "dwmapi.lib")
+ #include <atomic>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <deque>
+ #include <mutex>
+@@ -251,6 +254,17 @@
+ 		{ std::lock_guard l(S().lock); }
+ 		w->hwnd = CreateWindowExW(0, L"LogicBridgeWindow", L"", style, rc.left, rc.top,
+ 			rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
++		// Windows integration: a dark title bar in the grey of the in-window menu bar (AppKit's dark
++		// mainMenuBarColor, 44/44/44), so that both read as one strip. The attributes are ignored by Windows
++		// versions that do not know them (caption and text colour need Windows 11). LB_LIGHT_TITLEBAR=1 keeps
++		// the system's default title bar.
++		if (w->hwnd != nullptr && w->decorated && std::getenv("LB_LIGHT_TITLEBAR") == nullptr) {
++			const BOOL dark = TRUE;
++			DwmSetWindowAttribute(w->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
++			const COLORREF caption = RGB(44, 44, 44), text = RGB(222, 222, 222);
++			DwmSetWindowAttribute(w->hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof caption);
++			DwmSetWindowAttribute(w->hwnd, 36 /* DWMWA_TEXT_COLOR */, &text, sizeof text);
++		}
+ 		{
+ 			std::lock_guard l(S().lock);
+ 			S().by_hwnd[w->hwnd] = w;

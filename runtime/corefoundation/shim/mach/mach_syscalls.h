@@ -1,0 +1,3 @@
+/* LogicBridge stub */
+#pragma once
+#include <mach/mach.h>

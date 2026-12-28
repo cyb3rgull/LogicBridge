@@ -1,0 +1,30 @@
+--- a/AppKit/NSWindow.m
++++ b/AppKit/NSWindow.m
+@@ -2893,6 +2893,16 @@
+ }
+ 
+ - (BOOL) makeFirstResponder: (NSResponder *) responder {
++    if (getenv("LB_TRACE_RESPONDER") != NULL) {
++        // LogicBridge diagnostic: who sets which first responder.
++        Dl_info a = {0}, b = {0};
++        void *c1 = __builtin_return_address(0);
++        dladdr(c1, &a);
++        fprintf(stderr, "LB_RESPONDER %s makeFirstResponder %s from %s+0x%lx\n", class_getName([self class]), class_getName([responder class]),
++                (a.dli_fname && strrchr(a.dli_fname, '/') ? strrchr(a.dli_fname, '/') + 1 : (a.dli_fname ?: "?")), (unsigned long) ((char *) c1 - (char *) a.dli_fbase));
++        (void) b;
++    }
++
+     NSResponder *previous = [self _currentFirstResponder];
+ 
+     if (previous == responder) {
+@@ -3943,6 +3953,10 @@
+ }
+ 
+ - (void) sendEvent: (NSEvent *) event {
++    if (([event type] == NSEventTypeKeyDown || [event type] == NSEventTypeKeyUp) && getenv("LB_TRACE_EVENTS") != NULL)
++        fprintf(stderr, "LB_EVENT window %s got key%s code=%u firstResponder=%s\n", class_getName([self class]),
++                [event type] == NSEventTypeKeyDown ? "Down" : "Up", (unsigned) [event keyCode], class_getName([[self firstResponder] class]));
++
+     // Some events can cause our window to be destroyed
+     // So make sure self lives at least through this current run loop...
+     [[self retain] autorelease];

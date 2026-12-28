@@ -1,0 +1,5 @@
+2347a2348,2351
+>         // Windows whose layer trees drew a new picture in that pass present it now (Win32 backend).
+>         extern void LBGpuFlushPendingWindows(void) __attribute__((weak));
+>         if (LBGpuFlushPendingWindows != NULL)
+>             LBGpuFlushPendingWindows();

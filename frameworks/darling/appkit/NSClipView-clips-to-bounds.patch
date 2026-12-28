@@ -1,0 +1,6 @@
+43a44,46
+>     // A clip view clips its document view, also where the document's layer has more than it shows (macOS:
+>     // NSClipView's clipsToBounds is YES).
+>     [self setClipsToBounds: YES];
+157a161
+>     [self setClipsToBounds: YES];

@@ -1,0 +1,322 @@
+--- a/Win32Display.m
++++ b/Win32Display.m
+@@ -49,6 +49,99 @@
+     float shapeRadius, border, rclipRadius;
+     uint32_t flags;
+ } LBGpuQuad;
++
++// Textures of one colour. Many of the large views in a window only hold others: their bitmaps are clear, or filled with one
++// colour, but have millions of pixels each, and all of them went to the GPU again whenever a splitter moved or a container
++// was marked. Such a picture is sent as a single pixel under the same id (the quads address textures in units of their
++// size), and in full as soon as it has something in it.
++typedef struct { uint64_t id; uint32_t pixel; } LBPlainTexture;
++static LBPlainTexture *LBPlainTextures;
++static size_t LBPlainCount, LBPlainCapacity;
++static pthread_mutex_t LBPlainLock = PTHREAD_MUTEX_INITIALIZER;
++
++static BOOL LBPlainPixels(const uint8_t *bytes, size_t width, size_t height, size_t rowBytes, uint32_t *pixel) {
++    const uint32_t *first = (const uint32_t *) bytes;
++    for (size_t i = 1; i < width; i++)
++        if (first[i] != first[0])
++            return NO;
++    for (size_t y = 1; y < height; y++)
++        if (memcmp(bytes + y * rowBytes, bytes, width * 4) != 0)
++            return NO;
++    *pixel = first[0];
++    return YES;
++}
++
++static LBPlainTexture *LBFindPlain(uint64_t id) {
++    for (size_t i = 0; i < LBPlainCount; i++)
++        if (LBPlainTextures[i].id == id)
++            return &LBPlainTextures[i];
++    return NULL;
++}
++
++static void LBForgetPlain(uint64_t id) {
++    LBPlainTexture *plain = LBFindPlain(id);
++    if (plain != NULL)
++        *plain = LBPlainTextures[--LBPlainCount];
++}
++
++static void LBUploadTexture(uint64_t id, const void *bytes, uint32_t width, uint32_t height, uint32_t rowBytes, int32_t x, int32_t y, int32_t w, int32_t h) {
++    enum { kWorthwhile = 64 * 1024 };
++    static int off = -1;
++    if (off < 0)
++        off = getenv("LB_NO_PLAIN_TEXTURES") != NULL;
++    if (off || bytes == NULL || width == 0 || height == 0) {
++        lbws_gpu_texture_update(id, bytes, width, height, rowBytes, x, y, w, h);
++        return;
++    }
++    BOOL whole = w <= 0 || h <= 0;
++    uint32_t pixel = 0;
++    pthread_mutex_lock(&LBPlainLock);
++    LBPlainTexture *plain = LBFindPlain(id);
++    BOOL send = YES;
++    if (plain != NULL && !whole) {
++        // A part of a picture the GPU has as one pixel: nothing to do while it stays that way, else all of it.
++        const uint8_t *part = (const uint8_t *) bytes + (size_t) y * rowBytes + (size_t) x * 4;
++        if (LBPlainPixels(part, w, h, rowBytes, &pixel) && pixel == plain->pixel)
++            send = NO;
++        else {
++            LBForgetPlain(id);
++            x = y = w = h = 0;
++        }
++    } else if (whole && (size_t) width * height >= kWorthwhile && LBPlainPixels(bytes, width, height, rowBytes, &pixel)) {
++        if (plain == NULL && LBPlainCount == LBPlainCapacity) {
++            size_t capacity = LBPlainCapacity ? LBPlainCapacity * 2 : 64;
++            LBPlainTexture *grown = realloc(LBPlainTextures, capacity * sizeof(*grown));
++            if (grown != NULL) {
++                LBPlainTextures = grown;
++                LBPlainCapacity = capacity;
++            }
++        }
++        if (plain == NULL && LBPlainCount < LBPlainCapacity) {
++            plain = &LBPlainTextures[LBPlainCount++];
++            plain->id = id;
++        }
++        if (plain != NULL) {
++            plain->pixel = pixel;
++            if (getenv("LB_TRACE_GPU_UPLOADS") != NULL)
++                fprintf(stderr, "LB_GPU_UPLOAD plain %ux%u as one pixel %08x\n", width, height, pixel);
++            bytes = &pixel;
++            width = height = 1;
++            rowBytes = 4;
++            x = y = w = h = 0;
++        }
++    } else if (plain != NULL)
++        LBForgetPlain(id);
++    pthread_mutex_unlock(&LBPlainLock);
++    if (send)
++        lbws_gpu_texture_update(id, bytes, width, height, rowBytes, x, y, w, h);
++}
++
++static void LBReleaseTexture(uint64_t id) {
++    pthread_mutex_lock(&LBPlainLock);
++    LBForgetPlain(id);
++    pthread_mutex_unlock(&LBPlainLock);
++    lbws_gpu_texture_release(id);
++}
+ typedef struct {
+     void (*upload)(uint64_t, const void *, uint32_t, uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t);
+     void (*release)(uint64_t);
+@@ -62,8 +155,8 @@
+              getenv("LB_SOFTWARE_COMPOSITOR") == NULL && lbws_gpu_available() != 0;
+         LBGpuHooks *hooks = on ? (LBGpuHooks *) dlsym(RTLD_DEFAULT, "LBGpuTextureHooks") : NULL;
+         if (hooks != NULL) {
+-            hooks->upload = lbws_gpu_texture_update;
+-            hooks->release = lbws_gpu_texture_release;
++            hooks->upload = LBUploadTexture;
++            hooks->release = LBReleaseTexture;
+         } else {
+             on = 0;
+         }
+@@ -217,6 +310,159 @@
+ // LogicBridge: the "native child window" of a layer tree. There is no OpenGL child window on this backend; the layer
+ // context composites its tree with CoreGraphics (CALayerContext software mode) and hands the picture over here, and
+ // the parent window blends it over its own backing store when it presents.
++// LogicBridge: the window system reports a toplevel's frame asynchronously, and a report queued before the program
++// last set the frame describes the window as it was. Applied, it reset the NSWindow to its old frame: Logic creates a
++// plug-in window at 400x300, sets it to the size of the plug-in editor, and the late 400x300 report made it lay the
++// editor out again at 50 % (and back, the window size alternating). Frames a program-set frame replaced in the last
++// five seconds (a busy main thread delays the reports that long) are remembered; a report of the size of one of them
++// is stale and leaves the frame as set.
++static char LBSupersededFramesKey;
++typedef struct {
++    CGRect frame;
++    CFAbsoluteTime time;
++} LBSupersededFrame;
++
++static BOOL LBSameFrame(CGRect a, CGRect b) {
++    return fabs(a.origin.x - b.origin.x) < 0.5 && fabs(a.origin.y - b.origin.y) < 0.5 &&
++           fabs(a.size.width - b.size.width) < 0.5 && fabs(a.size.height - b.size.height) < 0.5;
++}
++
++static CFMutableArrayRef LBSupersededFrames(id window, BOOL create) {
++    CFMutableArrayRef list = (CFMutableArrayRef) objc_getAssociatedObject(window, &LBSupersededFramesKey);
++    if (list == NULL && create) {
++        list = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
++        objc_setAssociatedObject(window, &LBSupersededFramesKey, (id) list, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        CFRelease(list);
++    }
++    if (list != NULL) {
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        for (CFIndex i = CFArrayGetCount(list) - 1; i >= 0; i--) {
++            const LBSupersededFrame *entry = (const LBSupersededFrame *) CFDataGetBytePtr(CFArrayGetValueAtIndex(list, i));
++            if (now - entry->time > 5.0)
++                CFArrayRemoveValueAtIndex(list, i);
++        }
++    }
++    return list;
++}
++
++static void LBRememberSupersededFrame(id window, CGRect before, CGRect after) {
++    if (CGRectIsNull(before) || LBSameFrame(before, after))
++        return;
++    CFMutableArrayRef list = LBSupersededFrames(window, YES);
++    LBSupersededFrame entry = {before, CFAbsoluteTimeGetCurrent()};
++    CFDataRef data = CFDataCreate(NULL, (const UInt8 *) &entry, sizeof(entry));
++    CFArrayAppendValue(list, data);
++    CFRelease(data);
++}
++
++// A report of the size a replaced frame had (the window system may have moved the window, keeping it on screen) is
++// stale while the window has another size. Each replaced frame excuses one report: one the window system keeps
++// sending (a size it does not allow) is the window's size after all.
++static BOOL LBIsSupersededFrame(id window, CGRect reported, CGRect current) {
++    if (fabs(reported.size.width - current.size.width) < 0.5 && fabs(reported.size.height - current.size.height) < 0.5)
++        return NO;
++    CFMutableArrayRef list = LBSupersededFrames(window, NO);
++    if (list == NULL)
++        return NO;
++    for (CFIndex i = 0; i < CFArrayGetCount(list); i++) {
++        const LBSupersededFrame *entry = (const LBSupersededFrame *) CFDataGetBytePtr(CFArrayGetValueAtIndex(list, i));
++        if (fabs(entry->frame.size.width - reported.size.width) < 0.5 &&
++            fabs(entry->frame.size.height - reported.size.height) < 0.5) {
++            CFArrayRemoveValueAtIndex(list, i);
++            return YES;
++        }
++    }
++    return NO;
++}
++
++// LogicBridge: a frame view the program draws itself (Logic's MAHUDWindowFrame) also draws an outline with rounded corners
++// along the window's edge. The Windows frame replaces that decoration as it does the title bar: with the title bar cut
++// off, the outline ended open at the top. Such a frame view is drawn a little larger than the window, so that its
++// outline and corners lie outside and its background reaches the Windows frame on every side. The content view and all
++// other subviews are not affected.
++static char LBHostFramedKey, LBFrameDrawKey;
++enum { LBFrameOutset = 16 };
++
++static void LBDrawFrameView(id view, SEL cmd, NSRect dirty, void (*draw)(id, SEL, NSRect));
++
++static void LBDrawHostFramed(id view, SEL cmd, NSRect dirty) {
++    // The class whose drawing runs now: its [super drawRect:] may come here again, for a class further up.
++    static id drawing;
++    static Class drawingClass;
++    id outer = drawing;
++    Class outerClass = drawingClass, cls = outer == view ? class_getSuperclass(outerClass) : object_getClass(view);
++    void (*draw)(id, SEL, NSRect) = NULL;
++    for (; cls != Nil; cls = class_getSuperclass(cls))
++        if ((draw = (void (*)(id, SEL, NSRect)) objc_getAssociatedObject((id) cls, &LBFrameDrawKey)) != NULL)
++            break;
++    if (draw == NULL)
++        return;
++    if (outer == view) {
++        drawingClass = cls;
++        @try { draw(view, cmd, dirty); } @finally { drawingClass = outerClass; }
++        return;
++    }
++    drawing = view;
++    drawingClass = cls;
++    @try { LBDrawFrameView(view, cmd, dirty, draw); } @finally { drawing = outer; drawingClass = outerClass; }
++}
++
++static void LBDrawFrameView(id view, SEL cmd, NSRect dirty, void (*draw)(id, SEL, NSRect)) {
++    NSRect bounds = [(NSView *) view bounds];
++    if (objc_getAssociatedObject(view, &LBHostFramedKey) == nil || bounds.size.width < 1 || bounds.size.height < 1) {
++        draw(view, cmd, dirty);
++        return;
++    }
++    CGContextRef context = (CGContextRef) [[objc_getClass("NSGraphicsContext") currentContext] graphicsPort];
++    CGFloat sx = (bounds.size.width + 2 * LBFrameOutset) / bounds.size.width;
++    CGFloat sy = (bounds.size.height + 2 * LBFrameOutset) / bounds.size.height;
++    CGContextSaveGState(context);
++    CGContextTranslateCTM(context, NSMidX(bounds), NSMidY(bounds));
++    CGContextScaleCTM(context, sx, sy);
++    CGContextTranslateCTM(context, -NSMidX(bounds), -NSMidY(bounds));
++    draw(view, cmd, bounds);
++    CGContextRestoreGState(context);
++}
++
++static void LBMarkHostFramed(NSView *frameView) {
++    if (objc_getAssociatedObject(frameView, &LBHostFramedKey) != nil)
++        return;
++    SEL selector = @selector(drawRect:);
++    Class cls = object_getClass(frameView);
++    Method method = class_getInstanceMethod(cls, selector);
++    // the class that implements it
++    while (class_getSuperclass(cls) != Nil && class_getInstanceMethod(class_getSuperclass(cls), selector) == method)
++        cls = class_getSuperclass(cls);
++    if (method == NULL || strncmp(class_getName(cls), "NS", 2) == 0)
++        return;
++    if (objc_getAssociatedObject((id) cls, &LBFrameDrawKey) == nil)
++        objc_setAssociatedObject((id) cls, &LBFrameDrawKey, (id) method_setImplementation(method, (IMP) LBDrawHostFramed),
++                                 OBJC_ASSOCIATION_ASSIGN);
++    objc_setAssociatedObject(frameView, &LBHostFramedKey, @"1", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    [frameView setNeedsDisplay: YES];
++}
++
++// The buttons of the title bar the Windows frame replaces (its own do their work): buttons beside the content view that
++// begin above its top edge or at it. One reaching a pixel below the cut showed there (the close button's red edge).
++static void LBHideTitleBarButtons(NSView *parent, NSView *contentView, CGFloat contentTop, int depth) {
++    for (NSView *view in [parent subviews]) {
++        if (view == contentView || [contentView isDescendantOf: view]) {
++            if (view != contentView && depth < 4)
++                LBHideTitleBarButtons(view, contentView, contentTop, depth + 1);
++            continue;
++        }
++        NSRect inWindow = [view convertRect: [view bounds] toView: nil];
++        BOOL titleBar = NSMidY(inWindow) > contentTop;
++        if (getenv("LB_TRACE_WINDOWS") != NULL)
++            fprintf(stderr, "LB_WINDOWS frame subview %s %.1f,%.1f %.1fx%.1f content top %.1f titleBar=%d\n", object_getClassName(view),
++                    inWindow.origin.x, inWindow.origin.y, inWindow.size.width, inWindow.size.height, contentTop, titleBar);
++        if (titleBar && [view isKindOfClass: objc_getClass("NSButton")])
++            [view setHidden: YES];
++        else if (titleBar && depth < 4)
++            LBHideTitleBarButtons(view, contentView, contentTop, depth + 1);
++    }
++}
++
+ @interface LBSoftSubWindow : CGSubWindow {
+ @public
+     Win32Window *_parent; // not retained; cleared when the window goes first
+@@ -494,7 +740,13 @@
+     frame.size = CGSizeMake(fmax(frame.size.width, 1.0), fmax(frame.size.height, 1.0));
+     BOOL sizeChanged = !NSEqualSizes(previous, NSSizeFromCGSize(frame.size));
+     _frame.origin = NSPointFromCGPoint(frame.origin);
++    CGRect before = [_cgsWindow toplevelFrame];
+     [_cgsWindow setToplevelFrame: frame];
++    LBRememberSupersededFrame(self, before, [_cgsWindow toplevelFrame]);
++    if (getenv("LB_TRACE_WINDOWS") != NULL)
++        fprintf(stderr, "LB_WINDOWS set frame %s %.1f,%.1f %.1fx%.1f (was %.1f,%.1f %.1fx%.1f)\n", object_getClassName(_delegate),
++                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height, before.origin.x, before.origin.y,
++                before.size.width, before.size.height);
+     [self invalidateContextWithNewSize: NSSizeFromCGSize(frame.size) forceRebuild: sizeChanged];
+ }
+ 
+@@ -532,6 +784,12 @@
+         if (getenv("LB_TRACE_WINDOWS") != NULL)
+             fprintf(stderr, "LB_WINDOWS own chrome %s \"%s\": title bar %.1f, %s\n", object_getClassName(_delegate),
+                     [[_delegate title] UTF8String] ?: "", titleBar, (mask & NSWindowStyleMaskResizable) ? "resizable" : "fixed");
++        if (titleBar > 0) {
++            NSRect content = [contentView convertRect: [contentView bounds] toView: nil];
++            LBHideTitleBarButtons([_delegate respondsToSelector: @selector(_backgroundView)] ? [_delegate _backgroundView] : frameView,
++                                  contentView, NSMaxY(content), 0);
++            LBMarkHostFramed(frameView);
++        }
+         [(id) _cgsWindow lbSetDecorated: YES];
+         if ([_cgsWindow respondsToSelector: @selector(lbSetChromeCrop:fixed:)])
+             [(id) _cgsWindow lbSetChromeCrop: titleBar fixed: !(mask & NSWindowStyleMaskResizable)];
+@@ -932,6 +1190,21 @@
+                                                          NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil]];
+         break;
+     case kCGSToplevelEventFrameChanged: {
++        // A stale report (see LBSupersededFrames): the window keeps the frame it was given. The window system is not
++        // asked for that frame again: the report that follows tells where it put the window (it keeps a window that
++        // would extend below the screen on it).
++        CGRect current = NSRectToCGRect([_delegate frame]);
++        if (getenv("LB_TRACE_WINDOWS") != NULL)
++            fprintf(stderr, "LB_WINDOWS frame report %s %.1f,%.1f %.1fx%.1f (frame %.1f,%.1f %.1fx%.1f)\n",
++                    object_getClassName(_delegate), event->rect.origin.x, event->rect.origin.y, event->rect.size.width,
++                    event->rect.size.height, current.origin.x, current.origin.y, current.size.width, current.size.height);
++        if (LBIsSupersededFrame(self, event->rect, current)) {
++            if (getenv("LB_TRACE_WINDOWS") != NULL)
++                fprintf(stderr, "LB_WINDOWS stale frame report %.1f,%.1f %.1fx%.1f ignored, frame %.1f,%.1f %.1fx%.1f\n",
++                        event->rect.origin.x, event->rect.origin.y, event->rect.size.width, event->rect.size.height,
++                        current.origin.x, current.origin.y, current.size.width, current.size.height);
++            break;
++        }
+         NSRect frame = NSRectFromCGRect(event->rect);
+         [self invalidateContextWithNewSize: frame.size forceRebuild: NO];
+         _frame = frame;

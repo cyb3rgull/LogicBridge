@@ -1,0 +1,63 @@
+--- a/AppKit/DarlingLayout.mm
++++ b/AppKit/DarlingLayout.mm
+@@ -335,15 +335,11 @@
+     }
+ 
+     void collect(NSView *view) {
+-        geometry.emplace(view, Geometry());
+-        seen.insert(view);
+         traversal.push_back(view);
+         [constraints addObjectsFromArray:[view constraints]];
+         NSArray *viewGuides = [view layoutGuides];
+         for (NSUInteger i = 0; i < [viewGuides count]; i++) {
+             NSLayoutGuide *guide = [viewGuides objectAtIndex:i];
+-            geometry.emplace(guide, Geometry());
+-            seen.insert(guide);
+             guides.push_back(guide);
+         }
+         NSArray *children = [view subviews];
+@@ -648,7 +644,44 @@
+         generatedOwner = nil;
+     }
+ 
++    // A translated mask defines a child's frame from its parent, never the
++    // reverse. No frame is applied from the solver to such a view. If the
++    // whole branch has no other equations or output, its variables can be
++    // eliminated before building the tableau. Keep all ancestors of inputs,
++    // guides and nontranslating views, even across a scroll view boundary.
++    void retainLayoutDependencies() {
++        std::set<id> needed{root};
++        for (NSLayoutConstraint *constraint in constraints) {
++            if (![constraint isActive]) continue;
++            needed.insert([constraint firstItem]);
++            if (id other = [constraint secondItem]) needed.insert(other);
++        }
++        for (NSLayoutGuide *guide : guides) needed.insert([guide owningView]);
++        for (auto it = traversal.rbegin(); it != traversal.rend(); ++it) {
++            NSView *view = *it;
++            if (view == root) continue;
++            if (![view translatesAutoresizingMaskIntoConstraints] || needed.count(view)) {
++                needed.insert([view superview]);
++            } else {
++                *it = nil;
++            }
++        }
++        traversal.erase(std::remove(traversal.begin(), traversal.end(), (NSView *)nil), traversal.end());
++        // Only retained views can be read by build() or applyResults().
++        // Allocate their Kiwi variables in original traversal order. Entries
++        // dropped this pass are absent from seen and released by end().
++        for (NSView *view : traversal) {
++            (void)geometry[view];
++            seen.insert(view);
++        }
++        for (NSLayoutGuide *guide : guides) {
++            (void)geometry[guide];
++            seen.insert(guide);
++        }
++    }
++
+     void build() {
++        retainLayoutDependencies();
+         for (NSView *view : traversal) {
+             Geometry &g = geometry.at(view);
+             generatedOwner = view;

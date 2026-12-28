@@ -1,0 +1,285 @@
+--- a/NSStringDrawer.m
++++ b/NSStringDrawer.m
+@@ -79,6 +79,7 @@
+ - (instancetype) initWithAttributedString: (NSAttributedString *) string
+                                   maxSize: (NSSize) size;
+ - (void) drawAtPoint: (NSPoint) point;
++- (void) lbDrawInRect: (NSRect) rect;
+ @end
+ 
+ @interface NSLayoutManager (LBRunFragments)
+@@ -86,6 +87,41 @@
+ - (NSRect) _lbRunFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
+ - (NSPoint) _lbRunLocationForGlyphAtIndex: (NSUInteger) glyphIndex;
+ @end
++NSAttributedString *NSStringDrawerEllipsizedString(NSAttributedString *string, CGFloat width, NSLineBreakMode lineBreakMode);
++
++static BOOL truncates(NSLineBreakMode mode) {
++    return mode == NSLineBreakByTruncatingHead || mode == NSLineBreakByTruncatingMiddle || mode == NSLineBreakByTruncatingTail;
++}
++
++// Drawn in a rectangle, a line whose paragraph style shortens it gets its "…" where it is wider than that (drawInRect:withAttributes: and
++// drawInRect:). nil: the string is drawn as it is.
++static NSAttributedString *truncatedLine(NSAttributedString *string, CGFloat width) {
++    if ([string length] == 0 || width <= 0)
++        return nil;
++    NSLineBreakMode mode = [[string attribute: NSParagraphStyleAttributeName atIndex: 0 effectiveRange: NULL] lineBreakMode];
++
++    if (!truncates(mode) || [[string string] rangeOfString: @"\n"].location != NSNotFound || [string size].width <= width + 1)
++        return nil;
++    return NSStringDrawerEllipsizedString(string, width, mode);
++}
++
++// LogicBridge (R574): a short text in one line that is wider than its place by about a point is not broken. macOS sets
++// its system font a little closer than the font's own widths (at 13 points by 0.6 %), and the labels of Logic's windows are made to
++// measure with it: "Aktuell:" (dialog "Go to Position") put its colon into a second line. The width the text is laid out in.
++static CGFloat roomFor(NSStringDrawer *drawer, NSAttributedString *string, CGFloat width) {
++    NSUInteger length = [string length];
++
++    if (length < 2 || length > 64 || width < 8 || width >= NSStringDrawerLargeDimension)
++        return width;
++    NSParagraphStyle *paragraph = [string attribute: NSParagraphStyleAttributeName atIndex: 0 effectiveRange: NULL];
++    if (paragraph != nil && [paragraph lineBreakMode] != NSLineBreakByWordWrapping)
++        return width;
++    if ([[string string] rangeOfCharacterFromSet: [NSCharacterSet newlineCharacterSet]].location != NSNotFound)
++        return width;
++    CGFloat natural = [drawer sizeOfAttributedString: string inSize: NSZeroSize].width;
++    return natural > width && natural < width + 1.25 ? natural + 0.01 : width;
++}
++
+ @implementation NSStringDrawer
+ 
+ + (NSStringDrawer *) sharedStringDrawer {
+@@ -227,11 +263,21 @@
+         withAttributes: (NSDictionary *) attributes
+                 inRect: (NSRect) rect
+ {
++    NSParagraphStyle *paragraph = [attributes objectForKey: NSParagraphStyleAttributeName];
++
++    if (paragraph != nil && truncates([paragraph lineBreakMode])) {
++        NSAttributedString *line = [[[NSAttributedString alloc] initWithString: string attributes: attributes] autorelease];
++
++        if (truncatedLine(line, rect.size.width) != nil) {
++            [self drawAttributedString: line inRect: rect];
++            return;
++        }
++    }
+     NSStringDrawer_Engine* engine =
+             [self _engineForString: string
+                         attributes: attributes
+                            maxSize: rect.size];
+-    [engine drawAtPoint: rect.origin];
++    [engine lbDrawInRect: rect];
+ }
+ 
+ - (void) drawString: (NSString *) string
+@@ -240,9 +286,12 @@
+                 inSize: (NSSize) maxSize
+ {
+     if (maxSize.width == NSZeroSize.width &&
+-        maxSize.height == NSZeroSize.height)
+-        maxSize = NSMakeSize(NSStringDrawerLargeDimension,
++        maxSize.height == NSZeroSize.height) {
++        // As with attributed point drawing, align lines within their natural width.
++        NSSize natural = [self sizeOfString: string withAttributes: attributes inSize: NSZeroSize];
++        maxSize = NSMakeSize(natural.width > 0 ? ceil(natural.width) : NSStringDrawerLargeDimension,
+                              NSStringDrawerLargeDimension);
++    }
+     NSStringDrawer_Engine* engine =
+             [self _engineForString: string
+                         attributes: attributes
+@@ -270,7 +319,7 @@
+         return [entry sizeValue];
+     }
+ 
+-    [_textContainer setContainerSize: maxSize];
++    [_textContainer setContainerSize: NSMakeSize(roomFor(self, astring, maxSize.width), maxSize.height)];
+     [_textStorage setAttributedString: astring];
+     NSSize result = [_layoutManager usedRectForTextContainer: _textContainer].size;
+ 
+@@ -287,10 +336,16 @@
+ - (void) drawAttributedString: (NSAttributedString *) astring
+                        inRect: (NSRect) rect
+ {
++    NSAttributedString *cut = truncatedLine(astring, rect.size.width);
++
++    if (cut != nil)
++        astring = cut;
++    else
++        rect.size.width = roomFor(self, astring, rect.size.width);
+     NSStringDrawer_Engine* engine =
+             [self _engineForAttributedString: astring
+                                      maxSize: rect.size];
+-    [engine drawAtPoint: rect.origin];
++    [engine lbDrawInRect: rect];
+ }
+ 
+ - (void) drawAttributedString: (NSAttributedString *) astring
+@@ -392,19 +447,41 @@
+         }
+     }
+ 
++    CGFloat room = roomFor(self, astring, maxSize.width);
++
+     // Lay out with an unlimited height: a container that is too short makes the
+     // layout manager emit a clipped fragment for the line that does not fit.
+-    [_textContainer setContainerSize: NSMakeSize(maxSize.width, NSStringDrawerLargeDimension)];
++    [_textContainer setContainerSize: NSMakeSize(room, NSStringDrawerLargeDimension)];
+     [_textStorage setAttributedString: astring];
+     NSRange glyphs = [_layoutManager glyphRangeForTextContainer: _textContainer];
+ 
+     NSMutableArray *lines = [NSMutableArray array];
+-    CGFloat height = 0;
++    CGFloat height = 0, lineTop = 0, lineMiddle = 0, lineStart = 0, lineEnd = 0;
+     NSUInteger index = 0;
+     while (index < glyphs.length) {
+         NSRange lineGlyphs;
+         NSRect fragment = [_layoutManager _lbRunFragmentRectForGlyphAtIndex: index
+                                                            effectiveRange: &lineGlyphs];
++        if ([lines count] > 0 && NSMinY(fragment) < lineMiddle) {
++            // Another run (font) of the line there is already: "0.0" with digits of one width and an ordinary point is one line.
++            NSRect more = [_layoutManager _lbRunFragmentUsedRectForGlyphAtIndex: index effectiveRange: NULL];
++            NSRange chars = [_layoutManager characterRangeForGlyphRange: lineGlyphs actualGlyphRange: NULL];
++            NSUInteger entry = [lines count] - 2;
++            if ([lines count] > 2 && NSMaxY(fragment) > maxSize.height + 0.01) { // too high for what is left: the line goes as a whole
++                [lines removeObjectsInRange: NSMakeRange(entry, 2)];
++                height = lineTop;
++                break;
++            }
++            if (more.size.width > 0) {
++                lineStart = lineEnd > lineStart ? MIN(lineStart, NSMinX(more)) : NSMinX(more);
++                lineEnd = MAX(lineEnd, NSMaxX(more));
++            }
++            [lines replaceObjectAtIndex: entry withObject: [NSValue valueWithRange: NSUnionRange([[lines objectAtIndex: entry] rangeValue], chars)]];
++            [lines replaceObjectAtIndex: entry + 1 withObject: [NSNumber numberWithDouble: lineEnd - lineStart]];
++            height = MAX(height, NSMaxY(fragment));
++            index = NSMaxRange(lineGlyphs);
++            continue;
++        }
+         if ([lines count] > 0 && NSMaxY(fragment) > maxSize.height + 0.01)
+             break;
+         // Each line adds two entries to the array.
+@@ -416,6 +493,10 @@
+                                                    actualGlyphRange: NULL];
+         [lines addObject: [NSValue valueWithRange: chars]];
+         [lines addObject: [NSNumber numberWithDouble: used.size.width]];
++        lineTop = NSMinY(fragment);
++        lineMiddle = NSMidY(fragment);
++        lineStart = NSMinX(used);
++        lineEnd = NSMaxX(used);
+         height = NSMaxY(fragment);
+         index = NSMaxRange(lineGlyphs);
+     }
+@@ -525,6 +606,63 @@
+ // removed characters: at the end (tail), at the start (head) or around the middle. The result
+ // always has an ellipsis, so the caller decides whether the string needs one at all. Other line
+ // break modes leave the string as it is.
++// LogicBridge: the search below lays out about seven strings that are thrown away for every title that is too long: most of the
++// time of drawing a column of names. The offsets of the characters in one Core Text line tell where the cut is; the strings on
++// both sides of it are then measured whole, so that the result is that of the search. Only for text in one line without
++// tabs and attachments, whose width the text system and Core Text agree on.
++static NSAttributedString *cutString(NSAttributedString *string, NSAttributedString *ellipsis, NSLineBreakMode mode, NSInteger kept) {
++    NSInteger length = [string length], front = mode == NSLineBreakByTruncatingTail ? kept : mode == NSLineBreakByTruncatingMiddle ? (kept + 1) / 2 : 0;
++    NSInteger back = kept - front;
++    NSMutableAttributedString *result = [[[NSMutableAttributedString alloc]
++            initWithAttributedString: front > 0 || mode != NSLineBreakByTruncatingHead ? titleSubstring(string, NSMakeRange(0, front)) : ellipsis] autorelease];
++    if (front > 0 || mode != NSLineBreakByTruncatingHead)
++        [result appendAttributedString: ellipsis];
++    if (mode != NSLineBreakByTruncatingTail)
++        [result appendAttributedString: titleSubstring(string, NSMakeRange(length - back, back))];
++    return result;
++}
++
++static double lineWidth(NSAttributedString *string) {
++    CTLineRef line = CTLineCreateWithAttributedString((CFAttributedStringRef) string);
++    double width = line != NULL ? CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0;
++    if (line != NULL) CFRelease(line);
++    return width;
++}
++
++static NSAttributedString *ellipsizedLine(NSAttributedString *string, NSAttributedString *ellipsis, CGFloat width, NSLineBreakMode mode) {
++    NSInteger length = [string length];
++    unichar text[512];
++    if (length > 512)
++        return nil;
++    [[string string] getCharacters: text range: NSMakeRange(0, length)];
++    for (NSInteger i = 0; i < length; i++)
++        if (text[i] < 0x20 || text[i] == 0x85 || text[i] == 0x2028 || text[i] == 0x2029 || text[i] == 0xFFFC)
++            return nil;
++    CTLineRef line = CTLineCreateWithAttributedString((CFAttributedStringRef) string);
++    if (line == NULL)
++        return nil;
++    double whole = CTLineGetTypographicBounds(line, NULL, NULL, NULL), room = width - lineWidth(ellipsis);
++    NSInteger low = 0, high = length;
++    while (low < high) { // the most characters whose advances leave room for the ellipsis
++        NSInteger kept = (low + high + 1) / 2, front = mode == NSLineBreakByTruncatingTail ? kept : mode == NSLineBreakByTruncatingMiddle ? (kept + 1) / 2 : 0;
++        double taken = CTLineGetOffsetForStringIndex(line, front, NULL);
++        if (kept > front) taken += whole - CTLineGetOffsetForStringIndex(line, length - (kept - front), NULL);
++        if (taken <= room) low = kept; else high = kept - 1;
++    }
++    CFRelease(line);
++    NSAttributedString *result = cutString(string, ellipsis, mode, low);
++    // Kerning at the cut, and characters that cannot be parted, move it by a character or two.
++    while (low > 0 && lineWidth(result) > width)
++        result = cutString(string, ellipsis, mode, --low);
++    while (low < length) {
++        NSAttributedString *more = cutString(string, ellipsis, mode, low + 1);
++        if (lineWidth(more) > width) break;
++        result = more;
++        ++low;
++    }
++    return result;
++}
++
+ __attribute__((visibility("hidden"))) NSAttributedString *NSStringDrawerEllipsizedString(
+         NSAttributedString *string, CGFloat width, NSLineBreakMode lineBreakMode) {
+     if ([string length] == 0)
+@@ -533,6 +671,12 @@
+     // Get the attributes of the last character
+     NSDictionary *attributes = [string attributesAtIndex:[string length] - 1 effectiveRange: NULL];
+     NSAttributedString *ellipsis = [[[NSAttributedString alloc] initWithString:@"…" attributes: attributes] autorelease];
++
++    if (lineBreakMode == NSLineBreakByTruncatingHead || lineBreakMode == NSLineBreakByTruncatingMiddle || lineBreakMode == NSLineBreakByTruncatingTail) {
++        NSAttributedString *result = ellipsizedLine(string, ellipsis, width, lineBreakMode);
++        if (result != nil)
++            return result;
++    }
+ 
+     NSInteger left = 0;
+     NSInteger right = [string length] + 1;
+@@ -650,6 +794,9 @@
+ - (void) _clipAndDrawInRect: (NSRect) rect
+               lineBreakMode: (NSLineBreakMode) lineBreakMode {
+ 
++    if (!truncates(lineBreakMode))
++        rect.size.width = roomFor([NSStringDrawer sharedStringDrawer], self, rect.size.width);
++
+     // Get the current graphics context and save its state
+     CGContextRef graphicsPort = NSCurrentGraphicsPort();
+     CGContextSaveGState(graphicsPort);
+@@ -670,7 +817,7 @@
+         string = NSStringDrawerEllipsizedString(string, rect.size.width, lineBreakMode);
+     }
+ 
+-    [[NSStringDrawer sharedStringDrawer] drawAttributedString:string inRect:rect];
++    [[NSStringDrawer sharedStringDrawer] drawAttributedString: string atPoint: rect.origin inSize: rect.size]; // (the cells place their rect themselves)
+     CGContextRestoreGState(graphicsPort);
+ }
+ 
+@@ -823,6 +970,16 @@
+     [_layoutManager drawGlyphsForGlyphRange: glyphRange atPoint: point];
+ }
+ 
++// Text begins at the top of its rect, whichever way the axis of the context points.
++- (void) lbDrawInRect: (NSRect) rect {
++    NSPoint point = rect.origin;
++    if (![[NSGraphicsContext currentContext] isFlipped]) {
++        [_layoutManager glyphRangeForTextContainer: _textContainer];
++        point.y = NSMaxY(rect) - NSHeight([_layoutManager usedRectForTextContainer: _textContainer]);
++    }
++    [self drawAtPoint: point];
++}
++
+ - (void) dealloc {
+     [_textStorage release];
+     [_layoutManager release];

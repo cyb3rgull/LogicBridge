@@ -1,0 +1,54 @@
+--- a/DarlingDisplay.m
++++ b/DarlingDisplay.m
+@@ -327,16 +327,48 @@
+     return res;
+ }
+ 
++// LogicBridge: the family fontconfig matches for a name changes only when fonts are added to the configuration, and
++// O2FontRegisterFontFile only adds application fonts. Each answer costs an FcFontMatch over every installed face, and
++// -fontFamilyNameForGenericFamily: (two of them) is asked for each descriptor of a rounded, serif or monospaced system
++// design, which SwiftUI builds for its rounded texts again and again. So the answers are kept for as long as the set
++// of application fonts keeps its size.
++static NSString *cachedMatchedFamily(FcConfig *config, NSString *family) {
++    static NSMutableDictionary *answers = nil;
++    static int answersApplicationFonts = -1;
++    FcFontSet *applicationFonts = FcConfigGetFonts(config, FcSetApplication);
++    int count = applicationFonts != NULL ? applicationFonts->nfont : 0;
++    // keys and answers are strings: "" stands for no family (no family name is empty)
++    static NSString *const lock = @"LBMatchedFamilyAnswers";
++    NSString *key = family != nil ? family : @"";
++    @synchronized(lock) {
++        if (count != answersApplicationFonts) {
++            [answers removeAllObjects];
++            answersApplicationFonts = count;
++        }
++        NSString *answer = [answers objectForKey: key];
++        if (answer != nil)
++            return [answer length] == 0 ? nil : [[answer retain] autorelease];
++    }
++    NSString *result = matchedFamily(config, family);
++    @synchronized(lock) {
++        if (answers == nil)
++            answers = [[NSMutableDictionary alloc] init];
++        if (count == answersApplicationFonts)
++            [answers setObject: result != nil ? result : @"" forKey: key];
++    }
++    return result;
++}
++
+ - (NSString *) substituteFamilyName: (NSString *) familyName {
+-    return matchedFamily(O2FontSharedFontConfig(), familyName);
++    return cachedMatchedFamily(O2FontSharedFontConfig(), familyName);
+ }
+ 
+ // A generic family with no installed member matches the same default font as
+ // a pattern without any family.
+ - (NSString *) fontFamilyNameForGenericFamily: (NSString *) generic {
+     FcConfig *config = O2FontSharedFontConfig();
+-    NSString *family = matchedFamily(config, generic);
+-    if (family == nil || [family isEqualToString: matchedFamily(config, nil)])
++    NSString *family = cachedMatchedFamily(config, generic);
++    if (family == nil || [family isEqualToString: cachedMatchedFamily(config, nil)])
+         return nil;
+     return family;
+ }

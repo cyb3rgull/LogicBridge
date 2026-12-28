@@ -1,0 +1,438 @@
+--- a/NSButtonCell.m
++++ b/NSButtonCell.m
+@@ -21,6 +21,8 @@
+ #import <AppKit/NSApplication.h>
+ #import <AppKit/NSAttributedString.h>
+ #import <AppKit/NSBezierPath.h>
++#import <AppKit/NSBitmapImageRep.h>
++#import <AppKit/NSAppearance.h>
+ #import <AppKit/NSButton.h>
+ #import <AppKit/NSButtonCell.h>
+ #import <objc/runtime.h>
+@@ -42,6 +44,7 @@
+ #import <AppKit/NSStringDrawer.h>
+ #import <AppKit/NSStringDrawing.h>
+ #import <AppKit/NSWindow.h>
++#import <AppKit/NSPanel.h>
+ #import <Foundation/NSKeyedArchiver.h>
+ extern BOOL NSCellLBAppKitTrackingEntered;
+ 
+@@ -74,6 +77,66 @@
+ - (NSColor *) _templateImageColor;
+ - (void) _applyStockButtonMetricsToSize: (NSSize *) size titleWidth: (CGFloat) titleWidth;
+ - (NSEdgeInsets) _toggleAlignmentInsets;
++- (BOOL) _lbTrackButtonMouse: (NSEvent *) event inRect: (NSRect) frame
++                       ofView: (NSView *) view mask: (NSInteger) mask
++                  appliesMask: (BOOL) appliesMask;
++@end
++
++// LogicBridge: the brightness (0 to 1) of the push button artwork that the graphics style takes from the catalog of the
++// control's own appearance for a state and value, or -1 without such artwork. Logic's dark appearance draws a push
++// button that is on with a nearly white bezel, on which a white title cannot be read.
++@protocol LBThemeCatalog
+++ (id) _catalogAtPath: (NSString *) path;
++- (NSString *) _catalogPath;
++- (NSDictionary *) _themeRenditionWithElement: (unsigned) element part: (unsigned) part size: (unsigned) size
++                                    direction: (unsigned) direction value: (unsigned) value dimension1: (unsigned) dimension1
++                                        state: (unsigned) state presentationState: (unsigned) presentationState
++                                        scale: (unsigned) scale;
++@end
++
++static CGFloat LBPushButtonArtworkWhite(NSView *view, unsigned state, unsigned value) {
++    id appearance = [view effectiveAppearance];
++    if (![appearance respondsToSelector: @selector(_catalogPath)] || getenv("LB_NO_THEME_CATALOG") != NULL)
++        return -1;
++    NSString *path = [(id <LBThemeCatalog>) appearance _catalogPath];
++    if (path == nil)
++        return -1;
++    static NSString *cachedPath = nil;
++    static CGFloat cached[3][2];
++    static BOOL known[3][2];
++    unsigned row = state == 4 ? 2 : state == 2 ? 1 : 0;
++    if (![path isEqualToString: cachedPath]) {
++        [cachedPath release];
++        cachedPath = [path copy];
++        memset(known, 0, sizeof(known));
++    }
++    if (known[row][value != 0])
++        return cached[row][value != 0];
++    id catalog = [(id) objc_getClass("NSAssetCatalog") _catalogAtPath: path];
++    CGFloat white = -1;
++    unsigned states[2] = {state, 0};
++    for (int i = 0; i < 2 && white < 0; i++)
++        for (unsigned scale = 2; scale > 0 && white < 0; scale--) {
++            NSDictionary *found = [catalog _themeRenditionWithElement: 3 part: 0 size: 0 direction: 0 value: value dimension1: 0
++                                                                state: states[i] presentationState: 0 scale: scale];
++            NSBitmapImageRep *rep = [found objectForKey: @"rep"];
++            if (rep == nil)
++                continue;
++            NSColor *middle = [[rep colorAtX: [rep pixelsWide] / 2 y: [rep pixelsHigh] / 2]
++                    colorUsingColorSpaceName: NSDeviceRGBColorSpace];
++            if (middle != nil) // over the dark window behind it
++                white = (0.299 * [middle redComponent] + 0.587 * [middle greenComponent] + 0.114 * [middle blueComponent]) *
++                        [middle alphaComponent];
++        }
++    known[row][value != 0] = YES;
++    if (getenv("LB_TRACE_THEME") != NULL)
++        fprintf(stderr, "LB_THEME push button state %u value %u in %s: white %.2f\n", state, value, [[path lastPathComponent] UTF8String], white);
++    return cached[row][value != 0] = white;
++}
++
++extern unsigned LBKeyWindowAsked __attribute__((visibility("hidden"))); // NSView.m: this drawing depends on the key window
++@interface NSGraphicsStyle (LBFluent)
++- (BOOL) _lbFluent;
+ @end
+ 
+ @implementation NSButtonCell
+@@ -756,20 +819,10 @@
+ }
+ 
+ - (BOOL) isOpaque {
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSDisclosureBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSTexturedSquareBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSTexturedRoundedBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSShadowlessSquareBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSRecessedBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSBezelStyleHelpButton)
+-        return NO;
+-
+-    return ![self isTransparent] && [self isBordered];
++    // LogicBridge: no bezel of this cell fills its bounds: they have round corners and a shadow, and in the dark
++    // appearance their fill is translucent. As an opaque view the button was drawn again over its own earlier drawing,
++    // without what is behind it, until the bezel was white (Compare in Logic's plug-in windows after 26 redraws).
++    return NO;
+ }
+ 
+ - (NSFont *) keyEquivalentFont {
+@@ -861,12 +914,38 @@
+     NS_EXTRA(NSButtonCell, self)->_keyEquivalentModifierMask = mask;
+ }
+ 
++// Radio buttons with the same superview and the same action are a group: turning one on, by a click or by code, turns
++// the others off, and a click on the one that is on leaves it on. Documented for +[NSButton radioButtonWithTitle:target:action:]
++// ("the same action and superview"). That code counts as well as a click: a dialog of Logic that turns only the wanted
++// button of its group on shows one button on, though its nib file has another one on ("Bounce Regions in Place").
++static BOOL LBInRadioGroup(NSButtonCell *cell) {
++    NSControl *view = (NSControl *) [cell controlView];
++    if (![view isKindOfClass: [NSButton class]] || [view cell] != cell || [view action] == NULL)
++        return NO;
++    NSString *name = [[cell image] name];
++    return [name isEqualToString: @"NSRadioButton"] || [name isEqualToString: @"NSHighlightedRadioButton"];
++}
++
++static void LBTurnOffRadioSiblings(NSButtonCell *cell) {
++    NSButton *view = (NSButton *) [cell controlView];
++    for (NSButton *other in [[view superview] subviews])
++        if (other != view && [other isKindOfClass: [NSButton class]] && [other state] != NSOffState && [other action] == [view action] &&
++            [[other cell] isKindOfClass: [NSButtonCell class]] && LBInRadioGroup([other cell]))
++            [other setState: NSOffState];
++}
++
+ - (void) setState: (NSControlStateValue) value {
+     [self setIntValue: value];
++    if (value != NSOffState && LBInRadioGroup(self))
++        LBTurnOffRadioSiblings(self);
++}
++
++- (NSControlStateValue) nextState {
++    return LBInRadioGroup(self) ? NSOnState : [super nextState];
+ }
+ 
+ - (void) setNextState {
+-    [self setIntValue: [self nextState]];
++    [self setState: [self nextState]];
+ }
+ 
+ - (void) setObjectValue: (id<NSCopying>) value {
+@@ -1033,8 +1112,13 @@
+     } else {
+         if ((([self highlightsBy] & NSContentsCellMask) &&
+              [self isHighlighted]) ||
+-            (([self showsStateBy] & NSContentsCellMask) && [self state]))
+-            return [self alternateImage];
++            (([self showsStateBy] & NSContentsCellMask) && [self state])) {
++            // a button without an alternate image keeps its image while it is pressed or on (a toggle with one image)
++            NSImage *alternate = [self alternateImage];
++
++            if (alternate != nil)
++                return alternate;
++        }
+ 
+         return [self image];
+     }
+@@ -1099,7 +1183,22 @@
+ // Evidence: black-box observation on macOS 10.14.4 (tier 2): -alignmentRectInsets of the button and the ink
+ // of a bitmap of the button's frame, at the three control sizes. Large buttons use the regular insets.
+ // Test: tests/appkit-push-button-alignment-insets.m
++// LogicBridge: in macOS 26, whose SDK Logic's nibs are made with, the bezel of a regular (or larger) button is its frame,
++// 24 points high and 24 wider than the title. So it is here for a button that constraints place, and for one that is given
++// a height without room for the shadow (24 points where the older nibs have 32).
++- (BOOL) _bezelIsFrame {
++    if (NS_EXTRA(NSCell, self)->_controlSize == NSSmallControlSize || NS_EXTRA(NSCell, self)->_controlSize == NSMiniControlSize)
++        return NO;
++    NSView *view = [self controlView];
++    if (view == nil)
++        return NO;
++    CGFloat height = [view bounds].size.height;
++    return (height > 0 && height < 28) || ![view translatesAutoresizingMaskIntoConstraints];
++}
++
+ - (NSEdgeInsets) _roundedPushAlignmentInsets {
++    if ([self _bezelIsFrame])
++        return NSEdgeInsetsMake(0, 0, 0, 0);
+     switch (NS_EXTRA(NSCell, self)->_controlSize) {
+     case NSSmallControlSize:
+         return NSEdgeInsetsMake(3, 5, 6, 5);
+@@ -1314,7 +1413,7 @@
+                                               pullsDown: [(NSPopUpButtonCell *) self pullsDown]
+                                                 pressed: pressed
+                                                 enabled: [self isEnabled]
+-                                                 active: [[_controlView window] isKeyWindow]
++                                                 active: (LBKeyWindowAsked++, [[_controlView window] isKeyWindow])
+                                             controlSize: [self controlSize]];
+     return YES;
+ }
+@@ -1537,6 +1636,10 @@
+         if ([self isBordered]) {
+             BOOL highlighted = (([self highlightsBy] & NSPushInCellMask) &&
+                                 [self isHighlighted]);
++            if ([[_controlView graphicsStyle] _lbFluent]) { // LogicBridge (R562): in the look of Windows it has the plate of the buttons beside it
++                [[_controlView graphicsStyle] drawPushButtonInRect: frame defaulted: [self _aquaBezelOn] pressed: highlighted enabled: [self isEnabled] active: YES];
++                break;
++            }
+             CGFloat topGray = highlighted ? 0.8 : 0.9;
+             CGFloat bottomGray = highlighted ? 0.7 : 0.8;
+ 
+@@ -1549,12 +1652,9 @@
+                 top.origin.y += bottom.size.height;
+ 
+             if (_isDarkDrawingAppearance()) {
+-                // translucent white over the window colour, lighter while pressed, with a dark frame
+-                [[NSColor colorWithCalibratedWhite: 1 alpha: highlighted ? 0.36 : 0.25] set];
+-                NSRectFillUsingOperation(top, NSCompositeSourceOver);
+-                NSRectFillUsingOperation(bottom, NSCompositeSourceOver);
+-                [[NSColor colorWithCalibratedWhite: 0 alpha: 0.2] set];
+-                NSFrameRectWithWidthUsingOperation(frame, 1, NSCompositeSourceOver);
++                // translucent white over the window colour, lighter while pressed; the corners round like those of the push buttons beside it since macOS 11 ("flexible push")
++                [[NSColor colorWithCalibratedWhite: 1 alpha: ![self isEnabled] ? 0.13 : highlighted ? 0.36 : 0.25] set];
++                [[NSBezierPath bezierPathWithRoundedRect: frame xRadius: 5 yRadius: 5] fill];
+             } else {
+                 [[NSColor colorWithCalibratedWhite: topGray alpha: 1] set];
+                 NSRectFill(top);
+@@ -1580,6 +1680,15 @@
+         break;
+ 
+     default: {
++        // LogicBridge (R562): the plate of a push button has the height of its size and stands in the middle of a taller frame; only the
++        // square styles grow with their frames. ("Show in Finder" in the settings filled half the page.)
++        if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSRoundedBezelStyle && [self isBordered]) {
++            CGFloat own = [self cellSize].height - adjustment.size.height;
++            if (own > 0 && frame.size.height > own + 8) {
++                frame.origin.y += floor((frame.size.height - own) / 2);
++                frame.size.height = own;
++            }
++        }
+         // The graphics style draws its images for a view that is not flipped; in a flipped view they
+         // are mirrored about the frame so that they come out the right way up.
+         CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];
+@@ -1598,12 +1707,17 @@
+             // pressed push-in buttons and default buttons are blue when drawn by the style
+             BOOL pressed = ([self highlightsBy] & NSPushInCellMask) && [self isHighlighted];
+ 
++            // LogicBridge: a push-on, push-off button of this style shows its on state with the artwork of the on value
++            // (the accent-coloured bezel, or what the appearance's own catalog has), not with the pressed one. The
++            // title's colour follows the artwork (see LBPushButtonArtworkWhite).
++            BOOL on = [self _aquaBezelOn];
++
+             if (![self _drawsPopUpBezelInRect: frame])
+                 [[_controlView graphicsStyle] drawPushButtonInRect: frame
+-                                                         defaulted: defaulted
+-                                                           pressed: pressed || [self isVisuallyHighlighted]
++                                                         defaulted: defaulted || on
++                                                           pressed: pressed || (!on && [self isVisuallyHighlighted])
+                                                            enabled: [self isEnabled]
+-                                                            active: [[controlView window] isKeyWindow]];
++                                                            active: on || (LBKeyWindowAsked++, [[controlView window] isKeyWindow])];
+         }
+         if (mirror)
+             CGContextRestoreGState(context);
+@@ -1658,7 +1772,7 @@
+         local.origin.x -= kImageMargin;
+         local.size.width += kImageMargin;
+         NSInteger state = [self state];
+-        BOOL active = [[controlView window] isKeyWindow];
++        BOOL active = (LBKeyWindowAsked++, [[controlView window] isKeyWindow]);
+ 
+         if (isSwitch)
+             [[controlView graphicsStyle] drawCheckBoxInRect: local
+@@ -1792,6 +1906,23 @@
+     titleRect.origin.y += floor((titleRect.size.height - textHeight) / 2 + 0.5);
+     titleRect.size.height = textHeight;
+ 
++    // A title that is a little too wide is drawn closer instead of being shortened, as in a pop-up button (see there; the text system does
++    // it for every cell): "High" in the 27 points its tab in the Drum Kit Designer leaves was "Hi..." (LogicBridge R562).
++    CGFloat excess = textSize.width - titleRect.size.width;
++    if (excess > 0 && excess <= textSize.width * 0.05 && titleRect.size.width > 0) {
++        CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];
++        NSRect wide = titleRect;
++
++        wide.size.width = ceil(textSize.width);
++        CGContextSaveGState(context);
++        CGContextTranslateCTM(context, titleRect.origin.x, 0);
++        CGContextScaleCTM(context, titleRect.size.width / wide.size.width, 1);
++        CGContextTranslateCTM(context, -titleRect.origin.x, 0);
++        [title _clipAndDrawInRect: wide];
++        CGContextRestoreGState(context);
++        return titleRect;
++    }
++
+     [title _clipAndDrawInRect: titleRect];
+ 
+     return titleRect; // FIXME: wrong value
+@@ -1865,11 +1996,14 @@
+         [NS_EXTRA(NSCell, self)->_titleOrAttributedTitle isKindOfClass: [NSString class]] && [self isEnabled]) {
+         BOOL pressed = ([self highlightsBy] & NSPushInCellMask) && [self isHighlighted];
+ 
+-        if (pressed || (defaulted && [[controlView window] isKeyWindow])) {
++        if (pressed || [self _aquaBezelOn] || (defaulted && (LBKeyWindowAsked++, [[controlView window] isKeyWindow]))) {
+             NSMutableAttributedString *white = [[title mutableCopy] autorelease];
+ 
+             [white addAttribute: NSForegroundColorAttributeName
+-                          value: [NSColor whiteColor]
++                          value: LBPushButtonArtworkWhite(controlView, pressed ? 2 : 0,
++                                                          defaulted || [self _aquaBezelOn] ? 1 : 0) > 0.6
++                                         ? [NSColor colorWithCalibratedWhite: 0 alpha: 0.85]
++                                         : [NSColor whiteColor]
+                           range: NSMakeRange(0, [white length])];
+             title = white;
+         }
+@@ -1944,6 +2078,9 @@
+ 
+     case NSImageOnly:
+         drawTitle = NO;
++        // LogicBridge (R562): the image of a pop-up button stands in the room its arrows leave
++        if (image != nil && [self isBordered] && [self isKindOfClass: [NSPopUpButtonCell class]] && titleRect.size.width >= imageSize.width)
++            imageOrigin.x = floor(NSMidX(titleRect) - imageSize.width / 2);
+         break;
+ 
+     case NSImageLeft:
+@@ -1964,6 +2101,11 @@
+             // a cell is as wide as its title and 18 points; the title may use the room the margin to the
+             // right of it leaves, so that it is not truncated by the width of the image area
+             titleRect.size.width += 4;
++        // (LogicBridge: the boxes of Windows 11 stand a little further from their titles; of the room for that, the cell has two points)
++        if ([self _isStockToggleImage: image] && ([[controlView window] isKindOfClass: [NSPanel class]] || [[controlView window] defaultButtonCell] != nil) && getenv("LB_AQUA_CONTROLS") == NULL) {
++            imageOrigin.x -= 1;
++            titleRect.origin.x += 1;
++        }
+         break;
+ 
+     case NSImageRight:
+@@ -2047,6 +2189,7 @@
+         titleSize = NSMakeSize(0, 0);
+     } else {
+         titleSize = [title size];
++        titleSize.height = ceil(titleSize.height); // whole points, as the title is drawn: the layout made a 24 point button of 23.7 and put its baseline a point too low (LogicBridge R562)
+     }
+     switch (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSDisclosureBezelStyle ? NSImageOnly : [self imagePosition]) {
+ 
+@@ -2146,8 +2289,9 @@
+             size->height = MAX(size->height, pushH);
+             return;
+         }
+-        size->width = ceil(titleWidth + pushPadding[index]);
+-        size->height = pushH;
++        BOOL bezelIsFrame = [self _bezelIsFrame];
++        size->width = ceil(titleWidth + (bezelIsFrame ? 24 : pushPadding[index]));
++        size->height = bezelIsFrame ? MAX(pushH, 24) : pushH;
+         return;
+     }
+ 
+@@ -2269,10 +2413,18 @@
+     if (!untilMouseUp)
+         return [super trackMouse: event inRect: frame ofView: view untilMouseUp: NO];
+ 
++    return [self _lbTrackButtonMouse: event inRect: frame ofView: view mask: 0 appliesMask: NO];
++}
++
++// Only NSControl's inherited, noncontinuous, single-cell NSButton path
++// supplies a mask. Other callers retain their established tracking behavior.
++- (BOOL) _lbTrackButtonMouse: (NSEvent *) event inRect: (NSRect) frame
++                       ofView: (NSView *) view mask: (NSInteger) mask
++                  appliesMask: (BOOL) appliesMask {
+     [[self retain] autorelease];
+     [[view retain] autorelease];
+ 
+-    NSPoint lastPoint = [event locationInWindow];
++    NSPoint lastPoint = [view convertPoint: [event locationInWindow] fromView: nil];
+     if (![self startTrackingAt: lastPoint inView: view])
+         return NO;
+ 
+@@ -2280,8 +2432,7 @@
+     BOOL result = NO;
+ 
+     for (;;) {
+-        NSPoint currentWindowPoint = [event locationInWindow];
+-        NSPoint currentPoint = [view convertPoint: currentWindowPoint fromView: nil];
++        NSPoint currentPoint = [view convertPoint: [event locationInWindow] fromView: nil];
+         BOOL isWithinCellFrame = NSMouseInRect(currentPoint, frame, flipped);
+ 
+         if ([self isHighlighted] != isWithinCellFrame) {
+@@ -2291,33 +2442,44 @@
+ 
+         if ([event type] == NSLeftMouseUp) {
+             [self stopTracking: lastPoint
+-                            at: currentWindowPoint
++                            at: currentPoint
+                         inView: view
+                      mouseIsUp: YES];
+             result = isWithinCellFrame;
+             break;
+         }
+ 
+-        if (![self continueTracking: lastPoint at: currentWindowPoint inView: view]) {
++        if (![self continueTracking: lastPoint at: currentPoint inView: view]) {
+             [self stopTracking: lastPoint
+-                            at: currentWindowPoint
++                            at: currentPoint
+                         inView: view
+                      mouseIsUp: NO];
+             result = NO;
+             break;
+         }
+ 
+-        if ([self isContinuous] && isWithinCellFrame && [view isKindOfClass: [NSControl class]])
+-            [(NSControl *) view sendAction: [(NSControl *) view action]
+-                                        to: [(NSControl *) view target]];
++        NSControl *control = (NSControl *) view;
++        if (appliesMask) {
++            if ([control cell] == self && isWithinCellFrame &&
++                [event type] == NSLeftMouseDown && (mask & NSLeftMouseDownMask))
++                [control sendAction: [control action] to: [control target]];
++
++            // A press action can install a different cell before release.
++            if ([control cell] != self) {
++                [self stopTracking: lastPoint at: currentPoint inView: view mouseIsUp: NO];
++                break;
++            }
++        } else if ([self isContinuous] && isWithinCellFrame && [view isKindOfClass: [NSControl class]]) {
++            [control sendAction: [control action] to: [control target]];
++        }
+ 
+         [[view window] flushWindow];
+-        lastPoint = currentWindowPoint;
++        lastPoint = currentPoint;
+         event = [[view window] nextEventMatchingMask: NSLeftMouseUpMask |
+                                                       NSLeftMouseDraggedMask];
+         if (event == nil) {
+             [self stopTracking: lastPoint
+-                            at: currentWindowPoint
++                            at: currentPoint
+                         inView: view
+                      mouseIsUp: NO];
+             result = NO;

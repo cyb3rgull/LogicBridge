@@ -1,0 +1,49 @@
+--- a/NSSQLitePersistentStore.m
++++ b/NSSQLitePersistentStore.m
+@@ -10,6 +10,28 @@
+ #include <sys/stat.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++
++// NSManagedObjectContext also accepts NSMergePolicy instances and subclasses.
++// Keep the two existing transaction strategies and reject unknown policies.
++@interface NSMergePolicy (LBStoreMergeType)
++- (NSUInteger)mergeType;
++@end
++
++static id policyForCommit(NSManagedObject *object) {
++    id policy = [[object managedObjectContext] mergePolicy];
++    if (policy == NSErrorMergePolicy || policy == NSMergeByPropertyObjectTrumpMergePolicy)
++        return policy;
++    if ([policy isKindOfClass:[NSMergePolicy class]] && [policy respondsToSelector:@selector(mergeType)]) {
++        NSUInteger type = [(NSMergePolicy *)policy mergeType];
++        if (getenv("LB_TRACE_COREDATA"))
++            fprintf(stderr, "LB_COREDATA merge policy %s type=%lu\n", object_getClassName(policy), (unsigned long)type);
++        switch (type) {
++            case 0: return NSErrorMergePolicy;
++            case 2: return NSMergeByPropertyObjectTrumpMergePolicy;
++        }
++    }
++    return nil;
++}
+ 
+ static BOOL storeErrorAt(NSError **error, NSInteger code, int line) {
+     // LogicBridge diagnostic (LB_TRACE_COREDATA): which check refused a store.
+@@ -400,7 +422,7 @@
+     BOOL success = statement && bindString(statement, 1, reference) == SQLITE_OK;
+     if (inserted) success = success && bindString(statement, 2, [[object entity] name]) == SQLITE_OK && sqlite3_bind_int64(statement, 3, _revision + 1) == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE;
+     else success = success && sqlite3_step(statement) == SQLITE_ROW && [columnString(statement, 0) isEqual:[[object entity] name]];
+-    BOOL objectTrump = [[object managedObjectContext] mergePolicy] == NSMergeByPropertyObjectTrumpMergePolicy;
++    BOOL objectTrump = policyForCommit(object) == NSMergeByPropertyObjectTrumpMergePolicy;
+     if (success && !inserted && !objectTrump && sqlite3_column_int64(statement, 1) != [object _storeVersion]) success = NO;
+     sqlite3_finalize(statement);
+     if (!success) return NO;
+@@ -455,7 +477,7 @@
+     if (_apple) return [self _appleCommitInserted:inserted updated:updated deleted:deleted error:error];
+     @synchronized(self) {
+         for (NSManagedObject *object in updated) {
+-            id policy = [[object managedObjectContext] mergePolicy];
++            id policy = policyForCommit(object);
+             if (policy != NSErrorMergePolicy && policy != NSMergeByPropertyObjectTrumpMergePolicy)
+                 return storeError(error, NSPersistentStoreOperationError);
+         }

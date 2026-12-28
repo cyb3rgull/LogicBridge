@@ -1,0 +1,56 @@
+--- a/NSPressGestureRecognizer.m
++++ b/NSPressGestureRecognizer.m
+@@ -18,8 +18,12 @@
+ */
+ 
+ #import "NSGestureRecognizer-Private.h"
++@interface NSGestureRecognizer (LBPendingRecognition)
++- (NSGestureRecognizerState) _lbTrackingState;
++@end
+ #import <AppKit/NSPressGestureRecognizer.h>
+ #import <AppKit/NSEvent.h>
++#import <CoreGraphics/CGEventSource.h>
+ #include <math.h>
+ 
+ #define EXTRA NS_EXTRA(NSPressGestureRecognizer, self)
+@@ -99,12 +103,20 @@
+ 
+ - (void) _pressHeld: (NSTimer *) timer {
+     [self _stopTimer];
+-    if (EXTRA->_tracking && [self state] == NSGestureRecognizerStatePossible)
++    // LogicBridge: the timer measures the press in run-loop time. When the application was busy past the press's end
++    // (Logic opening a plug-in window on the click that opens it), the timer fires before the button-up event that is
++    // already waiting is handled: a click would begin a long press (Logic then dragged the mixer insert slot). A press
++    // whose button is no longer down was released before it lasted long enough; its button-up event fails it.
++    // (+[NSEvent pressedMouseButtons] answers from the same state.)
++    if (EXTRA->_trackedButton >= 0 && EXTRA->_trackedButton < 32 &&
++        !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, (CGMouseButton) EXTRA->_trackedButton))
++        return;
++    if (EXTRA->_tracking && [self _lbTrackingState] == NSGestureRecognizerStatePossible)
+         [self setState: NSGestureRecognizerStateBegan];
+ }
+ 
+ - (void) _buttonDown: (NSEvent *) event button: (NSInteger) button {
+-    if (EXTRA->_tracking || [self state] != NSGestureRecognizerStatePossible || !buttonInMask(EXTRA->_buttonMask, button))
++    if (EXTRA->_tracking || [self _lbTrackingState] != NSGestureRecognizerStatePossible || !buttonInMask(EXTRA->_buttonMask, button))
+         return;
+     EXTRA->_tracking = YES;
+     EXTRA->_trackedButton = button;
+@@ -126,7 +138,7 @@
+ - (void) _buttonDragged: (NSEvent *) event button: (NSInteger) button {
+     if (!EXTRA->_tracking || button != EXTRA->_trackedButton)
+         return;
+-    NSGestureRecognizerState state = [self state];
++    NSGestureRecognizerState state = [self _lbTrackingState];
+     if (state == NSGestureRecognizerStatePossible) {
+         if (distanceBetween([event locationInWindow], EXTRA->_startLocation) > EXTRA->_allowableMovement) {
+             [self _stopTimer];
+@@ -141,7 +153,7 @@
+         return;
+     [self _stopTimer];
+     EXTRA->_tracking = NO;
+-    NSGestureRecognizerState state = [self state];
++    NSGestureRecognizerState state = [self _lbTrackingState];
+     if (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged)
+         [self setState: NSGestureRecognizerStateEnded];
+     else if (state == NSGestureRecognizerStatePossible)

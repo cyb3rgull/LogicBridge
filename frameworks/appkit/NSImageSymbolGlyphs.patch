@@ -1,0 +1,341 @@
+--- a/NSImageSymbolGlyphs.m
++++ b/NSImageSymbolGlyphs.m
+@@ -7,6 +7,7 @@
+  * SystemSymbols/LICENSE.Tabler), and the generic glyph drawn for every other
+  * symbol name. They are not Apple's symbol artwork.
+  */
++#import <objc/runtime.h>
+ #import "NSSVGRenderer.h"
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSBitmapImageRep.h>
+@@ -306,6 +307,11 @@
+     arrowHead(box, line, 1, 0.68, 1, 0, 0.22);
+     strokeLine(box, line, 0, 0.32, 1, 0.32);
+     arrowHead(box, line, 0, 0.32, -1, 0, 0.22);
++}
++
++static void drawArrowsLeftRightSquare(NSRect box, CGFloat line) {
++    drawPlaceholder(box, line);
++    drawArrowsLeftRight(NSInsetRect(box, NSWidth(box) * 0.2, NSHeight(box) * 0.16), line);
+ }
+ 
+ static void drawArrowsUpDown(NSRect box, CGFloat line) {
+@@ -701,6 +707,49 @@
+     [polyline(box, line, bolt, 6, YES) fill];
+ }
+ 
++// R529: further symbols Logic Pro 13 shows (reported as drawn empty before).
++// A die showing five: a rounded square with pips in the corners and the middle.
++static void drawDieFive(NSRect box, CGFloat line) {
++    NSRect square = squareOf(box);
++    strokeBox(square, line);
++    CGFloat pip = 0.17;
++    const CGFloat centers[5][2] = {{0.28, 0.28}, {0.72, 0.28}, {0.5, 0.5}, {0.28, 0.72}, {0.72, 0.72}};
++    for (int i = 0; i < 5; i++)
++        [[NSBezierPath bezierPathWithOvalInRect: part(square, centers[i][0] - pip / 2, centers[i][1] - pip / 2,
++                                                      centers[i][0] + pip / 2, centers[i][1] + pip / 2)] fill];
++}
++
++// A hand pointing up: the raised index finger over a closed fist with its knuckles.
++static void drawHandPointUp(NSRect box, CGFloat line) {
++    static const CGFloat outline[][2] = {
++        {0.40, 0.55}, {0.40, 0.94}, {0.47, 1.00}, {0.54, 0.94}, {0.54, 0.58},          // index finger
++        {0.62, 0.62}, {0.68, 0.58}, {0.74, 0.62}, {0.80, 0.56}, {0.84, 0.50},          // knuckles of the fist
++        {0.84, 0.30}, {0.74, 0.08}, {0.70, 0.00}, {0.36, 0.00}, {0.30, 0.10},          // heel of the hand
++        {0.18, 0.34}, {0.16, 0.42}, {0.22, 0.46}, {0.30, 0.38}, {0.40, 0.36},          // thumb
++    };
++    [polyline(box, line, outline, (int) (sizeof outline / sizeof outline[0]), YES) stroke];
++    strokeLine(box, line, 0.54, 0.58, 0.54, 0.42);
++    strokeLine(box, line, 0.68, 0.58, 0.68, 0.44);
++}
++
++static void drawRectanglePortrait(NSRect box, CGFloat line) { strokeBox(part(box, 0.18, 0, 0.82, 1), line); }
++
++// The tall box with its lower half filled.
++static void drawRectanglePortraitBottomHalf(NSRect box, CGFloat line) {
++    NSRect tall = part(box, 0.18, 0, 0.82, 1);
++    strokeBox(tall, line);
++    [NSBezierPath fillRect: part(NSInsetRect(tall, line, line), 0, 0, 1, 0.5)];
++}
++
++// A wide box with two filled triangles in it pointing out to its left and right sides.
++static void drawRectangleArrowsOutward(NSRect box, CGFloat line) {
++    drawRectangle(box, line);
++    static const CGFloat left[3][2] = {{0.12, 0.5}, {0.34, 0.34}, {0.34, 0.66}};
++    static const CGFloat right[3][2] = {{0.88, 0.5}, {0.66, 0.34}, {0.66, 0.66}};
++    [polyline(box, line, left, 3, YES) fill];
++    [polyline(box, line, right, 3, YES) fill];
++}
++
+ static const struct {
+     const char *name;
+     GlyphDrawer draw;
+@@ -713,6 +762,7 @@
+     { "arrow.down.circle.dotted", drawCircleArrowDownDotted },
+     { "arrow.down.to.line", drawArrowToLine },
+     { "arrow.left.arrow.right", drawArrowsLeftRight },
++    { "arrow.left.arrow.right.square", drawArrowsLeftRightSquare },
+     { "arrow.right.and.smalltarget", drawArrowToTarget },
+     { "arrow.turn.down.left", drawTurnDownLeft },
+     { "arrow.turn.down.right", drawTurnDownRight },
+@@ -731,6 +781,7 @@
+     { "checkmark.diamond", drawCheckDiamond },
+     { "checkmark.seal", drawCheckSeal },
+     { "creditcard", drawCreditCard },
++    { "die.face.5", drawDieFive },
+     { "doc.text.magnifyingglass", drawDocMagnifier },
+     { "document.viewfinder.fill", drawDocViewfinderFill },
+     { "eject.fill", drawEjectFill },
+@@ -738,6 +789,7 @@
+     { "folder", drawFolder },
+     { "folder.fill", drawFolderFill },
+     { "globe", drawNetwork },
++    { "hand.point.up", drawHandPointUp },
+     { "inset.filled.bottomhalf.rectangle", drawPanelBottom },
+     { "inset.filled.bottomthird.square", drawPanelBottomThird },
+     { "inset.filled.lefthalf.topright.bottomright.rectangle", drawPanelLeftSplit },
+@@ -757,8 +809,11 @@
+     { "plus.square.on.square", drawOverlapPlus },
+     { "radar", drawRadar },
+     { "rectangle", drawRectangle },
++    { "rectangle.arrowtriangle.2.outward", drawRectangleArrowsOutward },
+     { "rectangle.grid.1x2", drawRectangleRows },
+     { "rectangle.on.rectangle.slash", drawOverlapSlash },
++    { "rectangle.portrait", drawRectanglePortrait },
++    { "rectangle.portrait.bottomhalf.filled", drawRectanglePortraitBottomHalf },
+     { "rectangle.topthird.inset.filled", drawPanelTopThird },
+     { "safari", drawCompass },
+     { "slider.horizontal.below.square.fill.and.square", drawSliderSquares },
+@@ -807,6 +862,7 @@
+     { "arrow.up.right", "go-next-symbolic" },
+     { "arrow.up.right.square", "focus-windows-symbolic" },
+     { "arrow.uturn.backward", "edit-undo-symbolic" },
++    { "arrow.uturn.forward", "edit-redo-symbolic" },
+     { "bold", "format-text-bold-symbolic" },
+     { "bold.italic.underline", "format-text-bold-symbolic" },
+     { "book", "user-bookmarks-symbolic" },
+@@ -986,6 +1042,13 @@
+         NSBundle *bundle = [NSBundle bundleForClass: [NSImage class]];
+         NSString *path = [bundle pathForResource: key ofType: @"svg" inDirectory: @"SystemSymbols"];
+         NSData *data = path ? [NSData dataWithContentsOfFile: path] : nil;
++        // LogicBridge: the redo arrow is the undo arrow mirrored (16 x 16 view box).
++        if (data == nil && strcmp(svgName, "edit-redo-symbolic") == 0 && (data = svgDataForName("edit-undo-symbolic")) != nil) {
++            NSMutableString *svg = [[[objc_getClass("NSMutableString") alloc] initWithData: data encoding: NSUTF8StringEncoding] autorelease];
++            NSUInteger replaced = [svg replaceOccurrencesOfString: @"<path " withString: @"<path transform=\"matrix(-1 0 0 1 16 0)\" "
++                                                          options: 0 range: NSMakeRange(0, [svg length])];
++            data = replaced > 0 ? [svg dataUsingEncoding: NSUTF8StringEncoding] : nil;
++        }
+         [cache setObject: data ? (id) data : (id) [NSNull null] forKey: key];
+         return data;
+     }
+@@ -1065,27 +1128,126 @@
+     @synchronized([NSImage class]) {
+         if (!tried) {
+             tried = YES;
+-            CTFontRef candidate = CTFontCreateWithName(CFSTR(".SFSymbolsFallback-Regular"), SYMBOL_FONT_SIZE, NULL);
+-            if (candidate != NULL) {
+-                // a name the system does not have gives some other font; only the symbol font itself will do
++            // the symbol font of macOS where the user has put it, else our own free drawings (schriften/mksymbols.py)
++            static const struct { NSString *name, *part; } fonts[] = { { @".SFSymbolsFallback-Regular", @"SFSymbols" }, { @"LBSymbols-Regular", @"LBSymbols" } };
++            for (size_t i = 0; i < sizeof fonts / sizeof *fonts && font == NULL; i++) {
++                CTFontRef candidate = CTFontCreateWithName((CFStringRef) fonts[i].name, SYMBOL_FONT_SIZE, NULL);
++                if (candidate == NULL)
++                    continue;
++                // a name the system does not have gives some other font; only a symbol font itself will do
+                 CFStringRef name = CTFontCopyPostScriptName(candidate);
+-                BOOL right = name != NULL && [(NSString *) name rangeOfString: @"SFSymbols"].location != NSNotFound;
++                BOOL right = name != NULL && [(NSString *) name rangeOfString: fonts[i].part].location != NSNotFound;
+                 if (name != NULL)
+                     CFRelease(name);
+                 if (right)
+                     font = candidate;
+                 else
+                     CFRelease(candidate);
++                if (font != NULL)
++                    NSLog(@"LB_SYMBOL symbol font %@", fonts[i].name);
+             }
+-            NSLog(@"LB_SYMBOL original symbol font %s", font != NULL ? "in use" : "not installed; substitutes are drawn");
++            if (font == NULL)
++                NSLog(@"LB_SYMBOL no symbol font; substitutes are drawn");
+         }
+     }
+     return font;
+ }
+ 
++// Names later than the table: where the same font has them (found by looking at its glyphs; work/r545 of LogicBridge).
++static const struct { const char *name; uint32_t code; } laterSymbols[] = {
++    { "arrow.backward", 0x100C0C }, { "arrow.backward.circle", 0x100C0D }, { "arrow.backward.circle.fill", 0x100C0E },
++    { "arrow.backward.square", 0x100C0F }, { "arrow.backward.square.fill", 0x100C10 }, { "arrow.backward.to.line", 0x10108B },
++    { "arrow.down.backward", 0x100C43 }, { "arrow.down.backward.circle", 0x100C44 }, { "arrow.down.backward.circle.fill", 0x100C45 },
++    { "arrow.down.backward.square", 0x100C46 }, { "arrow.down.backward.square.fill", 0x100C47 }, { "arrow.down.forward", 0x100C48 },
++    { "arrow.down.forward.and.arrow.up.backward", 0x100C7B }, { "arrow.down.forward.and.arrow.up.backward.circle", 0x100C7C },
++    { "arrow.down.forward.and.arrow.up.backward.circle.fill", 0x100C7D }, { "arrow.down.forward.circle", 0x100C49 },
++    { "arrow.down.forward.circle.fill", 0x100C4A }, { "arrow.down.forward.square", 0x100C4B }, { "arrow.down.forward.square.fill", 0x100C4C },
++    { "arrow.forward", 0x100C11 }, { "arrow.forward.circle", 0x100C12 }, { "arrow.forward.circle.fill", 0x100C13 },
++    { "arrow.forward.square", 0x100C14 }, { "arrow.forward.square.fill", 0x100C15 }, { "arrow.forward.to.line", 0x10108F },
++    { "arrow.up.backward", 0x100C39 }, { "arrow.up.backward.and.arrow.down.forward", 0x100C76 },
++    { "arrow.up.backward.and.arrow.down.forward.circle", 0x100C77 }, { "arrow.up.backward.and.arrow.down.forward.circle.fill", 0x100C78 },
++    { "arrow.up.backward.circle", 0x100C3A }, { "arrow.up.backward.circle.fill", 0x100C3B }, { "arrow.up.backward.square", 0x100C3C },
++    { "arrow.up.backward.square.fill", 0x100C3D }, { "arrow.up.forward", 0x100C3E }, { "arrow.up.forward.app", 0x100BB5 },
++    { "arrow.up.forward.app.fill", 0x100BB6 }, { "arrow.up.forward.circle", 0x100C3F }, { "arrow.up.forward.circle.fill", 0x100C40 },
++    { "arrow.up.forward.square", 0x100C41 }, { "arrow.up.forward.square.fill", 0x100C42 }, { "arrow.uturn.backward", 0x100C4D },
++    { "arrow.uturn.backward.circle", 0x100C4E }, { "arrow.uturn.backward.circle.badge.ellipsis", 0x100C50 },
++    { "arrow.uturn.backward.circle.fill", 0x100C4F }, { "arrow.uturn.backward.square", 0x100C51 }, { "arrow.uturn.backward.square.fill", 0x100C52 },
++    { "arrow.uturn.forward", 0x100C53 }, { "arrow.uturn.forward.circle", 0x100C54 }, { "arrow.uturn.forward.circle.fill", 0x100C55 },
++    { "arrow.uturn.forward.square", 0x100C56 }, { "arrow.uturn.forward.square.fill", 0x100C57 }, { "arrowtriangle.backward", 0x100C00 },
++    { "arrowtriangle.backward.circle", 0x100C02 }, { "arrowtriangle.backward.circle.fill", 0x100C03 }, { "arrowtriangle.backward.fill", 0x100C01 },
++    { "arrowtriangle.backward.square", 0x100C04 }, { "arrowtriangle.backward.square.fill", 0x100C05 }, { "arrowtriangle.forward", 0x100C06 },
++    { "arrowtriangle.forward.circle", 0x100C08 }, { "arrowtriangle.forward.circle.fill", 0x100C09 }, { "arrowtriangle.forward.fill", 0x100C07 },
++    { "arrowtriangle.forward.square", 0x100C0A }, { "arrowtriangle.forward.square.fill", 0x100C0B }, { "atom", 0x100B1A },
++    { "backward.circle", 0x100E83 }, { "backward.circle.fill", 0x100E84 }, { "book.closed", 0x10091E }, { "book.closed.fill", 0x10091F },
++    { "building.columns", 0x100928 }, { "building.columns.fill", 0x100929 }, { "checkmark.diamond", 0x10105A },
++    { "checkmark.diamond.fill", 0x10105B }, { "chevron.backward", 0x100BF6 }, { "chevron.backward.circle", 0x100BF7 },
++    { "chevron.backward.circle.fill", 0x100BF8 }, { "chevron.backward.square", 0x100BF9 }, { "chevron.backward.square.fill", 0x100BFA },
++    { "chevron.forward", 0x100BFB }, { "chevron.forward.circle", 0x100BFC }, { "chevron.forward.circle.fill", 0x100BFD },
++    { "chevron.forward.square", 0x100BFE }, { "chevron.forward.square.fill", 0x100BFF }, { "clock.arrow.circlepath", 0x1008D4 }, { "cpu", 0x100AE5 },
++    { "delete.backward", 0x101088 }, { "delete.backward.fill", 0x101089 }, { "delete.forward", 0x101092 }, { "delete.forward.fill", 0x101093 },
++    { "diamond", 0x1007C8 }, { "diamond.fill", 0x1007C9 }, { "display", 0x1008B9 }, { "doc.badge.gearshape", 0x100A5A },
++    { "doc.badge.gearshape.fill", 0x100A5B }, { "doc.badge.plus", 0x1008D7 }, { "ellipsis.rectangle", 0x100829 },
++    { "ellipsis.rectangle.fill", 0x10082A }, { "folder.badge.gearshape", 0x1008CD }, { "folder.badge.gearshape.fill", 0x1008CE },
++    { "folder.badge.questionmark", 0x1009C6 }, { "folder.badge.questionmark.fill", 0x1009C7 }, { "forward.circle", 0x100E85 },
++    { "forward.circle.fill", 0x100E86 }, { "gearshape", 0x1008CB }, { "gearshape.2", 0x10094E }, { "gearshape.2.fill", 0x10094F },
++    { "gearshape.fill", 0x1008CC }, { "hand.point.up", 0x100939 }, { "hand.point.up.fill", 0x10093A }, { "infinity.circle", 0x100D4F },
++    { "infinity.circle.fill", 0x100D50 }, { "keyboard.chevron.compact.left", 0x1008ED }, { "list.bullet.rectangle", 0x100A73 },
++    { "list.bullet.rectangle.fill", 0x100EBF }, { "list.bullet.rectangle.portrait", 0x100E72 }, { "list.bullet.rectangle.portrait.fill", 0x100E73 },
++    { "macwindow.badge.plus", 0x1008D9 }, { "memorychip", 0x100AE6 }, { "mic.badge.plus", 0x100E81 }, { "mic.fill.badge.plus", 0x100E82 },
++    { "network", 0x100906 }, { "octagon", 0x1007CA }, { "octagon.fill", 0x1007CB }, { "paintbrush.pointed", 0x1008F6 },
++    { "paintbrush.pointed.fill", 0x1008F7 }, { "person.fill.checkmark", 0x100BE7 }, { "person.fill.questionmark", 0x100BE9 },
++    { "person.fill.xmark", 0x100BE8 }, { "person.wave.2", 0x100F8C }, { "person.wave.2.fill", 0x100F8D }, { "pianokeys", 0x1007FD },
++    { "playpause.circle", 0x10169E }, { "playpause.circle.fill", 0x10169F }, { "plus.square.dashed", 0x100D25 }, { "power.circle", 0x100DC3 },
++    { "power.circle.fill", 0x100DC4 }, { "rectangle.portrait", 0x1007CF }, { "rectangle.portrait.fill", 0x1007D0 }, { "repeat.1.circle", 0x100D4D },
++    { "repeat.1.circle.fill", 0x100D4E }, { "repeat.circle", 0x100D4B }, { "repeat.circle.fill", 0x100D4C }, { "ruler", 0x1007C0 },
++    { "ruler.fill", 0x1007C1 }, { "screwdriver", 0x100908 }, { "screwdriver.fill", 0x100909 }, { "scroll", 0x10090F }, { "scroll.fill", 0x100910 },
++    { "shuffle.circle", 0x100D49 }, { "shuffle.circle.fill", 0x100D4A }, { "sidebar.leading", 0x100C31 }, { "sidebar.trailing", 0x100C32 },
++    { "slider.vertical.3", 0x1007F2 }, { "snowflake.circle", 0x1011CC }, { "snowflake.circle.fill", 0x1011CD }, { "speaker.circle", 0x100EC1 },
++    { "speaker.circle.fill", 0x100EC2 }, { "speaker.minus", 0x10170C }, { "speaker.minus.fill", 0x10170D }, { "speaker.plus", 0x10170A },
++    { "speaker.plus.fill", 0x10170B }, { "speaker.wave.2.circle", 0x100951 }, { "speaker.wave.2.circle.fill", 0x100952 },
++    { "square.2.stack.3d", 0x100BED }, { "square.2.stack.3d.bottom.fill", 0x100BEF }, { "square.2.stack.3d.top.fill", 0x100BEE },
++    { "square.3.stack.3d", 0x100BF0 }, { "square.3.stack.3d.bottom.fill", 0x100BF3 }, { "square.3.stack.3d.middle.fill", 0x100BF2 },
++    { "square.3.stack.3d.top.fill", 0x100BF1 }, { "square.grid.3x3", 0x1009B2 }, { "square.grid.3x3.fill", 0x1009B3 },
++    { "square.grid.3x3.square", 0x100AD0 }, { "star.square", 0x100827 }, { "star.square.fill", 0x100828 }, { "terminal", 0x100A7C },
++    { "terminal.fill", 0x100A8F }, { "text.book.closed", 0x100AD7 }, { "text.book.closed.fill", 0x100AD8 }, { "text.magnifyingglass", 0x100B65 },
++    { "text.viewfinder", 0x100E43 }, { "waveform.badge.exclamationmark", 0x100EFD }, { "waveform.badge.magnifyingglass", 0x100EFE },
++    { "waveform.badge.mic", 0x1010E8 }, { "waveform.badge.minus", 0x100E37 }, { "waveform.badge.plus", 0x100E36 }, { "waveform.slash", 0x1013CF },
++    { "wrench.and.screwdriver", 0x10090A }, { "wrench.and.screwdriver.fill", 0x10090B }, { "xmark.diamond", 0x100883 },
++    { "xmark.diamond.fill", 0x100884 },
++};
++
++// Symbols that got another name; the drawing stayed.
++static const struct { const char *from, *to; } renamedSymbols[] = {
++    { "speaker.wave.1", "speaker.1" }, { "speaker.wave.2", "speaker.2" }, { "speaker.wave.3", "speaker.3" },
++    { "line.3.horizontal", "line.horizontal.3" }, { "text.document", "doc.text" }, { "document", "doc" }, { "metronome.fill", "metronome" },
++};
++
++static NSNumber *symbolCode(NSString *name) {
++    NSNumber *code = [symbolFontMap() objectForKey: name];
++    const char *string = [name UTF8String];
++    if (code != nil || string == NULL)
++        return code;
++    for (size_t i = 0; i < sizeof laterSymbols / sizeof *laterSymbols; i++)
++        if (strcmp(laterSymbols[i].name, string) == 0)
++            return [NSNumber numberWithUnsignedInt: laterSymbols[i].code];
++    for (size_t i = 0; i < sizeof renamedSymbols / sizeof *renamedSymbols; i++) {
++        size_t length = strlen(renamedSymbols[i].from);
++        if (strncmp(string, renamedSymbols[i].from, length) == 0 && (string[length] == '.' || string[length] == 0)) {
++            NSString *older = [NSString stringWithFormat: @"%s%s", renamedSymbols[i].to, string + length];
++            if ([[symbolFontMap() objectForKey: older] isKindOfClass: [NSNumber class]])
++                return [symbolFontMap() objectForKey: older];
++        }
++    }
++    return nil;
++}
++
+ // The glyph of a symbol name in the symbol font, 0 when the font or the name is not there.
++// "power.circle.fill#inside" is what stands in the filled shape (LogicBridge R566: a symbol drawn in two colours has its sign in the first and the shape in the second).
++#define INSIDE @"#inside"
+ static CGGlyph symbolFontGlyph(NSString *name, CTFontRef *fontOut) {
+-    NSNumber *code = [symbolFontMap() objectForKey: name];
++    if ([name hasSuffix: INSIDE])
++        name = [name substringToIndex: [name length] - [INSIDE length]];
++    NSNumber *code = symbolCode(name);
+     if (![code isKindOfClass: [NSNumber class]])
+         return 0;
+     CTFontRef font = symbolFont();
+@@ -1124,6 +1286,65 @@
+     return YES;
+ }
+ 
++// The outlines of a glyph one after the other; the one around all others is left out.
++typedef struct { CGMutablePathRef now, inside, outer; CGFloat most; CGPoint at; } contours;
++static void addElement(void *info, const CGPathElement *e) {
++    CGMutablePathRef path = info;
++    const CGPoint *p = e->points;
++    if (e->type == kCGPathElementMoveToPoint)
++        CGPathMoveToPoint(path, NULL, p[0].x, p[0].y);
++    else if (e->type == kCGPathElementAddLineToPoint)
++        CGPathAddLineToPoint(path, NULL, p[0].x, p[0].y);
++    else if (e->type == kCGPathElementAddCurveToPoint)
++        CGPathAddCurveToPoint(path, NULL, p[0].x, p[0].y, p[1].x, p[1].y, p[2].x, p[2].y);
++    else
++        CGPathCloseSubpath(path);
++}
++static void contourDone(contours *c) {
++    if (c->now == NULL)
++        return;
++    CGRect box = CGPathGetBoundingBox(c->now);
++    CGFloat area = box.size.width * box.size.height;
++    CGMutablePathRef in = c->now;
++    if (c->outer == NULL || area > c->most) {
++        in = c->outer;
++        c->outer = c->now;
++        c->most = area;
++    }
++    if (in != NULL) {
++        CGPathApply(in, c->inside, addElement);
++        CGPathRelease(in);
++    }
++    c->now = NULL;
++}
++static void contourElement(void *info, const CGPathElement *e) {
++    contours *c = info;
++    if (e->type == kCGPathElementMoveToPoint) {
++        contourDone(c);
++        c->now = CGPathCreateMutable();
++    }
++    if (c->now == NULL || e->type == kCGPathElementCloseSubpath) {
++        if (c->now != NULL)
++            CGPathCloseSubpath(c->now);
++        return;
++    }
++    const CGPoint *p = e->points, a = c->at;
++    if (e->type == kCGPathElementAddQuadCurveToPoint)
++        CGPathAddCurveToPoint(c->now, NULL, (a.x + 2 * p[0].x) / 3, (a.y + 2 * p[0].y) / 3,
++                              (p[1].x + 2 * p[0].x) / 3, (p[1].y + 2 * p[0].y) / 3, p[1].x, p[1].y);
++    else
++        addElement(c->now, e);
++    c->at = p[e->type == kCGPathElementAddCurveToPoint ? 2 : e->type == kCGPathElementAddQuadCurveToPoint ? 1 : 0];
++}
++static CGPathRef insideOfShape(CGPathRef path) {
++    contours c = { NULL, CGPathCreateMutable(), NULL, 0 };
++    CGPathApply(path, &c, contourElement);
++    contourDone(&c);
++    if (c.outer != NULL)
++        CGPathRelease(c.outer);
++    return c.inside;
++}
++
+ BOOL NSImageSymbolFontDraw(NSString *name, NSRect rect) {
+     CTFontRef font = NULL;
+     CGGlyph glyph = symbolFontGlyph(name, &font);
+@@ -1135,6 +1356,11 @@
+     CGPathRef path = CTFontCreatePathForGlyph(font, glyph, NULL);
+     if (path == NULL)
+         return NO;
++    if ([name hasSuffix: INSIDE]) {
++        CGPathRef inside = insideOfShape(path);
++        CGPathRelease(path);
++        path = inside;
++    }
+     CGContextRef context = (CGContextRef) [[NSGraphicsContext currentContext] graphicsPort];
+     if (context == NULL) {
+         CGPathRelease(path);

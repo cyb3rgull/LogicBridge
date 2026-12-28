@@ -1,0 +1,59 @@
+--- a/CALayerContext.m
++++ QuartzCore/CALayerContext.m
+@@ -1,3 +1,4 @@
++#include <objc/runtime.h>
+ #import <Foundation/NSArray.h>
+ #import <Foundation/NSString.h>
+ #import <QuartzCore/CALayer.h>
+@@ -360,18 +361,41 @@
+     if (width == 0 || height == 0 || width > 16384 || height > 16384)
+         return;
+ 
+-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+-    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, colorSpace,
+-                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+-    CGColorSpaceRelease(colorSpace);
+-    if (context == NULL)
+-        return;
++    // The bitmap the tree is composited into is kept between frames, and its surface (an image) is what the window
++    // gets: a frame used to cost an allocation of the whole picture and a copy of it on top of the compositing.
++    // LB_PERF=1 prints the time of each frame.
++    static char keptKey;
++    static int perf = -1;
++    if (perf < 0)
++        perf = getenv("LB_PERF") != NULL;
++    CFAbsoluteTime started = perf ? CFAbsoluteTimeGetCurrent() : 0;
++    CGContextRef context = (CGContextRef) objc_getAssociatedObject(self, &keptKey);
++    if (context != NULL && (CGBitmapContextGetWidth(context) != width || CGBitmapContextGetHeight(context) != height))
++        context = NULL;
++    if (context == NULL) {
++        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++        context = CGBitmapContextCreate(NULL, width, height, 8, 0, colorSpace,
++                                        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
++        CGColorSpaceRelease(colorSpace);
++        if (context == NULL)
++            return;
++        objc_setAssociatedObject(self, &keptKey, (id) context, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        CGContextRelease(context);
++    }
++    CGContextSaveGState(context);
+     CGContextClearRect(context, CGRectMake(0, 0, width, height));
+     [_renderer _renderInSoftwareContext: context];
+-    CGImageRef image = CGBitmapContextCreateImage(context);
+-    CGContextRelease(context);
+-    [(id) _subwindow setSoftwareContents: (id) image];
+-    CGImageRelease(image);
++    CGContextRestoreGState(context);
++    id surface = [(id) context respondsToSelector: @selector(surface)] ? [(id) context surface] : nil;
++    if (surface != nil) {
++        [(id) _subwindow setSoftwareContents: surface];
++    } else {
++        CGImageRef image = CGBitmapContextCreateImage(context);
++        [(id) _subwindow setSoftwareContents: (id) image];
++        CGImageRelease(image);
++    }
++    if (perf)
++        fprintf(stderr, "LB_PERF softrender %zux%zu %.1fms\n", width, height, (CFAbsoluteTimeGetCurrent() - started) * 1000.0);
+ }
+ 
+ - (void) renderLayerTree: (CALayer *) layer {

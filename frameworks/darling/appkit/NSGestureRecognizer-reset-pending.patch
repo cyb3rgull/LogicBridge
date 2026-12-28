@@ -1,0 +1,25 @@
+--- a/AppKit/NSGestureRecognizer.m
++++ b/AppKit/NSGestureRecognizer.m
+@@ -189,7 +189,22 @@
+ }
+ 
+ - (void) setEnabled: (BOOL) enabled {
++    if (_enabled == enabled)
++        return;
+     _enabled = enabled;
++    // A pending pan or press can already own a start point or timer even
++    // though its threshold has not yet been reached.
++    if (!enabled && _state == NSGestureRecognizerStatePossible && _lastEvent != nil) {
++        switch ([_lastEvent type]) {
++        case NSEventTypeLeftMouseDown: case NSEventTypeLeftMouseDragged:
++        case NSEventTypeRightMouseDown: case NSEventTypeRightMouseDragged:
++        case NSEventTypeOtherMouseDown: case NSEventTypeOtherMouseDragged:
++            [self reset];
++            break;
++        default: break;
++        }
++        return;
++    }
+     if (!enabled && (_state == NSGestureRecognizerStateBegan || _state == NSGestureRecognizerStateChanged))
+         [self setState: NSGestureRecognizerStateCancelled];
+     if (!enabled)

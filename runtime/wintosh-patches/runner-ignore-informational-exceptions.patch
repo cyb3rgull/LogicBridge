@@ -1,0 +1,212 @@
+diff --git a/wintosh-windows/runtime/darling_windows_runner.cpp b/wintosh-windows/runtime/darling_windows_runner.cpp
+index 52dcd7f..8dfb630 100644
+--- a/wintosh-windows/runtime/darling_windows_runner.cpp
++++ b/wintosh-windows/runtime/darling_windows_runner.cpp
+@@ -10,6 +10,8 @@
+ #include "darling_windows_dyld.h"
+ #include "darling_windows_runtime.h"
+ #include "darling_windows_corefoundation.h"
++#include "../platform/darling_windows_stdio.h"
++#include "../../../../outputs/LogicBridge/runtime/lb_libsystem_objc.hpp"
+ 
+ #include <windows.h>
+ 
+@@ -256,6 +258,35 @@ std::filesystem::path DefaultPrefix(const std::filesystem::path& image)
+ namespace {
+ volatile LONG guest_exception_boundary_active = 0;
+ 
++// Resolves an address to "<module>+0x<offset>" for fault diagnostics. Returns
++// an empty string when the address does not belong to a loaded image.
++std::string DescribeFaultAddress(std::uint64_t address)
++{
++	if (address == 0) return {};
++	MEMORY_BASIC_INFORMATION information{};
++	if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &information,
++		sizeof(information)) == 0)
++		return {};
++	wchar_t path[1024]{};
++	const auto length = GetModuleFileNameW(
++		static_cast<HMODULE>(information.AllocationBase), path,
++		static_cast<DWORD>(std::size(path)));
++	if (length == 0) return {};
++	const auto base = reinterpret_cast<std::uint64_t>(information.AllocationBase);
++	char encoded[2048]{};
++	const auto narrow = WideCharToMultiByte(CP_UTF8, 0, path, static_cast<int>(length),
++		encoded, static_cast<int>(sizeof(encoded) - 1), nullptr, nullptr);
++	if (narrow <= 0) return {};
++	encoded[narrow] = '\0';
++	std::string file(encoded);
++	const auto separator = file.find_last_of("\\/");
++	if (separator != std::string::npos) file.erase(0, separator + 1);
++	char result[1200]{};
++	std::snprintf(result, sizeof(result), "%s+0x%llX", file.c_str(),
++		static_cast<unsigned long long>(address - base));
++	return result;
++}
++
+ LONG WINAPI GuestExceptionBoundary(PEXCEPTION_POINTERS pointers)
+ {
+ 	if (InterlockedCompareExchange(&guest_exception_boundary_active, 0, 0) == 0)
+@@ -268,6 +299,11 @@ LONG WINAPI GuestExceptionBoundary(PEXCEPTION_POINTERS pointers)
+ 	// should be converted into a guest-fault report here.
+ 	if (code == 0xE06D7363u)
+ 		return EXCEPTION_CONTINUE_SEARCH;
++	// Informational exceptions are not faults: a debugger-style thread name (0x406D1388, raised by graphics drivers
++	// for their worker threads), OutputDebugString (0x40010006/0x4001000A). Their raisers catch them themselves; a
++	// report here also ran a driver thread's small stack out.
++	if ((code & 0xC0000000u) == 0x40000000u)
++		return EXCEPTION_CONTINUE_SEARCH;
+ #if defined(_M_ARM64)
+ 	const auto pc = pointers != nullptr && pointers->ContextRecord != nullptr ?
+ 		static_cast<unsigned long long>(pointers->ContextRecord->Pc) : 0ull;
+@@ -305,6 +341,121 @@ LONG WINAPI GuestExceptionBoundary(PEXCEPTION_POINTERS pointers)
+ 	if (length > 0)
+ 		WriteFile(GetStdHandle(STD_ERROR_HANDLE), message,
+ 			static_cast<DWORD>(length), &written, nullptr);
++	// A raw stack scan is not a full unwind, but it identifies the calling
++	// images when no debugger is attached and the host module layout is known.
++	if (pointers != nullptr && pointers->ContextRecord != nullptr) {
++		const auto faulting = DescribeFaultAddress(pc);
++		if (!faulting.empty()) {
++			char line[1200]{};
++			const auto count = std::snprintf(line, sizeof(line),
++				"DARLING_GUEST_EXCEPTION_MODULE=%s\n", faulting.c_str());
++			if (count > 0)
++				WriteFile(GetStdHandle(STD_ERROR_HANDLE), line,
++					static_cast<DWORD>(count), &written, nullptr);
++		}
++		constexpr std::size_t kScanWords = 24;
++		const auto* stack = reinterpret_cast<const std::uint64_t*>(sp);
++		for (std::size_t index = 0; index < kScanWords; ++index) {
++			std::uint64_t value = 0;
++			__try {
++				value = stack[index];
++			} __except (EXCEPTION_EXECUTE_HANDLER) {
++				break;
++			}
++			const auto described = DescribeFaultAddress(value);
++			if (described.empty()) continue;
++			char line[1200]{};
++			const auto count = std::snprintf(line, sizeof(line),
++				"DARLING_GUEST_STACK[%zu]=0x%llX %s\n", index,
++				static_cast<unsigned long long>(value), described.c_str());
++			if (count > 0)
++				WriteFile(GetStdHandle(STD_ERROR_HANDLE), line,
++					static_cast<DWORD>(count), &written, nullptr);
++		}
++#if defined(_M_X64)
++		{
++			const auto* c = pointers->ContextRecord;
++			char regs[512]{};
++			const auto n = std::snprintf(regs, sizeof(regs),
++				"LB_GUEST_REGS rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n",
++				c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rbp, c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15);
++			if (n > 0) WriteFile(GetStdHandle(STD_ERROR_HANDLE), regs, static_cast<DWORD>(n), &written, nullptr);
++			// LogicBridge: the low lane of each XMM register as a float (NaN and denormal faults in DSP code), and with
++			// LB_CRASH_MEM="<reg>[+<reg>*<scale>][+-<offset>]:<floats>;..." (or ',') the floats at addresses formed from the faulting
++			// registers, e.g. "rcx+r9*4-8:4,r14+0x5a0:8".
++			{
++				char xmm[1400]{}; int used = std::snprintf(xmm, sizeof(xmm), "LB_GUEST_XMM");
++				const M128A* x = &c->Xmm0;
++				for (int k = 0; k < 16 && used > 0 && used < static_cast<int>(sizeof(xmm)); ++k) {
++					float f[4]; std::memcpy(f, &x[k], sizeof(f));
++					used += std::snprintf(xmm + used, sizeof(xmm) - used, " x%d=%g,%g", k, f[0], f[1]);
++				}
++				if (used > 0 && used < static_cast<int>(sizeof(xmm))) { xmm[used++] = '\n'; WriteFile(GetStdHandle(STD_ERROR_HANDLE), xmm, static_cast<DWORD>(used), &written, nullptr); }
++				const char* spec = std::getenv("LB_CRASH_MEM");
++				const auto reg_value = [c](const char* name, std::size_t len, DWORD64& out) {
++					const struct { const char* n; DWORD64 v; } table[] = {
++						{"rax", c->Rax}, {"rbx", c->Rbx}, {"rcx", c->Rcx}, {"rdx", c->Rdx}, {"rsi", c->Rsi}, {"rdi", c->Rdi},
++						{"rbp", c->Rbp}, {"rsp", c->Rsp}, {"r8", c->R8}, {"r9", c->R9}, {"r10", c->R10}, {"r11", c->R11},
++						{"r12", c->R12}, {"r13", c->R13}, {"r14", c->R14}, {"r15", c->R15}};
++					for (const auto& e : table) if (std::strlen(e.n) == len && std::strncmp(e.n, name, len) == 0) { out = e.v; return true; }
++					return false;
++				};
++				while (spec != nullptr && *spec != 0) {
++					const char* end = std::strpbrk(spec, ",;");
++					const std::string item(spec, end ? static_cast<std::size_t>(end - spec) : std::strlen(spec));
++					spec = end ? end + 1 : nullptr;
++					const auto colon = item.find(':');
++					const std::string expr = item.substr(0, colon);
++					const int count = colon == std::string::npos ? 8 : (std::min)(64, std::atoi(item.c_str() + colon + 1));
++					DWORD64 address = 0; std::size_t i = 0; bool ok = true; int sign = 1;
++					while (i < expr.size() && ok) {
++						if (expr[i] == '+') { sign = 1; ++i; continue; }
++						if (expr[i] == '-') { sign = -1; ++i; continue; }
++						std::size_t j = i; while (j < expr.size() && expr[j] != '+' && expr[j] != '-') ++j;
++						const std::string term = expr.substr(i, j - i); i = j;
++						const auto star = term.find('*');
++						DWORD64 v = 0;
++						const std::string head = term.substr(0, star);
++						if (!head.empty() && head[0] == 'r') ok = reg_value(head.c_str(), head.size(), v);
++						else v = std::strtoull(head.c_str(), nullptr, 0);
++						if (star != std::string::npos) v = static_cast<DWORD64>(static_cast<long long>(v) * std::strtoll(term.c_str() + star + 1, nullptr, 0));
++						address += sign > 0 ? v : static_cast<DWORD64>(-static_cast<long long>(v));
++					}
++					char text[1600]{}; int m = std::snprintf(text, sizeof(text), "LB_GUEST_MEM %s @%llx:", expr.c_str(), static_cast<unsigned long long>(address));
++					MEMORY_BASIC_INFORMATION info{};
++					const auto* p = reinterpret_cast<const float*>(static_cast<std::uintptr_t>(address));
++					if (!ok || VirtualQuery(p, &info, sizeof(info)) == 0 || info.State != MEM_COMMIT ||
++						(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 ||
++						reinterpret_cast<const char*>(p) + count * sizeof(float) > reinterpret_cast<const char*>(info.BaseAddress) + info.RegionSize)
++						m += std::snprintf(text + m, sizeof(text) - m, " unreadable");
++					else
++						for (int k = 0; k < count && m > 0 && m < static_cast<int>(sizeof(text)) - 32; ++k) m += std::snprintf(text + m, sizeof(text) - m, " %g", p[k]);
++					if (m > 0 && m < static_cast<int>(sizeof(text))) { text[m++] = '\n'; WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, static_cast<DWORD>(m), &written, nullptr); }
++				}
++			}
++			// LogicBridge: a register that holds the first bytes of a deferred-import trap stub ("48 BF <name pointer>",
++			// see deferred.hpp) means guest code read a missing DATA import as if it were the real object. Name it.
++			const struct { const char* name; DWORD64 value; } registers[] = {
++				{"rax", c->Rax}, {"rbx", c->Rbx}, {"rcx", c->Rcx}, {"rdx", c->Rdx}, {"rsi", c->Rsi}, {"rdi", c->Rdi},
++				{"r8", c->R8}, {"r9", c->R9}, {"r10", c->R10}, {"r11", c->R11}, {"r12", c->R12}, {"r13", c->R13},
++				{"r14", c->R14}, {"r15", c->R15}};
++			for (const auto& reg : registers) {
++				if ((reg.value & 0xffffu) != 0xbf48u) continue;
++				const auto* symbol = reinterpret_cast<const char*>(static_cast<std::uintptr_t>(reg.value >> 16));
++				MEMORY_BASIC_INFORMATION info{};
++				if (VirtualQuery(symbol, &info, sizeof(info)) == 0 || info.State != MEM_COMMIT ||
++					(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) continue;
++				const auto room = static_cast<std::size_t>(reinterpret_cast<const char*>(info.BaseAddress) + info.RegionSize - symbol);
++				const auto length = strnlen(symbol, (std::min)(room, static_cast<std::size_t>(300)));
++				if (length == 0 || length >= 300 || length >= room) continue;
++				char text[512]{};
++				const auto m = std::snprintf(text, sizeof(text), "LB_DEFERRED_DATA_READ %s=%s\n", reg.name, symbol);
++				if (m > 0) WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, static_cast<DWORD>(m), &written, nullptr);
++			}
++		}
++#endif
++		lb_objc4::DumpGuestStack(stack, std::getenv("LB_GUEST_FRAMES") ? 65536 : 1024, static_cast<std::uintptr_t>(pc));
++	}
+ 	ExitProcess(139);
+ 	return EXCEPTION_CONTINUE_SEARCH;
+ }
+@@ -331,6 +482,8 @@ int RunGuestWithWindowsExceptionBoundary(
+ #if defined(_WIN32)
+ 	PVOID handler = nullptr;
+ 	const bool boundary_enabled = true;
++	// LogicBridge: keep room for the crash report when the guest overflows its stack.
++	{ ULONG guarantee = 128 * 1024; SetThreadStackGuarantee(&guarantee); }
+ 	handler = AddVectoredExceptionHandler(1, GuestExceptionBoundary);
+ 	InterlockedExchange(&guest_exception_boundary_active, 1);
+ 	__try {
+@@ -392,7 +545,18 @@ int wmain(int argc, wchar_t** argv)
+ 				std::wcout << L"Wintosh 0.1.1\n";
+ 				return 0;
+ 			}
+-			if (!end_options && argument == L"--inspect") {
++			if (!end_options && argument == L"--preflight") {
++                options.preflight=true;
++                continue;
++            }
++			if (!end_options && argument == L"--tolerate-missing") {
++				// Keep loading when a required dependency image is absent and
++				// bind its imports to named trap entries. Intended for the
++				// Logic bootstrap where macOS system frameworks do not exist.
++				options.tolerate_missing = true;
++				continue;
++			}
++            if (!end_options && argument == L"--inspect") {
+ 				inspect = true;
+ 				continue;
+ 			}

@@ -1,0 +1,21 @@
+--- a/O2Context_builtin_FT.m
++++ darling-cocotron/Onyx2D/O2Context_builtin_FT.m
+@@ -239,6 +239,18 @@
+     [self establishFontStateInDeviceIfDirty];
+ 
+     O2Font_freetype *font = (O2Font_freetype *) gState->_font;
++    // LogicBridge diagnostic (LB_TRACE_GLYPHS=1): what each glyph run is drawn with.
++    static int traceGlyphs = -1;
++    if (traceGlyphs < 0)
++        traceGlyphs = getenv("LB_TRACE_GLYPHS") != NULL;
++    if (traceGlyphs) {
++        const O2Float *fill = gState->_fillColor != NULL ? O2ColorGetComponents(gState->_fillColor) : NULL;
++        size_t fillCount = gState->_fillColor != NULL ? O2ColorGetNumberOfComponents(gState->_fillColor) : 0;
++        fprintf(stderr, "LB_GLYPHS n=%lu first=%u font=%s size=%.2f at=(%.1f,%.1f) trm=[%.2f %.2f %.2f %.2f] alpha=%.2f fill=%zu:%.2f/%.2f mode=%d surface=%zux%zu\n",
++                (unsigned long) count, (unsigned) glyphs[0], [[(NSString *) O2FontCopyFullName((O2FontRef) font) autorelease] UTF8String] ?: "?", fontSize.height, point.x, point.y,
++                Trm.a, Trm.b, Trm.c, Trm.d, gState->_alpha, fillCount, fillCount ? fill[0] : -1, fillCount ? fill[fillCount - 1] : -1,
++                (int) gState->_textDrawingMode, (size_t) O2ImageGetWidth(_surface), (size_t) O2ImageGetHeight(_surface));
++    }
+     /* FT_Load_Glyph replaces the shared face glyph slot and bitmap.
+      * Hold the same font lock used by metric queries through rasterization. */
+     @synchronized(font) {

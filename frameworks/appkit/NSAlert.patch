@@ -1,0 +1,13 @@
+--- a/NSAlert.m
++++ b/NSAlert.m
+@@ -409,6 +409,10 @@
+     // short message gives a narrow alert, as on macOS), unless an accessory
+     // view is wider.
+     CGFloat wrapWidth = MAX(TEXT_COLUMN_WIDTH, accessorySize.width);
++    // LogicBridge (R574): a check box does not break its title: the column grows with it, where it was cut off in German
++    // ("Diese Meldung für dieses Gerät nicht mehr anzeigen").
++    if (_showsSuppressionButton)
++        wrapWidth = MAX(wrapWidth, MIN(ceil([[_suppressionButton cell] cellSize].width) + 2, 2 * TEXT_COLUMN_WIDTH));
+     textSize = NSMakeSize(wrapWidth - TEXTFIELD_MARGIN * 2,
+                           NSStringDrawerLargeDimension);
+ 

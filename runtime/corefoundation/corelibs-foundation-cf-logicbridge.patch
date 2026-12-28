@@ -1,0 +1,528 @@
+diff --git a/Sources/CoreFoundation/CFLocaleKeys.c b/Sources/CoreFoundation/CFLocaleKeys.c
+index 7eac80e..96050a3 100644
+--- a/Sources/CoreFoundation/CFLocaleKeys.c
++++ b/Sources/CoreFoundation/CFLocaleKeys.c
+@@ -238,3 +238,107 @@ CF_EXPORT CFStringRef const kCFDateFormatterUsesCharacterDirection __attribute__
+ CF_EXPORT CFStringRef const kCFDateFormatterCalendarName __attribute__((alias ("kCFDateFormatterCalendarIdentifierKey")));
+ 
+ #endif
++
++// LogicBridge: Mach-O has no __attribute__((alias)); Apple builds these via a
++// linker alias list. Define them as constant strings with the same contents.
++#if defined(LOGICBRIDGE) && TARGET_OS_MAC
++CONST_STRING_DECL(kCFBuddhistCalendar, "buddhist");
++CONST_STRING_DECL(kCFChineseCalendar, "chinese");
++CONST_STRING_DECL(kCFGregorianCalendar, "gregorian");
++CONST_STRING_DECL(kCFHebrewCalendar, "hebrew");
++CONST_STRING_DECL(kCFISO8601Calendar, "iso8601");
++CONST_STRING_DECL(kCFIndianCalendar, "indian");
++CONST_STRING_DECL(kCFIslamicCalendar, "islamic");
++CONST_STRING_DECL(kCFIslamicTabularCalendar, "islamic-tbla");
++CONST_STRING_DECL(kCFIslamicUmmAlQuraCalendar, "islamic-umalqura");
++CONST_STRING_DECL(kCFIslamicCivilCalendar, "islamic-civil");
++CONST_STRING_DECL(kCFJapaneseCalendar, "japanese");
++CONST_STRING_DECL(kCFPersianCalendar, "persian");
++CONST_STRING_DECL(kCFRepublicOfChinaCalendar, "roc");
++CONST_STRING_DECL(kCFLocaleCalendarIdentifier, "calendar");
++CONST_STRING_DECL(kCFLocaleCalendar, "kCFLocaleCalendarKey");
++CONST_STRING_DECL(kCFLocaleCollationIdentifier, "collation");
++CONST_STRING_DECL(kCFLocaleCollatorIdentifier, "kCFLocaleCollatorIdentifierKey");
++CONST_STRING_DECL(kCFLocaleCountryCode, "kCFLocaleCountryCodeKey");
++CONST_STRING_DECL(kCFLocaleCurrencyCode, "currency");
++CONST_STRING_DECL(kCFLocaleCurrencySymbol, "kCFLocaleCurrencySymbolKey");
++CONST_STRING_DECL(kCFLocaleDecimalSeparator, "kCFLocaleDecimalSeparatorKey");
++CONST_STRING_DECL(kCFLocaleExemplarCharacterSet, "kCFLocaleExemplarCharacterSetKey");
++CONST_STRING_DECL(kCFLocaleGroupingSeparator, "kCFLocaleGroupingSeparatorKey");
++CONST_STRING_DECL(kCFLocaleIdentifier, "kCFLocaleIdentifierKey");
++CONST_STRING_DECL(kCFLocaleLanguageCode, "kCFLocaleLanguageCodeKey");
++CONST_STRING_DECL(kCFLocaleMeasurementSystem, "kCFLocaleMeasurementSystemKey");
++CONST_STRING_DECL(kCFLocaleTemperatureUnit, "kCFLocaleTemperatureUnitKey");
++CONST_STRING_DECL(kCFLocaleScriptCode, "kCFLocaleScriptCodeKey");
++CONST_STRING_DECL(kCFLocaleUsesMetricSystem, "kCFLocaleUsesMetricSystemKey");
++CONST_STRING_DECL(kCFLocaleVariantCode, "kCFLocaleVariantCodeKey");
++CONST_STRING_DECL(kCFDateFormatterAMSymbol, "kCFDateFormatterAMSymbolKey");
++CONST_STRING_DECL(kCFDateFormatterCalendar, "kCFDateFormatterCalendarKey");
++CONST_STRING_DECL(kCFDateFormatterCalendarIdentifier, "kCFDateFormatterCalendarIdentifierKey");
++CONST_STRING_DECL(kCFDateFormatterDefaultDate, "kCFDateFormatterDefaultDateKey");
++CONST_STRING_DECL(kCFDateFormatterDefaultFormat, "kCFDateFormatterDefaultFormatKey");
++CONST_STRING_DECL(kCFDateFormatterEraSymbols, "kCFDateFormatterEraSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterGregorianStartDate, "kCFDateFormatterGregorianStartDateKey");
++CONST_STRING_DECL(kCFDateFormatterIsLenient, "kCFDateFormatterIsLenientKey");
++CONST_STRING_DECL(kCFDateFormatterLongEraSymbols, "kCFDateFormatterLongEraSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterMonthSymbols, "kCFDateFormatterMonthSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterPMSymbol, "kCFDateFormatterPMSymbolKey");
++CONST_STRING_DECL(kCFDateFormatterQuarterSymbols, "kCFDateFormatterQuarterSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterShortMonthSymbols, "kCFDateFormatterShortMonthSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterShortQuarterSymbols, "kCFDateFormatterShortQuarterSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterShortStandaloneMonthSymbols, "kCFDateFormatterShortStandaloneMonthSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterShortStandaloneQuarterSymbols, "kCFDateFormatterShortStandaloneQuarterSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterShortStandaloneWeekdaySymbols, "kCFDateFormatterShortStandaloneWeekdaySymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterShortWeekdaySymbols, "kCFDateFormatterShortWeekdaySymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterStandaloneMonthSymbols, "kCFDateFormatterStandaloneMonthSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterStandaloneQuarterSymbols, "kCFDateFormatterStandaloneQuarterSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterStandaloneWeekdaySymbols, "kCFDateFormatterStandaloneWeekdaySymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterTimeZone, "kCFDateFormatterTimeZoneKey");
++CONST_STRING_DECL(kCFDateFormatterTwoDigitStartDate, "kCFDateFormatterTwoDigitStartDateKey");
++CONST_STRING_DECL(kCFDateFormatterVeryShortMonthSymbols, "kCFDateFormatterVeryShortMonthSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterVeryShortStandaloneMonthSymbols, "kCFDateFormatterVeryShortStandaloneMonthSymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterVeryShortStandaloneWeekdaySymbols, "kCFDateFormatterVeryShortStandaloneWeekdaySymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterVeryShortWeekdaySymbols, "kCFDateFormatterVeryShortWeekdaySymbolsKey");
++CONST_STRING_DECL(kCFDateFormatterWeekdaySymbols, "kCFDateFormatterWeekdaySymbolsKey");
++CONST_STRING_DECL(kCFNumberFormatterAlwaysShowDecimalSeparator, "kCFNumberFormatterAlwaysShowDecimalSeparatorKey");
++CONST_STRING_DECL(kCFNumberFormatterCurrencyCode, "kCFNumberFormatterCurrencyCodeKey");
++CONST_STRING_DECL(kCFNumberFormatterCurrencyDecimalSeparator, "kCFNumberFormatterCurrencyDecimalSeparatorKey");
++CONST_STRING_DECL(kCFNumberFormatterCurrencyGroupingSeparator, "kCFNumberFormatterCurrencyGroupingSeparatorKey");
++CONST_STRING_DECL(kCFNumberFormatterCurrencySymbol, "kCFNumberFormatterCurrencySymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterDecimalSeparator, "kCFNumberFormatterDecimalSeparatorKey");
++CONST_STRING_DECL(kCFNumberFormatterDefaultFormat, "kCFNumberFormatterDefaultFormatKey");
++CONST_STRING_DECL(kCFNumberFormatterExponentSymbol, "kCFNumberFormatterExponentSymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterFormatWidth, "kCFNumberFormatterFormatWidthKey");
++CONST_STRING_DECL(kCFNumberFormatterGroupingSeparator, "kCFNumberFormatterGroupingSeparatorKey");
++CONST_STRING_DECL(kCFNumberFormatterGroupingSize, "kCFNumberFormatterGroupingSizeKey");
++CONST_STRING_DECL(kCFNumberFormatterInfinitySymbol, "kCFNumberFormatterInfinitySymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterInternationalCurrencySymbol, "kCFNumberFormatterInternationalCurrencySymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterIsLenient, "kCFNumberFormatterIsLenientKey");
++CONST_STRING_DECL(kCFNumberFormatterMaxFractionDigits, "kCFNumberFormatterMaxFractionDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterMaxIntegerDigits, "kCFNumberFormatterMaxIntegerDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterMaxSignificantDigits, "kCFNumberFormatterMaxSignificantDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterMinFractionDigits, "kCFNumberFormatterMinFractionDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterMinIntegerDigits, "kCFNumberFormatterMinIntegerDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterMinSignificantDigits, "kCFNumberFormatterMinSignificantDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterMinusSign, "kCFNumberFormatterMinusSignKey");
++CONST_STRING_DECL(kCFNumberFormatterMultiplier, "kCFNumberFormatterMultiplierKey");
++CONST_STRING_DECL(kCFNumberFormatterNaNSymbol, "kCFNumberFormatterNaNSymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterNegativePrefix, "kCFNumberFormatterNegativePrefixKey");
++CONST_STRING_DECL(kCFNumberFormatterNegativeSuffix, "kCFNumberFormatterNegativeSuffixKey");
++CONST_STRING_DECL(kCFNumberFormatterPaddingCharacter, "kCFNumberFormatterPaddingCharacterKey");
++CONST_STRING_DECL(kCFNumberFormatterPaddingPosition, "kCFNumberFormatterPaddingPositionKey");
++CONST_STRING_DECL(kCFNumberFormatterPerMillSymbol, "kCFNumberFormatterPerMillSymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterPercentSymbol, "kCFNumberFormatterPercentSymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterPlusSign, "kCFNumberFormatterPlusSignKey");
++CONST_STRING_DECL(kCFNumberFormatterPositivePrefix, "kCFNumberFormatterPositivePrefixKey");
++CONST_STRING_DECL(kCFNumberFormatterPositiveSuffix, "kCFNumberFormatterPositiveSuffixKey");
++CONST_STRING_DECL(kCFNumberFormatterRoundingIncrement, "kCFNumberFormatterRoundingIncrementKey");
++CONST_STRING_DECL(kCFNumberFormatterRoundingMode, "kCFNumberFormatterRoundingModeKey");
++CONST_STRING_DECL(kCFNumberFormatterSecondaryGroupingSize, "kCFNumberFormatterSecondaryGroupingSizeKey");
++CONST_STRING_DECL(kCFNumberFormatterUseGroupingSeparator, "kCFNumberFormatterUseGroupingSeparatorKey");
++CONST_STRING_DECL(kCFNumberFormatterUseSignificantDigits, "kCFNumberFormatterUseSignificantDigitsKey");
++CONST_STRING_DECL(kCFNumberFormatterZeroSymbol, "kCFNumberFormatterZeroSymbolKey");
++CONST_STRING_DECL(kCFNumberFormatterUsesCharacterDirection, "kCFNumberFormatterUsesCharacterDirectionKey");
++CONST_STRING_DECL(kCFDateFormatterUsesCharacterDirection, "kCFDateFormatterUsesCharacterDirectionKey");
++CONST_STRING_DECL(kCFDateFormatterCalendarName, "kCFDateFormatterCalendarIdentifierKey");
++#endif
+diff --git a/Sources/CoreFoundation/CFPlatform.c b/Sources/CoreFoundation/CFPlatform.c
+index f8953e2..9288934 100644
+--- a/Sources/CoreFoundation/CFPlatform.c
++++ b/Sources/CoreFoundation/CFPlatform.c
+@@ -1645,7 +1645,7 @@ CF_PRIVATE int asprintf(char **ret, const char *format, ...) {
+ 
+ #endif
+ 
+-#if DEPLOYMENT_RUNTIME_SWIFT
++#if DEPLOYMENT_RUNTIME_SWIFT || defined(LOGICBRIDGE) /* platform thread helpers */
+ #include <fcntl.h>
+ 
+ extern void *swift_retain(void *);
+@@ -2441,3 +2441,17 @@ CF_EXPORT int _CFPosixSpawnAttrSetFlags(_CFPosixSpawnAttrRef spawn_attr, short f
+ #endif
+ 
+ #endif
++
++#if defined(LOGICBRIDGE)
++// LogicBridge: implemented in Swift Foundation upstream; plain C here.
++#include <pwd.h>
++CFStringRef CFCopyUserName(void) {
++    const char *name = getenv("USER");
++    struct passwd *pw = (name == NULL || name[0] == 0) ? getpwuid(getuid()) : NULL;
++    if (pw != NULL) name = pw->pw_name;
++    return CFStringCreateWithCString(kCFAllocatorSystemDefault, name ? name : "", kCFStringEncodingUTF8);
++}
++CF_EXPORT Boolean _CFGetCurrentDirectory(char *path, int maxlen) {
++    return getcwd(path, maxlen) != NULL;
++}
++#endif
+diff --git a/Sources/CoreFoundation/CFRunLoop.c b/Sources/CoreFoundation/CFRunLoop.c
+index eaa35cb..e18199a 100644
+--- a/Sources/CoreFoundation/CFRunLoop.c
++++ b/Sources/CoreFoundation/CFRunLoop.c
+@@ -53,7 +53,7 @@ extern void objc_terminate(void);
+ #endif
+ 
+ #if USE_DISPATCH_SOURCE_FOR_TIMERS
+-#if !TARGET_OS_MAC
++#if !CF_LB_TARGET_MAC
+ typedef uint32_t mach_port_t;
+ typedef uint32_t mach_port_name_t;
+ #endif
+@@ -63,18 +63,18 @@ typedef uint32_t mach_port_name_t;
+ #include <dispatch/private.h>
+ #else
+ extern dispatch_queue_t _dispatch_runloop_root_queue_create_4CF(const char *_Nullable label, unsigned long flags);
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ extern mach_port_t _dispatch_runloop_root_queue_get_port_4CF(dispatch_queue_t queue);
+ #endif
+ #endif
+ extern void _dispatch_source_set_runloop_timer_4CF(dispatch_source_t source, dispatch_time_t start, uint64_t interval, uint64_t leeway);
+ extern bool _dispatch_runloop_root_queue_perform_4CF(dispatch_queue_t queue);
+ 
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ typedef mach_port_t dispatch_runloop_handle_t;
+ #elif TARGET_OS_LINUX || TARGET_OS_FREEBSD
+ typedef int dispatch_runloop_handle_t;
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+ typedef uint64_t dispatch_runloop_handle_t;
+ #elif TARGET_OS_WIN32
+ typedef HANDLE dispatch_runloop_handle_t;
+@@ -82,7 +82,7 @@ typedef HANDLE dispatch_runloop_handle_t;
+ #error "runloop support not implemented on this platform"
+ #endif
+ 
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ #include <sys/param.h>
+ #include "CFUserNotification.h"
+ #include <mach/mach.h>
+@@ -130,7 +130,7 @@ dispatch_runloop_handle_t _dispatch_get_main_queue_port_4CF(void);
+ extern void _dispatch_main_queue_callback_4CF(void *_Null_unspecified msg);
+ #endif
+ 
+-#if TARGET_OS_WIN32 || TARGET_OS_LINUX || TARGET_OS_BSD
++#if TARGET_OS_WIN32 || TARGET_OS_LINUX || CF_LB_TARGET_BSD
+ CF_EXPORT _CFThreadRef _CF_pthread_main_thread_np(void);
+ #define pthread_main_thread_np() _CF_pthread_main_thread_np()
+ #endif
+@@ -239,7 +239,7 @@ typedef int kern_return_t;
+ 
+ // In order to reuse most of the code across Mach and Windows v1 RunLoopSources, we define a
+ // simple abstraction layer spanning Mach ports and Windows HANDLES
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ #define CFPORT_NULL MACH_PORT_NULL
+ typedef mach_port_t __CFPortSet;
+ 
+@@ -475,7 +475,7 @@ CF_INLINE kern_return_t __CFPortSetRemove(__CFPort port, __CFPortSet portSet) {
+ CF_INLINE void __CFPortSetFree(__CFPortSet portSet) {
+     close(portSet);
+ }
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+ 
+ #include <sys/types.h>
+ #include <sys/event.h>
+@@ -561,6 +561,10 @@ static kern_return_t mk_timer_arm(__CFPort timer, int64_t expire_tsr) {
+     }
+ 
+     int id = __CFPORT_TIMER_UNPACK_ID(timer);
++#if defined(LOGICBRIDGE)
++    if (getenv("LOGICBRIDGE_TRACE_DISPATCH")) fprintf(stderr, "LB_CF_MKTIMER_ARM now=%llu expire_tsr=%lld expire_ns=%llu duration_ms=%lld\n",
++        (unsigned long long)now, (long long)expire_tsr, (unsigned long long)expire_time, (long long)duration);
++#endif
+     struct kevent tev;
+     EV_SET(
+         &tev,
+@@ -685,7 +689,7 @@ typedef	struct UnsignedWide {
+ typedef UnsignedWide		AbsoluteTime;
+ #endif
+ 
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ extern mach_port_name_t mk_timer_create(void);
+ extern kern_return_t mk_timer_destroy(mach_port_name_t name);
+ extern kern_return_t mk_timer_cancel(mach_port_name_t name, AbsoluteTime *result_time);
+@@ -777,7 +781,7 @@ static kern_return_t mk_timer_cancel(HANDLE name, AbsoluteTime *result_time) {
+     }
+     return (int)res;
+ }
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+ /*
+  * This implementation of the mk_timer_* stubs is defined with the
+  * implementation of the CFPort* stubs.
+@@ -1090,7 +1094,7 @@ static CFRunLoopModeRef __CFRunLoopCopyMode(CFRunLoopRef rl, CFStringRef modeNam
+     if (KERN_SUCCESS != ret) CRASH("*** Unable to insert timer port into port set. (%d) ***", ret);
+ #endif
+     rlm->_timerPort = CFPORT_NULL;
+-#if TARGET_OS_BSD && !TARGET_OS_FREEBSD
++#if CF_LB_TARGET_BSD && !TARGET_OS_FREEBSD
+     rlm->_timerPort = mk_timer_create(rlm->_portSet);
+ #else
+     rlm->_timerPort = mk_timer_create();
+@@ -2132,7 +2136,7 @@ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE0_PERFORM_FUNCTION__(void (*pe
+ }
+ 
+ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__(
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+         void *(*perform)(void *msg, CFIndex size, CFAllocatorRef allocator, void *info),
+         mach_msg_header_t *msg, CFIndex size, mach_msg_header_t **reply,
+ #else
+@@ -2141,7 +2145,7 @@ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__(
+         void *info) __attribute__((noinline));
+ 
+ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__(
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+         void *(*perform)(void *msg, CFIndex size, CFAllocatorRef allocator, void *info),
+         mach_msg_header_t *msg, CFIndex size, mach_msg_header_t **reply,
+ #else
+@@ -2149,7 +2153,7 @@ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__(
+ #endif
+         void *info) {
+     if (perform) {
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+         *reply = perform(msg, size, kCFAllocatorSystemDefault, info);
+ #else
+         perform(info);
+@@ -2248,7 +2252,7 @@ CF_PRIVATE dispatch_time_t __CFTSRToDispatchTime(uint64_t tsr) {
+ #endif
+ 
+ // msg, size and reply are unused on Windows
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ static Boolean __CFRunLoopDoSource1(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFRunLoopSourceRef rls, mach_msg_header_t *msg, CFIndex size, mach_msg_header_t **reply) __attribute__((noinline));
+ 
+ static Boolean __CFRunLoopDoSource1(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFRunLoopSourceRef rls, mach_msg_header_t *msg, CFIndex size, mach_msg_header_t **reply)
+@@ -2275,7 +2279,7 @@ static Boolean __CFRunLoopDoSource1(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFRun
+         CFRUNLOOP_ARP_BEGIN(rl)
+         cf_trace(KDEBUG_EVENT_CFRL_IS_CALLING_SOURCE1 | DBG_FUNC_START, rl, rlm, perform, info);
+         __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__(perform,
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+             msg, size, reply,
+ #endif
+             info);
+@@ -2659,7 +2663,7 @@ CF_EXPORT Boolean _CFRunLoopFinished(CFRunLoopRef rl, CFStringRef modeName) {
+ 
+ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInterval seconds, Boolean stopAfterHandle, CFRunLoopModeRef previousMode) __attribute__((noinline));
+ 
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ 
+ #define TIMEOUT_INFINITY (~(mach_msg_timeout_t)0)
+ 
+@@ -2922,7 +2926,7 @@ static Boolean __CFRunLoopServiceFileDescriptors(__CFPortSet set, __CFPort port,
+     return true;
+ }
+ 
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+ 
+ #define TIMEOUT_INFINITY UINT64_MAX
+ 
+@@ -3115,12 +3119,12 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+     Boolean didDispatchPortLastTime = true;
+     int32_t retVal = 0;
+     do {
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+         voucher_mach_msg_state_t voucherState = VOUCHER_MACH_MSG_STATE_UNCHANGED;
+         voucher_t voucherCopy = NULL;
+ #endif
+         uint8_t msg_buffer[3 * 1024];
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+         mach_msg_header_t *msg = NULL;
+         mach_port_t livePort = MACH_PORT_NULL;
+ #elif TARGET_OS_WIN32 || TARGET_OS_CYGWIN
+@@ -3154,7 +3158,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+ 
+ #if __HAS_DISPATCH__
+         if (CFPORT_NULL != dispatchPort && !didDispatchPortLastTime) {
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+             msg = (mach_msg_header_t *)msg_buffer;
+             if (__CFRunLoopServiceMachPort(dispatchPort, &msg, sizeof(msg_buffer), &livePort, 0, &voucherState, NULL, rl, rlm)) {
+                 goto handle_msg;
+@@ -3167,7 +3171,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+             if (__CFRunLoopWaitForMultipleObjects(NULL, &dispatchPort, 0, 0, &livePort, NULL)) {
+                 goto handle_msg;
+             }
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+             if (__CFRunLoopServiceFileDescriptors(CFPORTSET_NULL, dispatchPort, 0, &livePort)) {
+                 goto handle_msg;
+             }
+@@ -3195,7 +3199,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+ 
+         CFAbsoluteTime sleepStart = poll ? 0.0 : CFAbsoluteTimeGetCurrent();
+ 
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ #if USE_DISPATCH_SOURCE_FOR_TIMERS
+         do {
+             msg = (mach_msg_header_t *)msg_buffer;
+@@ -3228,7 +3232,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+         __CFRunLoopWaitForMultipleObjects(waitSet, NULL, poll ? 0 : TIMEOUT_INFINITY, rlm->_msgQMask, &livePort, &windowsMessageReceived);
+ #elif TARGET_OS_LINUX
+         __CFRunLoopServiceFileDescriptors(waitSet, CFPORT_NULL, poll ? 0 : TIMEOUT_INFINITY, &livePort);
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+         __CFRunLoopServiceFileDescriptors(waitSet, CFPORT_NULL, poll ? 0 : TIMEOUT_INFINITY, &livePort);
+ #else
+ #error "invoking the port set select implementation is required"
+@@ -3343,7 +3347,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+             __CFRunLoopUnlock(rl);
+             _CFSetTSD(__CFTSDKeyIsInGCDMainQ, (void *)6, NULL);
+ 
+-#if TARGET_OS_WIN32 || TARGET_OS_LINUX || TARGET_OS_BSD
++#if TARGET_OS_WIN32 || TARGET_OS_LINUX || CF_LB_TARGET_BSD
+             void *msg = 0;
+ #endif
+             CFRUNLOOP_ARP_BEGIN(NULL)
+@@ -3368,14 +3372,14 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+             // Despite the name, this works for windows handles as well
+             CFRunLoopSourceRef rls = __CFRunLoopModeFindSourceForMachPort(rl, rlm, livePort);
+             if (rls) {
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+ 		mach_msg_header_t *reply = NULL;
+ 		sourceHandledThisLoop = __CFRunLoopDoSource1(rl, rlm, rls, msg, msg->msgh_size, &reply) || sourceHandledThisLoop;
+ 		if (NULL != reply) {
+ 		    (void)mach_msg(reply, MACH_SEND_MSG, reply->msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+ 		    CFAllocatorDeallocate(kCFAllocatorSystemDefault, reply);
+ 		}
+-#elif TARGET_OS_WIN32 || (TARGET_OS_LINUX && !TARGET_OS_CYGWIN) || TARGET_OS_BSD
++#elif TARGET_OS_WIN32 || (TARGET_OS_LINUX && !TARGET_OS_CYGWIN) || CF_LB_TARGET_BSD
+                 sourceHandledThisLoop = __CFRunLoopDoSource1(rl, rlm, rls) || sourceHandledThisLoop;
+ #endif
+             } else {
+@@ -3386,7 +3390,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
+         
+         /* --- BLOCKS --- */
+         
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+         if (msg && msg != (mach_msg_header_t *)msg_buffer) free(msg);
+ #endif
+         
+@@ -3523,7 +3527,7 @@ void CFRunLoopWakeUp(CFRunLoopRef rl) {
+     
+     cf_trace(KDEBUG_EVENT_CFRL_WAKEUP | DBG_FUNC_START, rl, 0, 0, 0);
+     
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+     kern_return_t ret;
+     /* We unconditionally try to send the message, since we don't want
+      * to lose a wakeup, but the send may fail if there is already a
+@@ -3539,7 +3543,7 @@ void CFRunLoopWakeUp(CFRunLoopRef rl) {
+     CFAssert1(0 == ret, __kCFLogAssertion, "%s(): Unable to send wake message to eventfd", __PRETTY_FUNCTION__);
+ #elif TARGET_OS_WIN32
+     SetEvent(rl->_wakeUpPort);
+-#elif TARGET_OS_BSD
++#elif CF_LB_TARGET_BSD
+     __CFPortTrigger(rl->_wakeUpPort);
+ #else
+ #error "required"
+@@ -3709,7 +3713,7 @@ void CFRunLoopAddSource(CFRunLoopRef rl, CFRunLoopSourceRef rls, CFStringRef mod
+     CF_ASSERT_TYPE(_kCFRuntimeIDCFRunLoop, rl);
+ 
+     
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+     // Preflight Version-1 ports to make sure their mach port has a RECV right. 
+     if (rls->_context.version0.version == 1) {
+         mach_port_t const mp = rls->_context.version1.getPort(rls->_context.version1.info);
+@@ -4202,7 +4206,7 @@ static CFStringRef __CFRunLoopSourceCopyDescription(CFTypeRef cf) {	/* DOES CALL
+ 	void *addr = rls->_context.version0.version == 0 ? (void *)rls->_context.version0.perform : (rls->_context.version0.version == 1 ? (void *)rls->_context.version1.perform : NULL);
+ #if TARGET_OS_WIN32
+ 	contextDesc = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<CFRunLoopSource context>{version = %ld, info = %p, callout = %p}"), rls->_context.version0.version, rls->_context.version0.info, addr);
+-#elif TARGET_OS_MAC || (TARGET_OS_LINUX && !TARGET_OS_CYGWIN) || TARGET_OS_FREEBSD
++#elif CF_LB_TARGET_MAC || (TARGET_OS_LINUX && !TARGET_OS_CYGWIN) || TARGET_OS_FREEBSD
+ 	Dl_info info;
+ 	const char *name = (dladdr(addr, &info) && info.dli_saddr == addr && info.dli_sname) ? info.dli_sname : "???";
+ 	contextDesc = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<CFRunLoopSource context>{version = %ld, info = %p, callout = %s (%p)}"), rls->_context.version0.version, rls->_context.version0.info, name, addr);
+@@ -4408,7 +4412,7 @@ static CFStringRef __CFRunLoopObserverCopyDescription(CFTypeRef cf) {	/* DOES CA
+     }
+ #if TARGET_OS_WIN32
+     result = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<CFRunLoopObserver %p [%p]>{valid = %s, activities = 0x%x, repeats = %s, order = %d, callout = %p, context = %@}"), cf, CFGetAllocator(rlo), __CFIsValid(rlo) ? "Yes" : "No", rlo->_activities, __CFRunLoopObserverRepeats(rlo) ? "Yes" : "No", rlo->_order, rlo->_callout, contextDesc);    
+-#elif TARGET_OS_MAC || (TARGET_OS_LINUX && !TARGET_OS_CYGWIN) || TARGET_OS_FREEBSD
++#elif CF_LB_TARGET_MAC || (TARGET_OS_LINUX && !TARGET_OS_CYGWIN) || TARGET_OS_FREEBSD
+     void *addr = rlo->_callout;
+     Dl_info info;
+     const char *name = (dladdr(addr, &info) && info.dli_saddr == addr && info.dli_sname) ? info.dli_sname : "???";
+@@ -4857,7 +4861,7 @@ void CFRunLoopTimerGetContext(CFRunLoopTimerRef rlt, CFRunLoopTimerContext *cont
+ }
+ 
+ CFTimeInterval CFRunLoopTimerGetTolerance(CFRunLoopTimerRef rlt) {
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+     CHECK_FOR_FORK();
+     CF_OBJC_FUNCDISPATCHV(CFRunLoopTimerGetTypeID(), CFTimeInterval, (NSTimer *)rlt, tolerance);
+     __CFGenericValidateType(rlt, CFRunLoopTimerGetTypeID());
+@@ -4868,7 +4872,7 @@ CFTimeInterval CFRunLoopTimerGetTolerance(CFRunLoopTimerRef rlt) {
+ }
+ 
+ void CFRunLoopTimerSetTolerance(CFRunLoopTimerRef rlt, CFTimeInterval tolerance) {
+-#if TARGET_OS_MAC
++#if CF_LB_TARGET_MAC
+     CHECK_FOR_FORK();
+     CF_OBJC_FUNCDISPATCHV(CFRunLoopTimerGetTypeID(), void, (NSTimer *)rlt, setTolerance:tolerance);
+     __CFGenericValidateType(rlt, CFRunLoopTimerGetTypeID());
+diff --git a/Sources/CoreFoundation/CFRuntime.c b/Sources/CoreFoundation/CFRuntime.c
+index 1a184e5..251fb06 100644
+--- a/Sources/CoreFoundation/CFRuntime.c
++++ b/Sources/CoreFoundation/CFRuntime.c
+@@ -229,7 +229,7 @@ _CFClassTables __CFRuntimeClassTables __attribute__((aligned)) = {
+ 
+     [_kCFRuntimeIDCFPreferencesDomain] = &__CFPreferencesDomainClass,
+ 
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !defined(LOGICBRIDGE) /* no CFMachPort without Mach */
+     [_kCFRuntimeIDCFMachPort] = &__CFMachPortClass,
+ #endif
+ 
+@@ -1142,7 +1142,7 @@ Boolean __CFInitialized = 0;
+ // move the next 2 lines down into the #if below, and make it static, after Foundation gets off this symbol on other platforms. 
+ CF_EXPORT _CFThreadRef _CFMainPThread;
+ _CFThreadRef _CFMainPThread = kNilPthreadT;
+-#if TARGET_OS_WIN32 || TARGET_OS_LINUX || TARGET_OS_BSD
++#if TARGET_OS_WIN32 || TARGET_OS_LINUX || TARGET_OS_BSD || defined(LOGICBRIDGE)
+ 
+ CF_EXPORT _CFThreadRef _CF_pthread_main_thread_np(void);
+ _CFThreadRef _CF_pthread_main_thread_np(void) {
+@@ -1154,7 +1154,7 @@ _CFThreadRef _CF_pthread_main_thread_np(void) {
+ 
+ 
+ 
+-#if TARGET_OS_LINUX || TARGET_OS_BSD || TARGET_OS_WASI
++#if TARGET_OS_LINUX || TARGET_OS_BSD || TARGET_OS_WASI || defined(LOGICBRIDGE) /* Apple links CF with -init ___CFInitialize */
+ static void __CFInitialize(void) __attribute__ ((constructor));
+ #endif
+ #if TARGET_OS_WIN32
+diff --git a/Sources/CoreFoundation/include/CFRunLoop.h b/Sources/CoreFoundation/include/CFRunLoop.h
+index 4d3d75b..6339fee 100644
+--- a/Sources/CoreFoundation/include/CFRunLoop.h
++++ b/Sources/CoreFoundation/include/CFRunLoop.h
+@@ -103,13 +103,13 @@ typedef struct {
+     void	(*perform)(void *info);
+ } CFRunLoopSourceContext;
+ 
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !(defined(LOGICBRIDGE) && defined(CF_BUILDING_CF))
+ typedef mach_port_t __CFPort;
+ #elif TARGET_OS_WIN32 || TARGET_OS_CYGWIN
+ typedef HANDLE __CFPort;
+ #elif TARGET_OS_LINUX || TARGET_OS_FREEBSD
+ typedef int __CFPort; // eventfd/timerfd descriptor
+-#elif TARGET_OS_BSD
++#elif TARGET_OS_BSD || defined(LOGICBRIDGE) /* BSD run-loop backend: packed pipe/timer ports */
+ typedef uint64_t __CFPort;
+ #else
+ typedef void * __CFPort;
+diff --git a/Sources/CoreFoundation/internalInclude/CFInternal.h b/Sources/CoreFoundation/internalInclude/CFInternal.h
+index 488fb1d..bc50285 100644
+--- a/Sources/CoreFoundation/internalInclude/CFInternal.h
++++ b/Sources/CoreFoundation/internalInclude/CFInternal.h
+@@ -163,7 +163,7 @@ typedef struct os_log_s *os_log_t;
+ #endif
+ 
+ #include "ForFoundationOnly.h"
+-#if DEPLOYMENT_RUNTIME_SWIFT
++#if DEPLOYMENT_RUNTIME_SWIFT || defined(LOGICBRIDGE) /* platform thread/TSD wrappers */
+ #include "ForSwiftFoundationOnly.h"
+ #include "CFString.h"
+ #endif

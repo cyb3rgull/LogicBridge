@@ -1,0 +1,31 @@
+--- a/NSTableRowView.m
++++ b/NSTableRowView.m
+@@ -20,6 +20,11 @@
+ #import <AppKit/NSTableRowView.h>
+ #import <AppKit/NSColor.h>
+ #import <AppKit/NSGraphics.h>
++
++@interface NSObject (LBTableSelection)
++- (BOOL) _leavesSelectionToRowView: (NSTableRowView *) rowView;
++- (NSColor *) _selectionHighlightColor;
++@end
+ 
+ @implementation NSTableRowView
+ 
+@@ -138,9 +143,14 @@
+     }
+ }
+ 
+-// The table draws the selection of its rows behind the row views; a subclass
+-// draws its own selection here.
++// The table draws the selection of its rows behind the row views. For a subclass that draws its own selection here the table draws none; the standard one then
++// comes from a call of super.
+ - (void) drawSelectionInRect: (NSRect) dirtyRect {
++    id table = [self superview];
++    if ([table respondsToSelector: @selector(_leavesSelectionToRowView:)] && [table _leavesSelectionToRowView: self]) {
++        [[table _selectionHighlightColor] setFill];
++        NSRectFill([self bounds]);
++    }
+ }
+ 
+ - (void) drawSeparatorInRect: (NSRect) dirtyRect {

@@ -1,0 +1,58 @@
+--- backup/darling_windows_stdio.cpp.pre-precise-sleep
++++ $LOGICBRIDGE/work/Wintosh/wintosh-windows/platform/darling_windows_stdio.cpp
+@@ -11476,6 +11476,44 @@
+ 	return 0;
+ }
+ 
++// LogicBridge: sleeping with Darwin's precision. Sleep(ms) rounds up to whole milliseconds and then to the system
++// timer tick (15.6 ms by default), so a 100 microsecond usleep took up to 15 ms - audio engines pace their helper
++// threads with such waits (Logic reported "Audio engine overloaded"). A high-resolution waitable timer (Windows 10
++// 1803 and later, about 0.5 ms granularity without raising the global timer rate) takes the bulk of the wait and
++// the remainder below its granularity is waited out on the performance counter. One timer per thread, made on first use.
++extern "C" void darling_windows_precise_sleep_ns(std::uint64_t nanoseconds)
++{
++	if (nanoseconds == 0) { SwitchToThread(); return; }
++	static const std::int64_t frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart > 0 ? f.QuadPart : 10'000'000ll; }();
++	LARGE_INTEGER start{}; QueryPerformanceCounter(&start);
++	const std::int64_t target = start.QuadPart + static_cast<std::int64_t>(
++		(nanoseconds / 1'000'000'000ull) * static_cast<std::uint64_t>(frequency) +
++		(nanoseconds % 1'000'000'000ull) * static_cast<std::uint64_t>(frequency) / 1'000'000'000ull);
++	struct ThreadTimer final {
++		HANDLE handle = nullptr; bool high_resolution = false;
++		ThreadTimer() {
++			handle = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++			high_resolution = handle != nullptr;
++			if (handle == nullptr) handle = CreateWaitableTimerW(nullptr, TRUE, nullptr);
++		}
++		~ThreadTimer() { if (handle != nullptr) CloseHandle(handle); }
++	};
++	thread_local ThreadTimer timer;
++	// what the timer cannot be trusted with: its granularity (0.5 ms high-resolution, a timer tick otherwise)
++	const std::uint64_t margin = timer.high_resolution ? 600'000ull : 16'000'000ull;
++	if (timer.handle != nullptr && nanoseconds > margin) {
++		LARGE_INTEGER due{}; due.QuadPart = -static_cast<std::int64_t>((nanoseconds - margin) / 100ull);
++		if (SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer.handle, INFINITE);
++	}
++	for (;;) {
++		LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
++		const std::int64_t left = target - now.QuadPart;
++		if (left <= 0) break;
++		// more than about 50 microseconds left: give the processor to another runnable thread, else pause in place
++		if (left * 1'000'000ll / frequency > 50) SwitchToThread(); else YieldProcessor();
++	}
++}
++
+ extern "C" int darling_windows_nanosleep(const darling_timespec* request,
+ 	darling_timespec* remaining)
+ {
+@@ -11494,7 +11532,9 @@
+ 		darling::windows_host::DarwinErrno::Set(22);
+ 		return -1;
+ 	}
+-	Sleep(static_cast<DWORD>(milliseconds));
++	// waits of a second and more keep to Sleep's granularity for the whole seconds; the rest is precise
++	if (request->tv_sec > 0) Sleep(static_cast<DWORD>(request->tv_sec) * 1000u);
++	darling_windows_precise_sleep_ns(static_cast<std::uint64_t>(request->tv_nsec));
+ 	return 0;
+ }
+ 

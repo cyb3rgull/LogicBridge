@@ -1,0 +1,49 @@
+--- NSDisplay.m
++++ NSDisplay.m
+@@ -44,6 +44,12 @@
+ - (instancetype) initWithDisplay: (NSDisplay *) display;
+ @end
+ 
++static BOOL LBPointerTrace(void) {
++    static int enabled = -1;
++    if (enabled < 0) enabled = getenv("LB_MANUAL_TRACE") != NULL;
++    return enabled;
++}
++
+ @implementation _NSDisplayPointerController
+ - (instancetype) initWithDisplay: (NSDisplay *) display {
+     if ((self = [super init]))
+@@ -51,24 +57,33 @@
+     return self;
+ }
+ - (void) hideCursor {
++    if (LBPointerTrace()) fprintf(stderr, "LB_APP_POINTER op=hide\n");
+     [_display hideCursorCounted];
+ }
+ - (void) unhideCursor {
++    if (LBPointerTrace()) fprintf(stderr, "LB_APP_POINTER op=unhide\n");
+     [_display unhideCursorCounted];
+ }
+ - (void) forceShowCursor {
++    if (LBPointerTrace()) fprintf(stderr, "LB_APP_POINTER op=forceShow\n");
+     [_display forceShowCursor];
+ }
+ - (void) warpPointerToPoint: (CGPoint) point {
++    if (LBPointerTrace())
++        fprintf(stderr, "LB_APP_POINTER op=warp x=%.1f y=%.1f\n", point.x, point.y);
+     [_display warpMouse: NSMakePoint(point.x, point.y)];
+ }
+ - (void) setMouseAssociatedWithCursor: (BOOL) associated {
++    if (LBPointerTrace()) fprintf(stderr, "LB_APP_POINTER op=associate value=%d\n", associated);
+     // Disconnecting the mouse from the cursor is what -grabMouse: YES does: the cursor stays put and
+     // the mouse only produces deltas.
+     [_display grabMouse: !associated];
+ }
+ - (void) takeMouseDeltaX: (int32_t *) dx y: (int32_t *) dy {
+     [_display takeMouseDeltaX: dx y: dy];
++    if (LBPointerTrace() && ((dx && *dx) || (dy && *dy))) {
++        fprintf(stderr, "LB_APP_POINTER op=delta dx=%d dy=%d\n", dx ? *dx : 0, dy ? *dy : 0);
++    }
+ }
+ - (BOOL) cursorIsVisible {
+     return [_display cursorIsVisible];

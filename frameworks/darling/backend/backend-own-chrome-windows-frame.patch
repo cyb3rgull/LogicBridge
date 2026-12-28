@@ -1,0 +1,105 @@
+--- a/Win32Display.m
++++ Win32Display.m
+@@ -147,6 +147,7 @@
+     int _level;
+     BOOL _mapped;
+     BOOL _unmanaged;
++    BOOL _ownChrome;     // titled, with a frame view of its own that draws the title bar (see lb_updateHostChrome)
+     BOOL _receivingFocus;
+     BOOL _keyRequested;
+     int _flushDisabled;
+@@ -286,7 +287,11 @@
+     Class frameClass = frameView != nil ? [frameView class]
+                      : [[delegate class] respondsToSelector: @selector(frameViewClassForStyleMask:)]
+                        ? [[delegate class] frameViewClassForStyleMask: _styleMask] : Nil;
+-    BOOL ownChrome = frameClass != Nil && ![NSStringFromClass(frameClass) hasPrefix: @"NS"] && !borderless;
++    // A window that draws its own frame (a frame view that is not AppKit's: Logic's plug-in and HUD windows,
++    // MAHUDWindowFrame, titled or not) and can become key is a window of its own for the user: it gets the Windows
++    // frame, and the title bar its frame view draws above its content view is cut off (lb_updateHostChrome).
++    BOOL ownChrome = frameClass != Nil && ![NSStringFromClass(frameClass) hasPrefix: @"NS"] && !isMenu && !isSheet &&
++                     [delegate canBecomeKeyWindow];
+     static int traceCreators = 0;
+     if (getenv("LB_TRACE_WINDOWS") != NULL && (_styleMask & 0x8000000) && traceCreators++ < 3) {
+         NSArray *stack = [NSThread callStackReturnAddresses];
+@@ -304,10 +309,15 @@
+         fprintf(stderr, "LB_WINDOWS new %s \"%s\" style=0x%lx frame view %s%s\n", object_getClassName(delegate),
+                 [[delegate title] UTF8String] ?: "", (unsigned long) _styleMask, frameClass != Nil ? class_getName(frameClass) : "-",
+                 ownChrome ? " (own chrome)" : "");
++    // A titled window with a frame view of its own (Logic's plug-in and HUD windows: MAHUDWindowFrame) gets the Windows
++    // frame like any titled window; the title bar its frame view draws is cut off when it is shown
++    // (lb_updateHostChrome), so that there is one title bar, Windows', with Windows' buttons.
++    _ownChrome = ownChrome;
+     CGSToplevelAttributes attributes = {
+         .frame = NSRectToCGRect(_frame),
+-        .unmanaged = _unmanaged || borderless || ownChrome,
++        .unmanaged = _unmanaged || (borderless && !ownChrome),
+     };
++    if (ownChrome) _unmanaged = NO;
+     _cgsWindow = [_CGSNewToplevelWindow(&attributes) retain];
+     if (_cgsWindow == nil) {
+         [self release];
+@@ -451,10 +461,37 @@
+ // has no visible window chrome on macOS, so it gets no Windows frame either. Decided when the window is shown,
+ // after the program has set these properties.
+ - (void) lb_updateHostChrome {
+-    if (_unmanaged || _delegate == nil || !([_delegate styleMask] & NSWindowStyleMaskTitled) ||
+-        ![_cgsWindow respondsToSelector: @selector(lbSetDecorated:)])
++    if (getenv("LB_TRACE_WINDOWS") != NULL)
++        fprintf(stderr, "LB_WINDOWS show %s unmanaged=%d frame view %s key=%d\n", object_getClassName(_delegate), (int) _unmanaged,
++                [_delegate respondsToSelector: @selector(_backgroundView)] ? object_getClassName([_delegate _backgroundView]) : "-",
++                (int) [_delegate canBecomeKeyWindow]);
++    if (_unmanaged || _delegate == nil || ![_cgsWindow respondsToSelector: @selector(lbSetDecorated:)])
+         return;
+     NSUInteger mask = [_delegate styleMask];
++    // Decided now, when the window is shown: the program may have replaced the frame view after creating the window
++    // (Logic's plug-in windows get their MAHUDWindowFrame after -init).
++    // (Logic's plug-in windows put their MAHUDWindowFrame between AppKit's frame view and the content view.)
++    NSView *frameView = [[_delegate contentView] superview];
++    BOOL isMenuWindow = [_delegate isKindOfClass: [NSMenuWindow class]] || [_delegate isKindOfClass: [NSPopUpWindow class]];
++    _ownChrome = frameView != nil && ![NSStringFromClass([frameView class]) hasPrefix: @"NS"] && !isMenuWindow &&
++                 [_delegate canBecomeKeyWindow];
++    if (_ownChrome) {
++        // The Windows frame replaces the title bar the window's frame view draws: the part of the frame view above
++        // the content view (its title, close and zoom buttons). The content view and all below stay as drawn.
++        NSView *contentView = [_delegate contentView];
++        NSRect frame = [_delegate frame];
++        CGFloat titleBar = contentView != nil ? [frameView frame].size.height - NSMaxY([contentView frame]) : 0;
++        if (titleBar < 0 || titleBar > frame.size.height / 2) titleBar = 0;
++        if (getenv("LB_TRACE_WINDOWS") != NULL)
++            fprintf(stderr, "LB_WINDOWS own chrome %s \"%s\": title bar %.1f, %s\n", object_getClassName(_delegate),
++                    [[_delegate title] UTF8String] ?: "", titleBar, (mask & NSWindowStyleMaskResizable) ? "resizable" : "fixed");
++        [(id) _cgsWindow lbSetDecorated: YES];
++        if ([_cgsWindow respondsToSelector: @selector(lbSetChromeCrop:fixed:)])
++            [(id) _cgsWindow lbSetChromeCrop: titleBar fixed: !(mask & NSWindowStyleMaskResizable)];
++        return;
++    }
++    if (!(mask & NSWindowStyleMaskTitled))
++        return;
+     BOOL chromeless = (mask & NSWindowStyleMaskFullSizeContentView) && [_delegate titlebarAppearsTransparent] &&
+                       [_delegate titleVisibility] == NSWindowTitleHidden &&
+                       !(mask & (NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable));
+--- a/CGSWin32.m
++++ CGSWin32.m
+@@ -55,6 +55,7 @@
+ extern void lbws_window_show(uint64_t handle, uint32_t mode);
+ extern void lbws_window_set_title(uint64_t handle, const char *utf8);
+ extern void lbws_window_set_decorated(uint64_t handle, uint32_t decorated) __attribute__((weak_import));
++extern void lbws_window_set_chrome(uint64_t handle, uint32_t crop, uint32_t fixed) __attribute__((weak_import));
+ extern void lbws_window_present(uint64_t handle, const void *bytes, uint32_t width, uint32_t height, uint32_t rowBytes,
+ 	int32_t x, int32_t y, int32_t w, int32_t h);
+ extern uint32_t lbws_next_event(lbws_event *out);
+@@ -240,6 +241,14 @@
+ 		lbws_window_set_decorated(_handle, decorated ? 1 : 0);
+ }
+ 
++// LogicBridge: the window draws its own title bar in the top `points` of its frame; Windows' frame replaces it (those
++// rows are not shown). fixed: the window cannot be resized.
++- (void) lbSetChromeCrop: (CGFloat) points fixed: (BOOL) fixed
++{
++	if (_handle != 0 && lbws_window_set_chrome != NULL)
++		lbws_window_set_chrome(_handle, (uint32_t) lround(fmax(points, 0) * LBBackingScale()), fixed ? 1 : 0);
++}
++
+ - (void *) nativeWindow
+ {
+ 	return (void *) (uintptr_t) _handle;

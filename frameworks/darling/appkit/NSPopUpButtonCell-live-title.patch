@@ -1,0 +1,46 @@
+--- a/NSPopUpButtonCell.m
++++ b/darling-cocotron/AppKit/NSPopUpButtonCell.m
+@@ -259,6 +259,29 @@
+     return [[self selectedItem] title];
+ }
+ 
++// LogicBridge: the title of a pop-up button cell is the title of the item it shows (the selected item, or the first
++// item of a pull-down), whenever it is asked. The stored copy was only refreshed by -synchronizeTitleAndSelectedItem,
++// so a cell whose stored title was written afterwards (subclasses such as Logic's MAPopUpButtonCell, which draws
++// [self title] itself) kept showing NSButtonCell's placeholder "Button" in front of a populated menu.
++- (void) _lbRefreshStoredTitle {
++    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu)
++        return;
++    NSMenuItem *item = [self _displayedItem];
++    NSString *shown = item != nil ? [item title] : (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown ? nil : @"");
++    if (shown != nil && ![shown isEqualToString: [super title] ?: @""])
++        [super setTitle: shown];
++}
++
++- (NSString *) title {
++    [self _lbRefreshStoredTitle];
++    return [super title];
++}
++
++- (NSAttributedString *) attributedTitle {
++    [self _lbRefreshStoredTitle];
++    return [super attributedTitle];
++}
++
+ - (NSInteger) indexOfSelectedItem {
+     return _selectedIndex;
+ }
+@@ -550,11 +573,11 @@
+ - (void) synchronizeTitleAndSelectedItem {
+     NSMenuItem *item = [self _displayedItem];
+     // With no items the title is the empty string rather than nil.
+-    NSString *oldTitle = [[self title] retain];
++    NSString *oldTitle = [[super title] retain];
+ 
+     [super setTitle: item != nil ? [item title] : @""];
+     // The size of a pop-up button follows the title it shows.
+-    if (![oldTitle isEqual: [self title]])
++    if (![oldTitle isEqual: [super title]])
+         [[self controlView] invalidateIntrinsicContentSize];
+     [oldTitle release];
+     // For a redraw of the control

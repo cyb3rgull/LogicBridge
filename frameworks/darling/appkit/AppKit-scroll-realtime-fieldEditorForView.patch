@@ -1,0 +1,84 @@
+--- a/NSScrollView.m
++++ NSScrollView.m
+@@ -1571,6 +1571,8 @@
+         return;
+     NSRect visible = [documentView visibleRect];
+     visible.origin = NSScrollViewClampedOrigin(origin, visible, [documentView bounds]);
++    if (NSScrollViewTraceOn())
++        fprintf(stderr, "LB_SCROLL move %p to %.1f,%.1f t=%.3f\n", self, visible.origin.x, visible.origin.y, fmod([NSDate timeIntervalSinceReferenceDate], 1000.0));
+     [documentView scrollRectToVisible: visible];
+ }
+ 
+@@ -1603,7 +1605,10 @@
+         return;
+     }
+     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+-    CGFloat dt = MIN(now - motion->lastTick, 0.05);
++    // The real time since the last tick: a frame that took long (a costly redraw of the document) moves the motion on
++    // by all of it, so that a wheel step arrives when it should and the scrolling stops when the wheel stops. With the
++    // time capped per tick, slow frames stretched an ease of a few hundred milliseconds over seconds.
++    CGFloat dt = MAX(now - motion->lastTick, 0.0);
+     motion->lastTick = now;
+     NSRect visible = [documentView visibleRect];
+     NSRect bounds = [documentView bounds];
+@@ -1620,11 +1625,13 @@
+         }
+     } else {
+         // A flick coasts: the speed shrinks until it is too low to see.
+-        CGFloat keep = exp(-dt / MAX(NSScrollViewTuningInUse()->momentumTau, 0.01));
++        // exact for any dt: the speed decays exponentially, the distance is its integral over the tick
++        CGFloat tau = MAX(NSScrollViewTuningInUse()->momentumTau, 0.01);
++        CGFloat keep = exp(-dt / tau);
++        motion->position.x += motion->velocity.x * tau * (1 - keep);
++        motion->position.y += motion->velocity.y * tau * (1 - keep);
+         motion->velocity.x *= keep;
+         motion->velocity.y *= keep;
+-        motion->position.x += motion->velocity.x * dt;
+-        motion->position.y += motion->velocity.y * dt;
+         if (hypot(motion->velocity.x, motion->velocity.y) < 15)
+             motion->mode = 0;
+     }
+@@ -1646,8 +1653,18 @@
+         [motion stop];
+ }
+ 
++static int NSScrollViewTraceOn(void) {
++    static int on = -1;
++    if (on < 0) on = getenv("LB_TRACE_SCROLL") != NULL;
++    return on;
++}
++
+ - (void) scrollWheel: (NSEvent *) event {
+     NSView *documentView = [self documentView];
++    if (NSScrollViewTraceOn())
++        fprintf(stderr, "LB_SCROLL wheel %s %p d=%.2f,%.2f scrolling=%.2f,%.2f precise=%d phase=%lu momentum=%lu flags=%lx t=%.3f\n", object_getClassName(self), self,
++                [event deltaX], [event deltaY], [event scrollingDeltaX], [event scrollingDeltaY], (int) [event hasPreciseScrollingDeltas],
++                (unsigned long) [event phase], (unsigned long) [event momentumPhase], (unsigned long) [event modifierFlags], fmod([NSDate timeIntervalSinceReferenceDate], 1000.0));
+     static int smooth = -1;
+     if (smooth < 0) {
+         const char *setting = getenv("DARLING_APPKIT_SMOOTH_SCROLL");
+@@ -1732,6 +1749,9 @@
+     motion->target.x -= [event scrollingDeltaX] * [self horizontalLineScroll] * NSScrollViewLinesPerWheelNotch * wheelFactor;
+     motion->target.y += [event scrollingDeltaY] * direction * [self verticalLineScroll] * NSScrollViewLinesPerWheelNotch * wheelFactor;
+     motion->target = NSScrollViewClampedOrigin(motion->target, [documentView visibleRect], [documentView bounds]);
++    if (NSScrollViewTraceOn())
++        fprintf(stderr, "LB_SCROLL target %.1f,%.1f from %.1f,%.1f factor=%.2f lines=%.1f,%.1f\n", motion->target.x, motion->target.y, origin.x, origin.y,
++                wheelFactor, [self horizontalLineScroll], [self verticalLineScroll]);
+     motion->mode = 1;
+     [self _motionStartTimer: motion];
+ }
+--- a/NSCell.m
++++ NSCell.m
+@@ -1541,6 +1541,12 @@
+     return [self menu];
+ }
+ 
++// A cell's own field editor for editing in controlView (10.7). The default has none: the window's field editor is
++// used (-[NSWindow fieldEditor:forObject:]); subclasses return a custom one.
++- (NSTextView *) fieldEditorForView: (NSView *) controlView {
++    return nil;
++}
++
+ @end
+ 
+ // LogicBridge: NSDrawThreePartImage / NSDrawNinePartImage (these were unimplemented; Logic Pro draws its buttons, fields

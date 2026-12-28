@@ -1,0 +1,22 @@
+--- a/NSMutableAttributedString.m
++++ b/NSMutableAttributedString.m
+@@ -86,6 +86,19 @@
+                         BOOL covered = units == 1 ? [fontCharSet characterIsMember: charToTest]
+                                 : CTFontGetGlyphsForCharacters((CTFontRef) font, chars + i, glyphs, 2);
+                         NSFont *substitute = nil;
++                        // LogicBridge: a mark that belongs to the character before it (the key around a digit, U+20E3) is shown with it, by one font
++                        // for both. It stood across the digit, in a size made for another font's digits.
++                        if (!covered && units == 1 && i > 0 && ((charToTest >= 0x0300 && charToTest <= 0x036F) || (charToTest >= 0x20D0 && charToTest <= 0x20F0))) {
++                            NSUInteger base = i - 1;
++                            if (base > 0 && chars[base] >= 0xDC00 && chars[base] <= 0xDFFF)
++                                base--;
++                            NSRange both = NSMakeRange(base + testRange.location, i - base + 1);
++                            NSFont *one = [self _substituteFontForText: [string substringWithRange: both] userFont: font];
++                            if (one != nil) {
++                                [self addAttribute: NSFontAttributeName value: one range: both];
++                                continue;
++                            }
++                        }
+                         if (!covered) {
+                             NSString *character = [string substringWithRange:
+                                     NSMakeRange(i + testRange.location, units)];

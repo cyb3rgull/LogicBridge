@@ -1,0 +1,15 @@
+--- a/NSColor.m
++++ b/darling-cocotron/AppKit/NSColor.subproj/NSColor.m
+@@ -624,9 +624,10 @@
+                                colorName: @"selectedControlColor"];
+ }
+ 
++// LogicBridge: since macOS 10.14 this is the old name of unemphasizedSelectedContentBackgroundColor, which has a dark
++// value (grey 70); the light-only grey 220 made the selection of an inactive table a white bar in dark windows.
+ + (NSColor *) secondarySelectedControlColor {
+-    return [NSColor colorWithCatalogName: @"System"
+-                               colorName: @"secondarySelectedControlColor"];
++    return [self unemphasizedSelectedContentBackgroundColor];
+ }
+ 
+ + (NSColor *) controlTextColor {

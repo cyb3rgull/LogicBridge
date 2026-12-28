@@ -1,0 +1,90 @@
+--- a/mach
++++ work/Wintosh/wintosh-windows/abi/darling_windows_mach.cpp
+@@ -2620,22 +2620,39 @@
+ 	if (set == 0 || data == nullptr || size == nullptr) return 4;
+ 	const auto deadline = std::chrono::steady_clock::now() +
+ 		std::chrono::milliseconds(timeout_ms);
++	// LogicBridge: the members are tried in turn, starting after the one that delivered last, so a member
++	// that always has a message (an overdue CFRunLoop timer port) cannot starve the others (the window
++	// server's wake-up port): a Mach port set hands out the messages of all its members.
++	static std::unordered_map<darling_mach_port_name_t, std::size_t> next_member;
+ 	for (;;) {
+-		std::unordered_set<darling_mach_port_name_t> members;
++		std::vector<darling_mach_port_name_t> members;
++		std::size_t start = 0;
+ 		{
+ 			std::lock_guard lock(ports_mutex);
+ 			auto found = port_sets.find(set);
+ 			if (found == port_sets.end()) return 3;
+-			members = found->second;
+-		}
+-		for (const auto member : members) {
+-			const auto result = darling_windows_mach_port_receive(member, data,
++			members.assign(found->second.begin(), found->second.end());
++			std::sort(members.begin(), members.end());
++			if (!members.empty()) start = next_member[set] % members.size();
++		}
++		for (std::size_t step = 0; step < members.size(); step++) {
++			const auto index = (start + step) % members.size();
++			const auto result = darling_windows_mach_port_receive(members[index], data,
+ 				capacity, size, 0);
+-			if (result == 0 || result == 0x10004003) return result;
++			if (result == 0 || result == 0x10004003) {
++				std::lock_guard lock(ports_mutex);
++				next_member[set] = index + 1;
++				return result;
++			}
+ 		}
+-		if (std::chrono::steady_clock::now() >= deadline) return 268;
++		const auto now = std::chrono::steady_clock::now();
++		if (now >= deadline) return 268;
++		// A message queued between the poll above and this wait notifies before the wait starts; waking at least
++		// every 20 ms bounds such a missed notification (as the receive path of mach_msg does).
++		auto wake = now + std::chrono::milliseconds(20);
++		if (deadline < wake) wake = deadline;
+ 		std::unique_lock wait_lock(ports_wait_mutex);
+-		ports_condition.wait_until(wait_lock, deadline);
++		ports_condition.wait_until(wait_lock, wake);
+ 	}
+ }
+ 
+@@ -3502,18 +3519,34 @@
+ 			const auto member_option = (option & ~darling_mach_send_msg) | darling_mach_receive_timeout;
+ 			const auto wait_begin = std::chrono::steady_clock::now();
+ 			bool long_reported = false;
++			// The members are tried in turn, starting after the one that delivered last: a member that always
++			// has a message (an overdue run-loop timer) must not starve the others (the window server's wake-up
++			// port), because a Darwin port set hands out the messages of all of its members.
++			static std::mutex rotation_mutex;
++			static std::unordered_map<darling_mach_port_name_t, std::size_t> next_member;
+ 			for (;;) {
+-				std::unordered_set<darling_mach_port_name_t> members;
++				std::vector<darling_mach_port_name_t> members;
+ 				{
+ 					std::lock_guard lock(ports_mutex);
+ 					auto found = port_sets.find(receive_name);
+ 					if (found == port_sets.end()) return 0x10004008; // MACH_RCV_PORT_CHANGED
+-					members = found->second;
++					members.assign(found->second.begin(), found->second.end());
+ 				}
+-				for (const auto member : members) {
++				std::sort(members.begin(), members.end());
++				std::size_t start = 0;
++				if (!members.empty()) {
++					std::lock_guard lock(rotation_mutex);
++					start = next_member[receive_name] % members.size();
++				}
++				for (std::size_t step = 0; step < members.size(); step++) {
++					const auto index = (start + step) % members.size();
+ 					const auto result = darling_windows_mach_msg(message, member_option, 0,
+-						receive_size, member, 0, notify);
+-					if (result != 0x10004003 && result != 268) return result; // anything but a timeout
++						receive_size, members[index], 0, notify);
++					if (result != 0x10004003 && result != 268) { // anything but a timeout
++						std::lock_guard lock(rotation_mutex);
++						next_member[receive_name] = index + 1;
++						return result;
++					}
+ 				}
+ 				const auto now = std::chrono::steady_clock::now();
+ 				if (bounded && now >= deadline) return 268; // this emulation's receive timeout code

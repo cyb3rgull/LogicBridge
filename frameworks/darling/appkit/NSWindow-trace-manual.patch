@@ -1,0 +1,79 @@
+--- NSWindow.m
++++ NSWindow.m
+@@ -4043,6 +4043,9 @@
+     }
+ }
+ 
++// This Windows runtime implements mach_absolute_time in QPC nanoseconds,
++// the same clock that timestamps the original event in CGSWin32.
++extern uint64_t mach_absolute_time(void);
+ - (void) sendEvent: (NSEvent *) event {
+     if (([event type] == NSEventTypeKeyDown || [event type] == NSEventTypeKeyUp) && getenv("LB_TRACE_EVENTS") != NULL)
+         fprintf(stderr, "LB_EVENT window %s got key%s code=%u firstResponder=%s\n", class_getName([self class]),
+@@ -4088,6 +4091,12 @@
+     NSArray *recognizers = [self _gestureRecognizersForEvent: event];
+     BOOL pointerSequence = [event type] == NSLeftMouseDown ||
+                            [event type] == NSLeftMouseDragged || [event type] == NSLeftMouseUp;
++    static int lbTraceMouse = -1;
++    if (pointerSequence && lbTraceMouse < 0)
++        lbTraceMouse = getenv("LB_MANUAL_TRACE") != NULL;
++    uint64_t lbBegan = pointerSequence && lbTraceMouse ? mach_absolute_time() : 0;
++    const char *lbHit = "-";
++    BOOL lbWithheld = NO;
+     if (pointerSequence && ([recognizers count] || [event type] != NSLeftMouseDragged))
+         [self _lbSendPrimaryEvent: event toRecognizers: recognizers];
+     else
+@@ -4101,7 +4110,9 @@
+     case NSLeftMouseDown: {
+         NSView *view = [_backgroundView hitTest: [event locationInWindow]];
+ 
++        if (lbBegan && view) lbHit = object_getClassName(view);
+         if ([self _withholdsFirstMouseEvent: event fromView: view]) {
++            lbWithheld = YES;
+             [self _makeKeyForMouseDownInView: view];
+             break;
+         }
+@@ -4118,9 +4129,12 @@
+         break;
+     }
+ 
+-    case NSLeftMouseUp:
+-        [[self _takeMouseDownViewForButton: 0] mouseUp: event];
++    case NSLeftMouseUp: {
++        NSView *recipient = [self _takeMouseDownViewForButton: 0];
++        if (lbBegan && recipient) lbHit = object_getClassName(recipient);
++        [recipient mouseUp: event];
+         break;
++    }
+ 
+     case NSRightMouseDown: {
+         NSView *view = [_backgroundView hitTest: [event locationInWindow]];
+@@ -4176,9 +4190,12 @@
+         break;
+     }
+ 
+-    case NSLeftMouseDragged:
+-        [[self _mouseDownViewForButton: 0] mouseDragged: event];
++    case NSLeftMouseDragged: {
++        NSView *recipient = [self _mouseDownViewForButton: 0];
++        if (lbBegan && recipient) lbHit = object_getClassName(recipient);
++        [recipient mouseDragged: event];
+         break;
++    }
+ 
+     case NSRightMouseDragged:
+         [[self _mouseDownViewForButton: 1] rightMouseDragged: event];
+@@ -4262,6 +4279,13 @@
+         [self performSelector: @selector(_validateToolbarIfShown)
+                    withObject: nil
+                    afterDelay: .5];
++    }
++    if (lbBegan) {
++        uint64_t done = mach_absolute_time();
++        fprintf(stderr, "LB_APP_MOUSE w=%ld type=%ld received=%.0f begin=%llu done=%llu hit=%s withheld=%d recognizers=%lu\n",
++                (long)[event windowNumber], (long)[event type], [event timestamp] * 1e9,
++                (unsigned long long)lbBegan, (unsigned long long)done, lbHit, (int)lbWithheld,
++                (unsigned long)[recognizers count]);
+     }
+ }
+ 

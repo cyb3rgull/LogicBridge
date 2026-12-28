@@ -1,0 +1,17 @@
+--- a/NSBundle.m
++++ b/darling-foundation/src/NSBundle.m
+@@ -250,6 +250,14 @@
+     }
+ 
+     NSString *filePath = [NSString stringWithUTF8String: fileName];
++    // LogicBridge: some images are registered under their Windows path ("C:\\Users\\...\\Logic.framework\\Versions\\A\\Logic",
++    // seen for Swift classes of Logic.framework); the guest sees drive C: as /Volumes/C. Without this the framework
++    // path was not recognised and the class landed in a bundle for the loader's own directory, so Logic did not find
++    // the colours of its framework's asset catalog.
++    if ([filePath length] > 2 && [filePath characterAtIndex: 1] == ':' && [filePath rangeOfString: @"\\"].location != NSNotFound) {
++        NSString *rest = [[filePath substringFromIndex: 2] stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
++        filePath = [NSString stringWithFormat: @"/Volumes/%@%@", [[filePath substringToIndex: 1] uppercaseString], rest];
++    }
+     
+     NSString *frameworkPath = _NSFrameworkPathFromLibraryPath(filePath);
+     if (frameworkPath)

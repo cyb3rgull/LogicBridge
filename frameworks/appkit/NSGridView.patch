@@ -1,0 +1,157 @@
+--- a/NSGridView.m
++++ b/NSGridView.m
+@@ -330,6 +330,21 @@
+     _gridDirty = YES;
+ }
+ 
++// A grid hugs its content with 600 unless told otherwise (NSGridView.h): more than a window holds on to its size
++// (NSLayoutPriorityWindowSizeStayPut), so that a window gives way instead of rows drifting apart.
++- (void) _hugContent {
++    [self setContentHuggingPriority: 600 forOrientation: NSLayoutConstraintOrientationHorizontal];
++    [self setContentHuggingPriority: 600 forOrientation: NSLayoutConstraintOrientationVertical];
++}
++
++- (void) setContentHuggingPriority: (NSLayoutPriority) priority
++                    forOrientation: (NSLayoutConstraintOrientation) orientation {
++    BOOL same = priority == [self contentHuggingPriorityForOrientation: orientation];
++    [super setContentHuggingPriority: priority forOrientation: orientation];
++    if (!same && _rows != nil)
++        [self _gridChanged];
++}
++
+ + (instancetype) gridViewWithNumberOfColumns: (NSInteger) columnCount rows: (NSInteger) rowCount {
+     NSGridView *grid = [[[self alloc] initWithFrame: NSZeroRect] autorelease];
+     for (NSInteger i = 0; i < columnCount; i++)
+@@ -348,8 +363,10 @@
+ 
+ - (instancetype) initWithFrame: (NSRect) frame {
+     self = [super initWithFrame: frame];
+-    if (self != nil)
++    if (self != nil) {
+         [self _setUpGrid];
++        [self _hugContent];
++    }
+     return self;
+ }
+ 
+@@ -358,6 +375,8 @@
+     if (self == nil)
+         return nil;
+     [self _setUpGrid];
++    if (![coder containsValueForKey: @"NSHuggingPriority"])
++        [self _hugContent];
+     if ([coder containsValueForKey: @"NSGrid_rowSpacing"])
+         _rowSpacing = [coder decodeDoubleForKey: @"NSGrid_rowSpacing"];
+     if ([coder containsValueForKey: @"NSGrid_columnSpacing"])
+@@ -719,8 +738,17 @@
+     if (previousRow != nil)
+         LBAdd(list, [[self bottomAnchor] constraintEqualToAnchor: [previousRow->_guide bottomAnchor]
+                                                        constant: previousRow->_bottomPadding], required);
+-    else
+-        LBAdd(list, [[self heightAnchor] constraintEqualToConstant: 0], LBGridShrinkPriority);
++    // The grid has no taller rows than their content needs, as strongly as it hugs it, but always below the resistance
++    // of the content itself. The columns only shrink weakly: text whose resistance is low would be cut otherwise.
++    NSLayoutPriority hugging = MIN([self contentHuggingPriorityForOrientation: NSLayoutConstraintOrientationVertical],
++                                   NSLayoutPriorityDefaultHigh - 1);
++    for (NSGridRow *row in _rows)
++        for (NSGridCell *cell in row->_cells)
++            if (!row->_hidden && cell->_contentView != nil)
++                hugging = MIN(hugging, [cell->_contentView contentCompressionResistancePriorityForOrientation:
++                                                                   NSLayoutConstraintOrientationVertical] - 1);
++    LBAdd(list, [[self heightAnchor] constraintEqualToConstant: 0],
++          previousRow == nil ? LBGridShrinkPriority : MAX(hugging, LBGridShrinkPriority));
+ 
+     // Cells.
+     NSUInteger rowCount = [_rows count], columnCount = [_columns count];
+@@ -827,8 +855,15 @@
+                 break;
+             }
+ 
+-            // Vertical. Views of a row that are aligned by baseline follow the first of them, which is placed by
+-            // its own placement; the others only have to stay inside the row.
++            // A view that has no width of its own (and is given none) takes the column's.
++            // (Stronger than the 100 with which such controls hug what they are made of, weaker than the default 250.)
++            if (xp != NSGridCellPlacementNone && xp != NSGridCellPlacementFill && left == right &&
++                [view intrinsicContentSize].width == NSViewNoIntrinsicMetric)
++                LBAdd(list, [[view widthAnchor] constraintEqualToAnchor: [left widthAnchor]], LBGridShrinkPriority + 50);
++
++            // Vertical. Views of a row that are aligned by baseline stay inside the row; their placement only says
++            // where the row's spare room goes, for all of them together (a taller one has its baseline further down,
++            // so the first one cannot insist on the edge of the row).
+             BOOL byBaseline = (alignment == NSGridRowAlignmentFirstBaseline ||
+                                alignment == NSGridRowAlignmentLastBaseline) && top == bottom;
+             if (yp != NSGridCellPlacementNone || byBaseline) {
+@@ -842,22 +877,21 @@
+                 else
+                     LBAdd(list, [[view lastBaselineAnchor]
+                                         constraintEqualToAnchor: [baselineAnchorView lastBaselineAnchor]], required);
+-                continue;
+-            }
+-            if (byBaseline) {
++            } else if (byBaseline) {
+                 baselineAnchorView = view;
+                 baselineKind = alignment;
+             }
++            const NSLayoutPriority vertical = byBaseline ? LBGridShrinkPriority / 2 : required;
+             switch (yp) {
+             case NSGridCellPlacementTop:
+-                LBAdd(list, [[view topAnchor] constraintEqualToAnchor: [top topAnchor]], required);
++                LBAdd(list, [[view topAnchor] constraintEqualToAnchor: [top topAnchor]], vertical);
+                 break;
+             case NSGridCellPlacementBottom:
+-                LBAdd(list, [[view bottomAnchor] constraintEqualToAnchor: [bottom bottomAnchor]], required);
++                LBAdd(list, [[view bottomAnchor] constraintEqualToAnchor: [bottom bottomAnchor]], vertical);
+                 break;
+             case NSGridCellPlacementCenter:
+                 if (top == bottom) {
+-                    LBAdd(list, [[view centerYAnchor] constraintEqualToAnchor: [top centerYAnchor]], required);
++                    LBAdd(list, [[view centerYAnchor] constraintEqualToAnchor: [top centerYAnchor]], vertical);
+                 } else {
+                     NSLayoutGuide *span = [self _newGridGuide];
+                     LBAdd(list, [[span topAnchor] constraintEqualToAnchor: [top topAnchor]], required);
+@@ -866,8 +900,12 @@
+                 }
+                 break;
+             case NSGridCellPlacementFill:
+-                LBAdd(list, [[view topAnchor] constraintEqualToAnchor: [top topAnchor]], required);
+-                LBAdd(list, [[view bottomAnchor] constraintEqualToAnchor: [bottom bottomAnchor]], required);
++                LBAdd(list, [[view topAnchor] constraintEqualToAnchor: [top topAnchor]], vertical);
++                LBAdd(list, [[view bottomAnchor] constraintEqualToAnchor: [bottom bottomAnchor]], vertical);
++                // A title filling the row hugs its text as strongly as a pop-up button beside it resists: the button decides. (Its height is fixed.)
++                if (top == bottom && [view respondsToSelector: @selector(setButtonType:)] && [view intrinsicContentSize].height > 0)
++                    LBAdd(list, [[top heightAnchor] constraintGreaterThanOrEqualToConstant: [view intrinsicContentSize].height],
++                          MIN([view contentCompressionResistancePriorityForOrientation: NSLayoutConstraintOrientationVertical], NSLayoutPriorityRequired - 1));
+                 break;
+             default:
+                 break;
+@@ -889,6 +927,30 @@
+         [self _rebuildGridConstraints];
+     }
+     [super updateConstraints];
++}
++
++// A subview that is exchanged for another one hands its cell over to it. (Nib placeholders are exchanged for the
++// real view this way; a cell that kept the old view would leave the new one without a place in the grid.)
++- (void) replaceSubview: (NSView *) oldView with: (NSView *) newView {
++    NSGridCell *cell = nil;
++    if (oldView != nil && newView != nil && oldView != newView && [oldView superview] == self)
++        for (NSGridRow *row in _rows)
++            for (NSGridCell *candidate in row->_cells)
++                if (candidate->_contentView == oldView)
++                    cell = candidate;
++    BOOL hiddenByGrid = cell != nil && cell->_hiddenByGrid;
++    [oldView retain];
++    [super replaceSubview: oldView with: newView];
++    if (cell != nil && [newView superview] == self && cell->_contentView == oldView) {
++        cell->_contentView = [newView retain];
++        cell->_hiddenByGrid = NO;
++        if (hiddenByGrid)
++            [oldView setHidden: NO];
++        [oldView release];
++        [self _adoptContentView: newView];
++        [self _gridChanged];
++    }
++    [oldView release];
+ }
+ 
+ - (void) willRemoveSubview: (NSView *) subview {

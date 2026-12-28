@@ -1,0 +1,106 @@
+--- backup/lb_winsrv.hpp.pre-dpi
++++ runtime/lb_winsrv.hpp
+@@ -356,7 +356,16 @@
+ 		RECT rc{static_cast<LONG>(r->x), static_cast<LONG>(r->y), static_cast<LONG>(r->x + r->w), static_cast<LONG>(r->y + r->h)};
+ 		const DWORD style = StyleFor(w->decorated);
+ 		AdjustWindowRectEx(&rc, style, FALSE, 0);
+-		const bool clamped = w->decorated && ClampToWorkArea(rc);
++		bool clamped = w->decorated && ClampToWorkArea(rc);
++		// A new window that would reach below the work area (behind the taskbar or off the screen) is moved up
++		// as far as its top allows, decorated or not.
++		{
++			MONITORINFO mi{}; mi.cbSize = sizeof(mi);
++			if (GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) && rc.bottom > mi.rcWork.bottom) {
++				const LONG up = (std::min)(rc.bottom - mi.rcWork.bottom, (std::max)(0L, rc.top - mi.rcWork.top));
++				if (up > 0) { OffsetRect(&rc, 0, -up); clamped = true; }
++			}
++		}
+ 		{ std::lock_guard l(S().lock); }
+ 		w->hwnd = CreateWindowExW(0, L"LogicBridgeWindow", L"", style, rc.left, rc.top,
+ 			rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+@@ -392,7 +401,15 @@
+ 		RECT rc{static_cast<LONG>(r->x), static_cast<LONG>(r->y), static_cast<LONG>(r->x + r->cw), static_cast<LONG>(r->y + r->ch)};
+ 		rc.top -= r->w->top_gap;
+ 		AdjustWindowRectEx(&rc, StyleFor(r->w->decorated), r->w->menu != nullptr, 0);
+-		const bool clamped = r->w->decorated && !IsZoomed(r->w->hwnd) && ClampToWorkArea(rc);
++		bool clamped = r->w->decorated && !IsZoomed(r->w->hwnd) && ClampToWorkArea(rc);
++		// Placed before it is shown (where it first appears): not below the work area (see kMsgCreate).
++		if (!IsWindowVisible(r->w->hwnd)) {
++			MONITORINFO mi{}; mi.cbSize = sizeof(mi);
++			if (GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) && rc.bottom > mi.rcWork.bottom) {
++				const LONG up = (std::min)(rc.bottom - mi.rcWork.bottom, (std::max)(0L, rc.top - mi.rcWork.top));
++				if (up > 0) { OffsetRect(&rc, 0, -up); clamped = true; }
++			}
++		}
+ 		SetWindowPos(r->w->hwnd, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+ 		if (clamped) PushFrame(r->w);
+ 		return 0;
+@@ -440,9 +457,21 @@
+ 	return DefWindowProcW(h, msg, wp, lp);
+ }
+ 
++// The process draws in real screen pixels (per-monitor DPI aware): Windows no longer stretches a picture rendered at
++// 96 dpi over the window, and every size the guest gets from here is in pixels. LB_DPI_UNAWARE=1 keeps the old
++// behaviour (Windows scales the window as a bitmap).
++inline void EnsureDpiMode()
++{
++	static std::once_flag once;
++	std::call_once(once, [] {
++		if (std::getenv("LB_DPI_UNAWARE") != nullptr) { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE); return; }
++		if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
++	});
++}
++
+ inline DWORD WINAPI UiThread(LPVOID)
+ {
+-	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
++	EnsureDpiMode();
+ 	WNDCLASSEXW wc{sizeof(wc)};
+ 	wc.style = CS_DBLCLKS; wc.lpfnWndProc = &WndProc; wc.hInstance = GetModuleHandleW(nullptr);
+ 	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.lpszClassName = L"LogicBridgeWindow";
+@@ -533,6 +562,7 @@
+ // Primary screen frame and work area (pixels).
+ LB_SYSV inline void ScreenFrame(std::uint32_t, double* frame, double* visible)
+ {
++	EnsureDpiMode();
+ 	if (frame) { frame[0] = 0; frame[1] = 0; frame[2] = GetSystemMetrics(SM_CXSCREEN); frame[3] = GetSystemMetrics(SM_CYSCREEN); }
+ 	if (visible) {
+ 		RECT wa{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+@@ -541,8 +571,28 @@
+ }
+ // The part of the primary screen where the content of a decorated window with a menu bar can go: the work area
+ // (without the taskbar) less the title bar, menu bar and gap that the window gets above its content.
++// The scale Windows is set to for the primary screen (1.25 for 125 %): pixels per unit of its 96-dpi layout.
++LB_SYSV inline double ScreenScale(std::uint32_t)
++{
++	EnsureDpiMode();
++	if (std::getenv("LB_DPI_UNAWARE") != nullptr) return 1.0;
++	// The user's own choice comes first: settings\ui-scale.txt beside LogicBridge.exe holds one number (1.5 = 150 %).
++	{
++		wchar_t path[MAX_PATH * 2]; const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
++		std::wstring file(path, n); size_t cut = file.find_last_of(L"\\/"); if (cut != std::wstring::npos) file.resize(cut);
++		cut = file.find_last_of(L"\\/"); if (cut != std::wstring::npos) file.resize(cut);
++		file += L"\\settings\\ui-scale.txt";
++		if (FILE* f = _wfopen(file.c_str(), L"r")) {
++			double value = 0; const int got = std::fscanf(f, "%lf", &value); std::fclose(f);
++			if (got == 1 && value >= 0.5 && value <= 4.0) return value;
++		}
++	}
++	const UINT dpi = GetDpiForSystem();
++	return dpi >= 96 ? dpi / 96.0 : 1.0;
++}
+ LB_SYSV inline void ScreenContentArea(std::uint32_t, double* area)
+ {
++	EnsureDpiMode();
+ 	RECT wa{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+ 	RECT rc{0, 0, 100, 100}; AdjustWindowRectEx(&rc, StyleFor(true), TRUE, 0);
+ 	const HDC dc = GetDC(nullptr); const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96; if (dc) ReleaseDC(nullptr, dc);
+@@ -698,7 +748,7 @@
+ 		LB_E("lbws_double_click_interval", DoubleClickInterval),
+ 		LB_E("lbws_menu_create", MenuCreate), LB_E("lbws_menu_destroy", MenuDestroy), LB_E("lbws_menu_reset", MenuReset),
+ 		LB_E("lbws_menu_append", MenuAppend), LB_E("lbws_window_set_menu", WindowSetMenu), LB_E("lbws_menu_popup", MenuPopup),
+-		LB_E("lbws_menu_ready", MenuReady), LB_E("lbws_menu_tracking", MenuTracking), LB_E("lbws_screen_content_area", ScreenContentArea),
++		LB_E("lbws_menu_ready", MenuReady), LB_E("lbws_screen_scale", ScreenScale), LB_E("lbws_menu_tracking", MenuTracking), LB_E("lbws_screen_content_area", ScreenContentArea),
+ 		LB_E("lbws_key_symbol", KeySymbol), LB_E("lbws_compose", Compose), LB_E("lbws_keyboard_layout_name", KeyboardLayoutName),
+ 	};
+ #undef LB_E

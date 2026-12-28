@@ -1,0 +1,7 @@
+2422a2423,2425
+>         // A view that moves into a window whose backing scale differs from the one it had (none, at first) is told
+>         // so, as AppKit does, after -viewDidMoveToWindow.
+>         CGFloat previousScale = _window != nil ? [_window backingScaleFactor] : 0;
+2444a2448,2449
+>         if (_window != nil && [_window backingScaleFactor] != previousScale)
+>             [self viewDidChangeBackingProperties];

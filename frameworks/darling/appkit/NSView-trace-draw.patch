@@ -1,0 +1,82 @@
+--- a/NSView.m
++++ b/darling-cocotron/AppKit/NSView.m
+@@ -350,6 +350,28 @@
+         base = [NSView instanceMethodForSelector: @selector(drawRect:)];
+     return [view methodForSelector: @selector(drawRect:)] != base;
+ }
++// LogicBridge diagnostic (LB_TRACE_DRAW=<class name>): while a view of that class draws, the colours it sets are
++// logged (see NSColor_CGColor.m).
++int LBTraceDrawDepth;
++const char *LBTraceDrawClass(void) {
++    static const char *name;
++    static BOOL read;
++    if (!read) {
++        name = getenv("LB_TRACE_DRAW");
++        read = YES;
++        if (name != NULL)
++            fprintf(stderr, "LB_DRAW tracing views whose class name contains \"%s\"\n", name);
++    }
++    return name;
++}
++static BOOL LBTraceDrawMatches(id view) {
++    const char *wanted = LBTraceDrawClass();
++    if (wanted == NULL)
++        return NO;
++    NSString *name = NSStringFromClass(object_getClass(view));
++    return [name rangeOfString: [NSString stringWithUTF8String: wanted]].location != NSNotFound;
++}
++
+ @implementation NSView
+ 
+ // QUIRK: a new view needs its constraints updated and needs layout, so the first layout pass over it calls
+@@ -4351,12 +4373,17 @@
+ 
+     BOOL shouldFlush = NO;
+ 
++    if (LBTraceDrawMatches(self))
++        fprintf(stderr, "LB_DRAW displayRectIgnoringOpacity %s canDraw %d\n", class_getName(object_getClass(self)), [self canDraw]); fflush(stderr);
+     if ([self canDraw]) {
+         // LogicBridge: see LBBackingContextKey above.
+         BOOL layered = _layer != nil && viewBeingPrinted == nil;
+         BOOL updatesLayer = layered && [self wantsUpdateLayer];
+         BOOL nothingToDraw = layered && !updatesLayer && !LBViewOverridesDrawRect(self) && !NSShowAllViews &&
+                              ![NSGraphicsContext inQuartzDebugMode];
++        if (LBTraceDrawMatches(self))
++            fprintf(stderr, "LB_DRAW display %s layered %d updatesLayer %d nothingToDraw %d rect %s\n",
++                    class_getName(object_getClass(self)), layered, updatesLayer, nothingToDraw, [NSStringFromRect(rect) UTF8String]); fflush(stderr);
+         if (nothingToDraw)
+             goto subviews;
+         if (updatesLayer)
+@@ -4403,6 +4430,14 @@
+                 if (_layer != nil && [self wantsUpdateLayer]) {
+                     CFAbsoluteTime perfUpdate = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+                     [self updateLayer];
++                    if (LBTraceDrawMatches(self)) {
++                        CGColorRef bg = [_layer backgroundColor];
++                        const CGFloat *v = bg != NULL ? CGColorGetComponents(bg) : NULL;
++                        size_t n = bg != NULL ? CGColorGetNumberOfComponents(bg) : 0;
++                        fprintf(stderr, "LB_DRAW -[%s updateLayer] layer background %zu: %.3f %.3f %.3f %.3f contents %p\n",
++                                class_getName([self class]), n, n > 0 ? v[0] : -1, n > 1 ? v[1] : -1, n > 2 ? v[2] : -1,
++                                n > 3 ? v[3] : -1, [_layer contents]); fflush(stderr);
++                    }
+                     if (perfUpdate != 0)
+                         LBPerfAdd("(updateLayer)", CFAbsoluteTimeGetCurrent() - perfUpdate, 0);
+                     // A custom backing layer may implement -display (e.g. a Metal
+@@ -4412,7 +4447,16 @@
+                     if (![_layer isKindOfClass: [NSViewBackingLayer class]])
+                         [_layer setNeedsDisplay];
+                 }
+-                else if (LBPerfEnabled()) {
++                else if (LBTraceDrawMatches(self)) {
++                    fprintf(stderr, "LB_DRAW -[%s drawRect: %s] appearance %s\n", class_getName([self class]),
++                            [NSStringFromRect(rect) UTF8String], [[[NSAppearance currentDrawingAppearance] name] UTF8String]);
++                    LBTraceDrawDepth++;
++                    @try {
++                        [self drawRect: rect];
++                    } @finally {
++                        LBTraceDrawDepth--;
++                    }
++                } else if (LBPerfEnabled()) {
+                     CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+                     [self drawRect: rect];
+                     LBPerfAdd(class_getName([self class]), CFAbsoluteTimeGetCurrent() - started, rect.size.width * rect.size.height);

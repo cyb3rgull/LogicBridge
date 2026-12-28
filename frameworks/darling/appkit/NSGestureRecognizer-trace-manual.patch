@@ -1,0 +1,50 @@
+--- NSGestureRecognizer.m
++++ NSGestureRecognizer.m
+@@ -221,6 +221,20 @@
+     if (starting && [_delegate respondsToSelector: @selector(gestureRecognizerShouldBegin:)] &&
+         ![_delegate gestureRecognizerShouldBegin: self])
+         state = NSGestureRecognizerStateFailed;
++    static int lbTraceMouse = -1;
++    if (lbTraceMouse < 0) lbTraceMouse = getenv("LB_MANUAL_TRACE") != NULL;
++    if (lbTraceMouse && _lastEvent && state != _state &&
++        ([_lastEvent type] == NSLeftMouseDown || [_lastEvent type] == NSLeftMouseDragged ||
++         [_lastEvent type] == NSLeftMouseUp)) {
++        fprintf(stderr, "LB_APP_GESTURE w=%ld received=%.0f view=%s recognizer=%s state=%ld->%ld action=%s target=%s pos=%.2f,%.2f delta=%.2f,%.2f flags=0x%lx\n",
++                (long)[_lastEvent windowNumber], [_lastEvent timestamp] * 1e9,
++                _view ? object_getClassName(_view) : "-", object_getClassName(self),
++                (long)_state, (long)state, _action ? sel_getName(_action) : "-",
++                _target ? object_getClassName(_target) : "-",
++                [_lastEvent locationInWindow].x, [_lastEvent locationInWindow].y,
++                (double)[_lastEvent deltaX], (double)[_lastEvent deltaY],
++                (unsigned long)[_lastEvent modifierFlags]);
++    }
+     _state = state;
+     if (state != NSGestureRecognizerStatePossible && state != NSGestureRecognizerStateFailed && _action != NULL)
+         [_target performSelector: _action withObject: self];
+@@ -353,11 +367,21 @@
+ 
+ // Called by NSWindow: returns NO when the recognizer does not take the event.
+ - (BOOL) _receiveEvent: (NSEvent *) event {
+-    if (!_enabled || _state == NSGestureRecognizerStateFailed)
+-        return NO;
+-    if ([_delegate respondsToSelector: @selector(gestureRecognizer:shouldAttemptToRecognizeWithEvent:)] &&
+-        ![_delegate gestureRecognizer: self shouldAttemptToRecognizeWithEvent: event])
+-        return NO;
++    BOOL available = _enabled && _state != NSGestureRecognizerStateFailed;
++    BOOL accepts = available &&
++        (![_delegate respondsToSelector: @selector(gestureRecognizer:shouldAttemptToRecognizeWithEvent:)] ||
++         [_delegate gestureRecognizer: self shouldAttemptToRecognizeWithEvent: event]);
++    // Distinguish a dormant recognizer, a delegate veto and a recognizer
++    // that accepted the event without changing state. Never re-call a delegate.
++    static int tracing = -1;
++    if (tracing < 0) tracing = getenv("LB_MANUAL_TRACE") != NULL;
++    if (tracing && ([event type] == NSLeftMouseDown || [event type] == NSLeftMouseUp)) {
++        fprintf(stderr, "LB_APP_ATTEMPT w=%ld received=%.0f type=%ld view=%s recognizer=%s state=%ld available=%d accepted=%d action=%s\n",
++                (long)[event windowNumber], [event timestamp] * 1e9, (long)[event type],
++                _view ? object_getClassName(_view) : "-", object_getClassName(self),
++                (long)_state, (int)available, (int)accepts, _action ? sel_getName(_action) : "-");
++    }
++    if (!accepts) return NO;
+     [event retain];
+     [_lastEvent release];
+     _lastEvent = event;

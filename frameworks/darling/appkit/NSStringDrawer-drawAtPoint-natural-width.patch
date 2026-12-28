@@ -1,0 +1,19 @@
+--- a/NSStringDrawer.m
++++ NSStringDrawer.m
+@@ -281,9 +281,14 @@
+                        inSize: (NSSize) maxSize
+ {
+     if (maxSize.width == NSZeroSize.width &&
+-        maxSize.height == NSZeroSize.height)
+-        maxSize = NSMakeSize(NSStringDrawerLargeDimension,
++        maxSize.height == NSZeroSize.height) {
++        // -drawAtPoint: has no width to align in: the lines are laid out in a container as wide as the widest of
++        // them, so centered or right-aligned text starts at the point (and only lines of different widths move
++        // against each other), as on macOS. An unlimited container put centered text half a million points away.
++        NSSize natural = [self sizeOfAttributedString: astring inSize: NSZeroSize];
++        maxSize = NSMakeSize(natural.width > 0 ? ceil(natural.width) : NSStringDrawerLargeDimension,
+                              NSStringDrawerLargeDimension);
++    }
+     NSStringDrawer_Engine* engine =
+             [self _engineForAttributedString: astring
+                                      maxSize: maxSize];

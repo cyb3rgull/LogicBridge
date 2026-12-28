@@ -1,0 +1,109 @@
+--- a/NSXMLParser.m
++++ b/darling-foundation/src/NSXMLParser.m
+@@ -23,6 +23,7 @@
+ #import <Foundation/NSMutableDictionary.h>
+ #import <Foundation/NSRaise.h>
+ #import <Foundation/NSXMLParser.h>
++#import <objc/runtime.h>
+ #import <Foundation/NSError.h>
+ #import <string.h>
+ 
+@@ -181,19 +182,62 @@
+     [_elementNameStack addObject: sTag];
+ }
+ 
++// LogicBridge: namespace processing as Apple's parser does it. With shouldProcessNamespaces the delegate gets the
++// local name, the namespace URI ("" for none) and the qualified name, and the xmlns declarations are reported as
++// prefix mappings (shouldReportNamespacePrefixes) instead of attributes; without it the full name and nil, nil.
++// The declarations in scope are kept beside the parser (an associated stack) so the class layout stays as it is.
++static char kLBNamespaceScopes;
++
++- (NSMutableArray *) _lbNamespaceScopes {
++    NSMutableArray *scopes = objc_getAssociatedObject(self, &kLBNamespaceScopes);
++    if (scopes == nil) {
++        scopes = [NSMutableArray array];
++        objc_setAssociatedObject(self, &kLBNamespaceScopes, scopes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    return scopes;
++}
++
++- (NSString *) _lbURIForPrefix: (NSString *) prefix {
++    for (NSDictionary *scope in [[self _lbNamespaceScopes] reverseObjectEnumerator]) {
++        NSString *uri = [scope objectForKey: prefix];
++        if (uri != nil) return uri;
++    }
++    return nil;
++}
++
++static void LBSplitQName(NSString *name, NSString **prefix, NSString **local) {
++    NSRange colon = [name rangeOfString: @":"];
++    if (colon.location == NSNotFound) { *prefix = @""; *local = name; }
++    else { *prefix = [name substringToIndex: colon.location]; *local = [name substringFromIndex: colon.location + 1]; }
++}
++
+ - (void) didStartElement {
+     if (_parserError != nil) return;
+     NSString *elementName = [_elementNameStack lastObject];
++    NSMutableDictionary *declared = [NSMutableDictionary dictionary];
++    NSMutableDictionary *attributes = [NSMutableDictionary dictionary];
++    for (NSString *key in _currentAttributes) {
++        NSString *value = [_currentAttributes objectForKey: key];
++        if ([key isEqualToString: @"xmlns"]) [declared setObject: value forKey: @""];
++        else if ([key hasPrefix: @"xmlns:"]) [declared setObject: value forKey: [key substringFromIndex: 6]];
++        else [attributes setObject: value forKey: key];
++    }
++    [[self _lbNamespaceScopes] addObject: declared];
+ 
+-    if ([_delegate respondsToSelector: @selector
+-                   (parser:
+-                           didStartElement:namespaceURI:qualifiedName:attributes
+-                                          :)])
+-        [_delegate parser: self
+-                didStartElement: elementName
+-                   namespaceURI: nil
+-                  qualifiedName: nil
+-                     attributes: _currentAttributes];
++    if (_shouldProcessNamespaces) {
++        if (_shouldReportNamespacePrefixes && [_delegate respondsToSelector: @selector(parser:didStartMappingPrefix:toURI:)])
++            for (NSString *prefix in declared)
++                [_delegate parser: self didStartMappingPrefix: prefix toURI: [declared objectForKey: prefix]];
++        NSString *prefix, *local;
++        LBSplitQName(elementName, &prefix, &local);
++        NSString *uri = [self _lbURIForPrefix: prefix] ?: @"";
++        if ([_delegate respondsToSelector: @selector(parser:didStartElement:namespaceURI:qualifiedName:attributes:)])
++            [_delegate parser: self didStartElement: local namespaceURI: uri qualifiedName: elementName attributes: attributes];
++    } else {
++        if ([_delegate respondsToSelector: @selector(parser:didStartElement:namespaceURI:qualifiedName:attributes:)])
++            [_delegate parser: self didStartElement: elementName namespaceURI: nil qualifiedName: nil
++                   attributes: _currentAttributes ?: [NSDictionary dictionary]];
++    }
+ 
+     [_currentAttributes release];
+     _currentAttributes = nil;
+@@ -202,11 +246,21 @@
+ - (void) didEndElement {
+     if (_parserError != nil) return;
+     NSString *elementName = [_elementNameStack lastObject];
+-    if ([_delegate respondsToSelector:@selector(parser:didEndElement:namespaceURI:qualifiedName:)])
+-        [_delegate parser: self
+-            didEndElement: elementName
+-             namespaceURI: nil
+-            qualifiedName: nil];
++    NSMutableArray *scopes = [self _lbNamespaceScopes];
++    if (_shouldProcessNamespaces) {
++        NSString *prefix, *local;
++        LBSplitQName(elementName, &prefix, &local);
++        NSString *uri = [self _lbURIForPrefix: prefix] ?: @"";
++        if ([_delegate respondsToSelector: @selector(parser:didEndElement:namespaceURI:qualifiedName:)])
++            [_delegate parser: self didEndElement: local namespaceURI: uri qualifiedName: elementName];
++        NSDictionary *declared = [scopes lastObject];
++        if (_shouldReportNamespacePrefixes && [_delegate respondsToSelector: @selector(parser:didEndMappingPrefix:)])
++            for (NSString *declaredPrefix in declared)
++                [_delegate parser: self didEndMappingPrefix: declaredPrefix];
++    } else if ([_delegate respondsToSelector: @selector(parser:didEndElement:namespaceURI:qualifiedName:)]) {
++        [_delegate parser: self didEndElement: elementName namespaceURI: nil qualifiedName: nil];
++    }
++    if ([scopes count]) [scopes removeLastObject];
+     [_elementNameStack removeLastObject];
+ }
+ 

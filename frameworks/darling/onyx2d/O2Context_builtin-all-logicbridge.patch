@@ -1,0 +1,260 @@
+diff --git a/Onyx2D/O2Context_builtin.m b/Onyx2D/O2Context_builtin.m
+index 7a32f05..e0b5d32 100644
+--- a/Onyx2D/O2Context_builtin.m
++++ b/Onyx2D/O2Context_builtin.m
+@@ -306,12 +306,77 @@ ONYX2D_STATIC BOOL O2ContextClipMaskToPixelRectangles(O2Path *path, BOOL evenOdd
+ 
+     if (count == 0)
+         return NO;
++    BOOL fractional = NO;
+     for (i = 0; i < count; i++) {
+         O2Rect r = rects[i];
+-
+         if (r.origin.x != floor(r.origin.x) || r.origin.y != floor(r.origin.y) || r.size.width != floor(r.size.width) ||
+             r.size.height != floor(r.size.height))
++            fractional = YES;
++    }
++    if (fractional) {
++        // Rectangles with fractional edges (a scaled backing): the coverage of each pixel is the part of it inside
++        // a rectangle (its x part times its y part, as the anti-aliasing rasterizer would give), and of the
++        // rectangles together the largest - exact when they do not overlap, which is checked below for the cases
++        // where overlap changes the result (even-odd, opposite directions).
++        if (!sameDirection || evenOdd)
++            for (i = 0; i < count; i++)
++                for (j = i + 1; j < count; j++)
++                    if (rects[i].origin.x < rects[j].origin.x + rects[j].size.width &&
++                        rects[j].origin.x < rects[i].origin.x + rects[i].size.width &&
++                        rects[i].origin.y < rects[j].origin.y + rects[j].size.height &&
++                        rects[j].origin.y < rects[i].origin.y + rects[i].size.height)
++                        return NO;
++        uint8_t *coverage = malloc(vw > 0 ? (size_t) vw : 1);
++        if (coverage == NULL)
+             return NO;
++        for (long y = vy; y < vy + vh; y++) {
++            uint8_t *line = bytes + y * bytesPerRow + vx;
++            memset(coverage, 0, (size_t) vw);
++            BOOL any = NO;
++            for (i = 0; i < count; i++) {
++                O2Rect r = rects[i];
++                double fx0 = r.origin.x, fx1 = r.origin.x + r.size.width, fy0 = r.origin.y, fy1 = r.origin.y + r.size.height;
++                if (fx1 < fx0) { double t = fx0; fx0 = fx1; fx1 = t; }
++                if (fy1 < fy0) { double t = fy0; fy0 = fy1; fy1 = t; }
++                double cy = MIN((double) y + 1, fy1) - MAX((double) y, fy0);
++                if (cy <= 0)
++                    continue;
++                long px0 = MAX(vx, (long) floor(fx0)), px1 = MIN(vx + vw, (long) ceil(fx1));
++                if (px1 <= px0)
++                    continue;
++                any = YES;
++                long in0 = MAX(px0, (long) ceil(fx0)), in1 = MIN(px1, (long) floor(fx1));
++                unsigned full = (unsigned) lround(cy * 255);
++                if (in1 > in0) {
++                    for (long x = in0; x < in1; x++)
++                        if (coverage[x - vx] < full) coverage[x - vx] = (uint8_t) full;
++                }
++                for (long x = px0; x < px1; x++) {
++                    if (x >= in0 && x < in1)
++                        continue;
++                    double cx = MIN((double) x + 1, fx1) - MAX((double) x, fx0);
++                    if (cx <= 0)
++                        continue;
++                    unsigned c = (unsigned) lround(cx * cy * 255);
++                    if (coverage[x - vx] < c) coverage[x - vx] = (uint8_t) c;
++                }
++            }
++            if (!any) {
++                memset(line, 0, (size_t) vw);
++                continue;
++            }
++            for (long x = 0; x < vw; x++) {
++                unsigned c = coverage[x];
++                if (c == 255)
++                    continue;
++                line[x] = c == 0 ? 0 : (uint8_t) ((line[x] * c + 127) / 255);
++            }
++        }
++        free(coverage);
++        return YES;
++    }
++    for (i = 0; i < count; i++) {
++        O2Rect r = rects[i];
+         x0[i] = MAX(vx, (long) r.origin.x);
+         y0[i] = MAX(vy, (long) r.origin.y);
+         x1[i] = MIN(vx + vw, (long) (r.origin.x + r.size.width));
+@@ -376,6 +441,22 @@ ONYX2D_STATIC void O2ContextClipToPathShape(O2Context_builtin *self,
+         O2ContextClipViewportToPath(self, path);
+         return;
+     }
++    static int traceClip = -1;
++    if (traceClip < 0) traceClip = getenv("LB_TRACE_CLIP") != NULL;
++    if (traceClip) {
++        static int shown;
++        if (shown++ < 200) {
++            unsigned n = (unsigned) O2PathNumberOfElements(path);
++            const unsigned char *e = O2PathElements(path); const O2Point *pt = O2PathPoints(path);
++            fprintf(stderr, "LB_CLIP mask path %u elements:", n);
++            for (unsigned i = 0, k = 0; i < n && i < 12; i++) {
++                fprintf(stderr, " %d", e[i]);
++                if (e[i] == kO2PathElementMoveToPoint || e[i] == kO2PathElementAddLineToPoint) { fprintf(stderr, "(%.3f,%.3f)", pt[k].x, pt[k].y); k++; }
++                else if (e[i] == kO2PathElementAddQuadCurveToPoint) k += 2; else if (e[i] == kO2PathElementAddCurveToPoint) k += 3;
++            }
++            fprintf(stderr, "\n");
++        }
++    }
+     O2ContextClipViewportToPath(self, path);
+ 
+     size_t width = O2ImageGetWidth(self->_surface);
+@@ -384,6 +465,26 @@ ONYX2D_STATIC void O2ContextClipToPathShape(O2Context_builtin *self,
+     if (width == 0 || height == 0)
+         return;
+ 
++    // Rectangles one of which holds all of the viewport (AppKit's list of the rectangles being redrawn, under a
++    // smaller clip of the view): the clip keeps everything that is read, no mask is needed.
++    {
++        enum { Max = 64 };
++        O2Rect rects[Max];
++        BOOL sameDirection;
++        NSUInteger count = O2PathGetRectangles(path, rects, Max, &sameDirection);
++        O2Rect viewport = O2RectMake(self->_vpx, self->_vpy, self->_vpwidth, self->_vpheight);
++        if (count > 0 && (sameDirection || count == 1) && !evenOdd)
++            for (NSUInteger i = 0; i < count; i++) {
++                O2Rect r = rects[i];
++                if (r.size.width < 0) { r.origin.x += r.size.width; r.size.width = -r.size.width; }
++                if (r.size.height < 0) { r.origin.y += r.size.height; r.size.height = -r.size.height; }
++                if (r.origin.x <= viewport.origin.x && r.origin.y <= viewport.origin.y &&
++                    r.origin.x + r.size.width >= viewport.origin.x + viewport.size.width &&
++                    r.origin.y + r.size.height >= viewport.origin.y + viewport.size.height)
++                    return;
++            }
++    }
++
+     if (self->_clipMask == nil) {
+         // The mask of an earlier clip is reused when it is the surface's size; only the viewport is read from it
+         // (everything outside is clipped away before the mask is looked at), so only the viewport is set.
+@@ -431,17 +532,25 @@ ONYX2D_STATIC void O2ContextClipToPathShape(O2Context_builtin *self,
+     long y0 = MAX(0, (long) floor(box.origin.y));
+     long x1 = MIN((long) width, (long) ceil(box.origin.x + box.size.width));
+     long y1 = MIN((long) height, (long) ceil(box.origin.y + box.size.height));
++    // Only the part inside the viewport is read: the coverage is rendered for that part only.
++    x0 = MAX(x0, (long) self->_vpx); y0 = MAX(y0, (long) self->_vpy);
++    x1 = MIN(x1, (long) (self->_vpx + self->_vpwidth)); y1 = MIN(y1, (long) (self->_vpy + self->_vpheight));
+     long boxWidth = x1 - x0, boxHeight = y1 - y0;
+ 
+-    // Everything outside the area is clipped away.
+-    for (long y = 0; y < (long) height; y++) {
++    // Everything outside the area is clipped away - within the viewport, the only part of the mask that is read
++    // (clearing all of a surface-sized mask for each clip was most of the cost of drawing with path clips).
++    long vx0 = MAX(0, self->_vpx), vy0 = MAX(0, self->_vpy);
++    long vx1 = MIN((long) width, self->_vpx + self->_vpwidth), vy1 = MIN((long) height, self->_vpy + self->_vpheight);
++    for (long y = vy0; y < vy1 && vx1 > vx0; y++) {
+         uint8_t *line = bytes + y * bytesPerRow;
+ 
+         if (y < y0 || y >= y1 || boxWidth <= 0) {
+-            memset(line, 0, width);
++            memset(line + vx0, 0, vx1 - vx0);
+         } else {
+-            memset(line, 0, x0);
+-            memset(line + x1, 0, width - x1);
++            if (x0 > vx0)
++                memset(line + vx0, 0, MIN(x0, vx1) - vx0);
++            if (x1 < vx1)
++                memset(line + MAX(x1, vx0), 0, vx1 - MAX(x1, vx0));
+         }
+     }
+     if (boxWidth <= 0 || boxHeight <= 0)
+@@ -520,6 +629,15 @@ static void O2ContextDeviceClipToMask_builtin(O2Context_builtin *self,
+         _clipMask = nil;
+     }
+ 
++    // The viewport all the paths leave first: only that part of the mask is read, so the masks below are made
++    // for it alone (a large outer clip applied again for each part of a nine-part image cost most of the time).
++    for (i = 0; i < count; i++) {
++        O2ClipPhase *phase = [phases objectAtIndex: i];
++        O2ClipPhaseType type = O2ClipPhasePhaseType(phase);
++        if (type == O2ClipPhaseNonZeroPath || type == O2ClipPhaseEOPath)
++            O2ContextClipViewportToPath(self, O2ClipPhaseObject(phase));
++    }
++
+     for (i = 0; i < count; i++) {
+         O2ClipPhase *phase = [phases objectAtIndex: i];
+         O2Path *path;
+@@ -649,7 +767,12 @@ ONYX2D_STATIC O2Paint *paintFromColor(O2Context_builtin *self, O2ColorRef color,
+         O2ContextSetupPaintAndBlendMode(self, paint, gState->_blendMode);
+         O2PaintRelease(paint);
+ 
++        static int perfCG = -1;
++        if (perfCG < 0)
++            perfCG = getenv("LB_PERF_CG") != NULL;
++        CFAbsoluteTime t0 = perfCG ? CFAbsoluteTimeGetCurrent() : 0;
+         VGPathFill(vgPath, userToSurfaceMatrix, self);
++        CFAbsoluteTime t1 = perfCG ? CFAbsoluteTimeGetCurrent() : 0;
+ 
+         VGFillRuleMask fillRule =
+                 (drawingMode == kO2PathFill || drawingMode == kO2PathFillStroke)
+@@ -657,6 +780,12 @@ ONYX2D_STATIC O2Paint *paintFromColor(O2Context_builtin *self, O2ColorRef color,
+                         : VG_EVEN_ODD;
+ 
+         O2DContextClipAndFillEdges(self, fillRule);
++        if (perfCG && CFAbsoluteTimeGetCurrent() - t0 > 0.0008) {
++            O2Rect box = O2PathGetBoundingBox(_path);
++            fprintf(stderr, "LB_PERF_CG   fill: tessellate %.2fms fill %.2fms edges %d mask %d path %.0fx%.0f viewport %dx%d\n",
++                    (t1 - t0) * 1000, (CFAbsoluteTimeGetCurrent() - t1) * 1000, self->_edgeCount, self->_clipMask != nil,
++                    box.size.width, box.size.height, (int) self->_vpwidth, (int) self->_vpheight);
++        }
+     }
+ 
+     if (drawingMode >= kO2PathStroke) {
+@@ -1213,6 +1342,53 @@ ONYX2D_STATIC O2ImageRef createImageInSurfaceSpace(O2Context_builtin *self,
+     return converted;
+ }
+ 
++/* LogicBridge: clearing a pixel-aligned rectangle under a rectangular clip is zeroing its rows. The general path
++   (a copy-mode rectangle fill through the rasterizer) took about a third of the time of a window display pass, since
++   every layer-backed view clears the part it redraws. Answers NO when the case is not this simple. */
++- (BOOL) _fastClearUserRect: (O2Rect) rect {
++    O2GState *gState = O2ContextCurrentGState(self);
++    O2Surface *surface = self->_surface;
++    const O2Float epsilon = 1.0e-4;
++
++    static int trace = -1;
++    if (trace < 0)
++        trace = getenv("LB_TRACE_CLEAR") != NULL ? 40 : 0;
++    O2AffineTransform m = gState->_deviceSpaceTransform;
++    if (trace > 0) {
++        trace--;
++        fprintf(stderr, "LB_CLEAR surface=%d mask=%d layers=%d bpp=%d m=[%.3f %.3f %.3f %.3f %.3f %.3f] rect={%.2f,%.2f,%.2f,%.2f} vp={%d,%d,%d,%d}\n",
++                surface != nil, self->_clipMask != nil, (int) [self->_layerStack count], surface != nil ? (int) O2ImageGetBitsPerPixel(surface) : 0,
++                m.a, m.b, m.c, m.d, m.tx, m.ty, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height,
++                (int) self->_vpx, (int) self->_vpy, (int) self->_vpwidth, (int) self->_vpheight);
++    }
++    if (surface == nil || self->_clipMask != nil || [self->_layerStack count] > 0 || O2ImageGetBitsPerPixel(surface) != 32)
++        return NO;
++    if (m.b != 0 || m.c != 0)
++        return NO;
++    O2Float fx0 = rect.origin.x * m.a + m.tx, fx1 = (rect.origin.x + rect.size.width) * m.a + m.tx;
++    O2Float fy0 = rect.origin.y * m.d + m.ty, fy1 = (rect.origin.y + rect.size.height) * m.d + m.ty;
++    if (fx1 < fx0) { O2Float t = fx0; fx0 = fx1; fx1 = t; }
++    if (fy1 < fy0) { O2Float t = fy0; fy0 = fy1; fy1 = t; }
++    if (fabs(fx0 - round(fx0)) > epsilon || fabs(fx1 - round(fx1)) > epsilon ||
++        fabs(fy0 - round(fy0)) > epsilon || fabs(fy1 - round(fy1)) > epsilon)
++        return NO;
++    if (fx0 < -1.0e9 || fy0 < -1.0e9 || fx1 > 1.0e9 || fy1 > 1.0e9)
++        return NO;
++    long x0 = MAX((long) round(fx0), MAX((long) self->_vpx, 0L));
++    long x1 = MIN((long) round(fx1), MIN((long) self->_vpx + self->_vpwidth, (long) O2ImageGetWidth(surface)));
++    long y0 = MAX((long) round(fy0), MAX((long) self->_vpy, 0L));
++    long y1 = MIN((long) round(fy1), MIN((long) self->_vpy + self->_vpheight, (long) O2ImageGetHeight(surface)));
++    if (x0 >= x1 || y0 >= y1)
++        return YES;
++    uint8_t *pixels = O2SurfaceGetPixelBytes(surface);
++    size_t bytesPerRow = O2ImageGetBytesPerRow(surface);
++    if (pixels == NULL)
++        return NO;
++    for (long y = y0; y < y1; y++)
++        memset(pixels + y * bytesPerRow + x0 * 4, 0, (size_t) (x1 - x0) * 4);
++    return YES;
++}
++
+ - (void) drawImage: (O2Image *) image inRect: (O2Rect) rect {
+     O2ImageRef converted = createImageInSurfaceSpace(self, image);
+ 

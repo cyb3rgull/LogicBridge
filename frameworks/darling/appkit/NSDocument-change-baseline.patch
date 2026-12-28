@@ -1,0 +1,52 @@
+--- NSDocument.m
++++ NSDocument.m
+@@ -44,6 +44,9 @@
+ @implementation NSDocument
+ 
+ static int untitled_document_number = 0;
++// The public date may be cleared after reading. Keep a separate conflict
++// baseline for this URL. A missing baseline must still produce a warning.
++static char lbDocumentBaseline;
+ 
+ + (NSArray *) readableTypes {
+     NSArray *knownDocTypes =
+@@ -261,6 +264,8 @@
+ 
+ - (void) setFileModificationDate: (NSDate *) value {
+     value = [value copy];
++    if (value != nil)
++        objc_setAssociatedObject(self, &lbDocumentBaseline, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+     [NS_EXTRA(NSDocument, self)->_fileModificationDate release];
+     NS_EXTRA(NSDocument, self)->_fileModificationDate = value;
+ }
+@@ -269,6 +274,8 @@
+     url = [url copy];
+     // A presenter's queue reads the URL through -presentedItemURL while this runs on the main thread.
+     @synchronized(self) {
++        if (![url isEqual: NS_EXTRA(NSDocument, self)->_fileURL])
++            objc_setAssociatedObject(self, &lbDocumentBaseline, nil, OBJC_ASSOCIATION_ASSIGN);
+         [NS_EXTRA(NSDocument, self)->_fileURL release];
+         NS_EXTRA(NSDocument, self)->_fileURL = url;
+     }
+@@ -931,8 +938,8 @@
+                                                         traverseLink: YES];
+         NSDate *dateModified =
+                 [attributes objectForKey: NSFileModificationDate];
+-        if (attributes != nil &&
+-            ![dateModified isEqualToDate: NS_EXTRA(NSDocument, self)->_fileModificationDate]) {
++        NSDate *expected = objc_getAssociatedObject(self, &lbDocumentBaseline);
++        if (attributes != nil && (expected == nil || ![dateModified isEqualToDate: expected])) {
+             int result = NSRunAlertPanel(
+                     [self displayName],
+                     NSLocalizedStringFromTableInBundle(
+@@ -1005,7 +1012,9 @@
+             if (operation != NSSaveToOperation) {
+                 [self setFileURL: url];
+                 [self setFileType: type];
+-                [self setFileModificationDate: [NSDate date]];
++                // The file system can round or delay the write timestamp.
++                objc_setAssociatedObject(self, &lbDocumentBaseline, nil, OBJC_ASSOCIATION_ASSIGN);
++                [self _updateFileModificationDate];
+             }
+             [self updateChangeCount: NSChangeCleared];
+             // A document saved under a new name is a recent document, however

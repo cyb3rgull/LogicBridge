@@ -1,0 +1,18 @@
+--- a/NSDatePickerCell.m
++++ b/NSDatePickerCell.m
+@@ -560,7 +560,6 @@
+ }
+ 
+ - (BOOL) startTrackingAt: (NSPoint) startPoint inView: (NSView *) view {
+-    startPoint = [view convertPoint: startPoint fromView: nil];
+     [self selectComponentUnderPoint: startPoint inView: view];
+     [self incrementStepperUnderPoint: startPoint inView: view];
+     return YES;
+@@ -570,7 +569,6 @@
+                        at: (NSPoint) currentPoint
+                    inView: (NSView *) view
+ {
+-    currentPoint = [view convertPoint: currentPoint fromView: nil];
+     [self selectComponentUnderPoint: currentPoint inView: view];
+     return YES;
+ }

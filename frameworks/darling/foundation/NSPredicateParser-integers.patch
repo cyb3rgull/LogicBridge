@@ -1,0 +1,86 @@
+--- a/NSPredicateParser.ym
++++ b/NSPredicateParser.ym
+@@ -449,6 +449,13 @@
+     if ([formatType isEqualToString:@"@"] ||
+         [formatType isEqualToString:@"d"] ||
+         [formatType isEqualToString:@"f"] ||
++        [formatType isEqualToString:@"i"] ||
++        [formatType isEqualToString:@"u"] ||
++        [formatType isEqualToString:@"ld"] ||
++        [formatType isEqualToString:@"li"] ||
++        [formatType isEqualToString:@"lld"] ||
++        [formatType isEqualToString:@"lli"] ||
++        [formatType isEqualToString:@"llu"] ||
+         [formatType isEqualToString:@"lu"])
+     {
+         return [[[NSConstantValueExpression alloc] initWithObject:object] autorelease];
+@@ -501,6 +508,34 @@
+         else if ([formatType isEqualToString:@"f"])
+         {
+             object = [NSNumber numberWithDouble:va_arg(args.va_list, double)];
++        }
++        else if ([formatType isEqualToString:@"i"])
++        {
++            object = [NSNumber numberWithInt:va_arg(args.va_list, int)];
++        }
++        else if ([formatType isEqualToString:@"u"])
++        {
++            object = [NSNumber numberWithUnsignedInt:va_arg(args.va_list, unsigned int)];
++        }
++        else if ([formatType isEqualToString:@"ld"])
++        {
++            object = [NSNumber numberWithLong:va_arg(args.va_list, long)];
++        }
++        else if ([formatType isEqualToString:@"li"])
++        {
++            object = [NSNumber numberWithLong:va_arg(args.va_list, long)];
++        }
++        else if ([formatType isEqualToString:@"lld"])
++        {
++            object = [NSNumber numberWithLongLong:va_arg(args.va_list, long long)];
++        }
++        else if ([formatType isEqualToString:@"lli"])
++        {
++            object = [NSNumber numberWithLongLong:va_arg(args.va_list, long long)];
++        }
++        else if ([formatType isEqualToString:@"llu"])
++        {
++            object = [NSNumber numberWithUnsignedLongLong:va_arg(args.va_list, unsigned long long)];
+         }
+         else if ([formatType isEqualToString:@"lu"])
+         {
+@@ -554,6 +589,34 @@
+     else if ([formatType isEqualToString:@"f"])
+     {
+         object = [NSNumber numberWithDouble:va_arg(args->va_list, double)];
++    }
++    else if ([formatType isEqualToString:@"i"])
++    {
++        object = [NSNumber numberWithInt:va_arg(args->va_list, int)];
++    }
++    else if ([formatType isEqualToString:@"u"])
++    {
++        object = [NSNumber numberWithUnsignedInt:va_arg(args->va_list, unsigned int)];
++    }
++    else if ([formatType isEqualToString:@"ld"])
++    {
++        object = [NSNumber numberWithLong:va_arg(args->va_list, long)];
++    }
++    else if ([formatType isEqualToString:@"li"])
++    {
++        object = [NSNumber numberWithLong:va_arg(args->va_list, long)];
++    }
++    else if ([formatType isEqualToString:@"lld"])
++    {
++        object = [NSNumber numberWithLongLong:va_arg(args->va_list, long long)];
++    }
++    else if ([formatType isEqualToString:@"lli"])
++    {
++        object = [NSNumber numberWithLongLong:va_arg(args->va_list, long long)];
++    }
++    else if ([formatType isEqualToString:@"llu"])
++    {
++        object = [NSNumber numberWithUnsignedLongLong:va_arg(args->va_list, unsigned long long)];
+     }
+     else if ([formatType isEqualToString:@"lu"])
+     {

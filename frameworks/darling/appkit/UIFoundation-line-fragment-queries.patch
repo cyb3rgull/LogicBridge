@@ -1,0 +1,323 @@
+--- a/NSLayoutManager.m
++++ b/darling/src/private-frameworks/UIFoundation/src/NSLayoutManager.m
+@@ -92,6 +92,11 @@
+ @implementation UIFLayoutState
+ @end
+ 
++@interface NSLayoutManager (LBRunFragments)
++- (NSRect) _lbRunFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSRect) _lbRunFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSPoint) _lbRunLocationForGlyphAtIndex: (NSUInteger) glyphIndex;
++@end
+ @implementation NSLayoutManager
+ 
+ // The sizes given by -setAttachmentSize:forGlyphRange:, as NSValues by glyph index. They hang off the instance because
+@@ -861,12 +866,12 @@
+     return fragment->container;
+ }
+ 
+-- (NSRect) lineFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex
++- (NSRect) _lbRunFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex
+                             effectiveRange: (NSRangePointer) effectiveGlyphRange
+ {
+ 
+ #if DEBUG_LM_LAYOUT
+-    NSLog(@"lineFragmentRectForGlyphAtIndex: %u effectiveRange: %p", glyphIndex,
++    NSLog(@"_lbRunFragmentRectForGlyphAtIndex: %u effectiveRange: %p", glyphIndex,
+           effectiveGlyphRange);
+ #define DEBUG_lineFragmentRectForGlyphAtIndex_effectiveRange 0
+ #endif
+@@ -893,10 +898,10 @@
+ 
+ static CGFloat _glyphRunWidth(NSFont *font, const NSGlyph *glyphs, NSInteger length);
+ 
+-- (NSPoint) locationForGlyphAtIndex: (NSUInteger) glyphIndex {
++- (NSPoint) _lbRunLocationForGlyphAtIndex: (NSUInteger) glyphIndex {
+ 
+ #if DEBUG_LM_LAYOUT
+-    NSLog(@"locationForGlyphAtIndex: %u", glyphIndex);
++    NSLog(@"_lbRunLocationForGlyphAtIndex: %u", glyphIndex);
+ #define DEBUG_locationForGlyphAtIndex 0
+ #endif
+ 
+@@ -936,13 +941,13 @@
+     return location;
+ }
+ 
+-- (NSRect) lineFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex
++- (NSRect) _lbRunFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex
+                                 effectiveRange:
+                                         (NSRangePointer) effectiveGlyphRange
+ {
+ 
+ #if DEBUG_LM_LAYOUT
+-    NSLog(@"lineFragmentUsedRectForGlyphAtIndex: %u effectiveRange: %p",
++    NSLog(@"_lbRunFragmentUsedRectForGlyphAtIndex: %u effectiveRange: %p",
+           glyphIndex, effectiveGlyphRange);
+ #define DEBUG_lineFragmentUsedRectForGlyphAtIndex_effectiveRange 0
+ #endif
+@@ -967,6 +972,91 @@
+     return fragment->usedRect;
+ }
+ 
++// ---- LogicBridge: the public line-fragment queries, as macOS answers them ----
++// The typesetter keeps one fragment per run of one font (the _lbRun... accessors above), with glyph locations in
++// container coordinates. macOS speaks of whole lines: the line fragment rect is the rect of the entire line (for an
++// ordinary rectangular container it spans the container's width whatever the paragraph alignment is), its effective
++// range is the glyph range of the line, and -locationForGlyphAtIndex: is relative to that rect's origin. Logic's
++// segmented scrubber (the LCD digits) adds the two, which with the run-level answers counted a right-aligned or
++// centred offset twice.
++static NSRange LBLineGlyphRange(NSLayoutManager *self, NSUInteger glyphIndex, NSRect *lineRect, NSRect *usedRect)
++{
++    NSRange range = NSMakeRange(NSNotFound, 0);
++    NSRect first = [self _lbRunFragmentRectForGlyphAtIndex: glyphIndex effectiveRange: &range];
++    *lineRect = first;
++    *usedRect = NSZeroRect;
++    if (fragmentAtGlyphIndex(self, glyphIndex, NULL) == NULL)
++        return NSMakeRange(NSNotFound, 0);
++    *usedRect = [self _lbRunFragmentUsedRectForGlyphAtIndex: glyphIndex effectiveRange: NULL];
++    NSUInteger glyphCount = [self numberOfGlyphs];
++    NSTextContainer *container = [self textContainerForGlyphAtIndex: glyphIndex effectiveRange: NULL];
++    for (int direction = 0; direction < 2; direction++) {
++        for (;;) {
++            NSUInteger probe;
++            if (direction == 0) {
++                if (range.location == 0)
++                    break;
++                probe = range.location - 1;
++            } else {
++                probe = NSMaxRange(range);
++                if (probe >= glyphCount)
++                    break;
++            }
++            NSRange other;
++            NSGlyphFragment *fragment = fragmentAtGlyphIndex(self, probe, &other);
++            if (fragment == NULL || other.length == 0 || fragment->rect.origin.y != first.origin.y ||
++                fragment->rect.size.height != first.size.height ||
++                [self textContainerForGlyphAtIndex: probe effectiveRange: NULL] != container)
++                break;
++            *lineRect = NSUnionRect(*lineRect, fragment->rect);
++            *usedRect = NSUnionRect(*usedRect, fragment->usedRect);
++            range = NSUnionRange(range, other);
++        }
++    }
++    if (container != nil && [container isSimpleRectangularTextContainer]) {
++        lineRect->origin.x = 0;
++        lineRect->size.width = [container containerSize].width;
++    }
++    return range;
++}
++
++- (NSRect) lineFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex
++                            effectiveRange: (NSRangePointer) effectiveGlyphRange
++{
++    [self validateGlyphsAndLayoutForGlyphRange: NSMakeRange(glyphIndex, 1)];
++    NSRect line, used;
++    NSRange range = LBLineGlyphRange(self, glyphIndex, &line, &used);
++    if (range.location == NSNotFound)
++        return NSZeroRect;
++    if (effectiveGlyphRange != NULL)
++        *effectiveGlyphRange = range;
++    return line;
++}
++
++- (NSRect) lineFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex
++                                effectiveRange: (NSRangePointer) effectiveGlyphRange
++{
++    [self validateGlyphsAndLayoutForGlyphRange: NSMakeRange(glyphIndex, 1)];
++    NSRect line, used;
++    NSRange range = LBLineGlyphRange(self, glyphIndex, &line, &used);
++    if (range.location == NSNotFound)
++        return NSZeroRect;
++    if (effectiveGlyphRange != NULL)
++        *effectiveGlyphRange = range;
++    return used;
++}
++
++- (NSPoint) locationForGlyphAtIndex: (NSUInteger) glyphIndex
++{
++    [self validateGlyphsAndLayoutForGlyphRange: NSMakeRange(glyphIndex, 1)];
++    NSRect line, used;
++    NSRange range = LBLineGlyphRange(self, glyphIndex, &line, &used);
++    if (range.location == NSNotFound)
++        return NSZeroPoint;
++    NSPoint location = [self _lbRunLocationForGlyphAtIndex: glyphIndex];
++    return NSMakePoint(location.x - line.origin.x, location.y - line.origin.y);
++}
++
+ #if __BLOCKS__
+ - (void) enumerateLineFragmentsForGlyphRange: (NSRange) glyphRange
+                                   usingBlock: (void (^)(NSRect lineRect, NSRect usedRect,
+@@ -2933,7 +3023,7 @@
+     if (underline || strikeThru) {
+         NSRange lineGlyphRange;
+         NSRect lineRect =
+-                [self lineFragmentRectForGlyphAtIndex: glyphRange.location
++                [self _lbRunFragmentRectForGlyphAtIndex: glyphRange.location
+                                        effectiveRange: &lineGlyphRange];
+ 
+         if (underline) {
+@@ -3071,7 +3161,7 @@
+     if (runFont != nil) {
+         NSRange fragmentGlyphs;
+         NSRect lineFragment =
+-            [self lineFragmentRectForGlyphAtIndex: range.location effectiveRange: &fragmentGlyphs];
++            [self _lbRunFragmentRectForGlyphAtIndex: range.location effectiveRange: &fragmentGlyphs];
+         CGFloat fontHeight = ceilf([runFont defaultLineHeightForFont]);
+         // The typesetter creates one fragment per run of one font, so widen the range to every
+         // fragment of the same line: the same container, the same top and the same height.
+@@ -3080,7 +3170,7 @@
+                                                              effectiveRange: NULL];
+         while (fragmentGlyphs.location > 0) {
+             NSRange previous;
+-            NSRect rect = [self lineFragmentRectForGlyphAtIndex: fragmentGlyphs.location - 1
++            NSRect rect = [self _lbRunFragmentRectForGlyphAtIndex: fragmentGlyphs.location - 1
+                                                  effectiveRange: &previous];
+             if (rect.origin.y != lineFragment.origin.y || rect.size.height != lineFragment.size.height ||
+                 [self textContainerForGlyphAtIndex: previous.location effectiveRange: NULL] != lineContainer)
+@@ -3089,7 +3179,7 @@
+         }
+         while (NSMaxRange(fragmentGlyphs) < glyphCount) {
+             NSRange next;
+-            NSRect rect = [self lineFragmentRectForGlyphAtIndex: NSMaxRange(fragmentGlyphs)
++            NSRect rect = [self _lbRunFragmentRectForGlyphAtIndex: NSMaxRange(fragmentGlyphs)
+                                                  effectiveRange: &next];
+             if (rect.origin.y != lineFragment.origin.y || rect.size.height != lineFragment.size.height ||
+                 [self textContainerForGlyphAtIndex: next.location effectiveRange: NULL] != lineContainer)
+--- a/NSTypesetter_concrete.m
++++ b/darling/src/private-frameworks/UIFoundation/src/NSTypesetter_concrete.m
+@@ -53,6 +53,11 @@
+     return NSZeroPoint;
+ }
+ 
++@interface NSLayoutManager (LBRunFragments)
++- (NSRect) _lbRunFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSRect) _lbRunFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSPoint) _lbRunLocationForGlyphAtIndex: (NSUInteger) glyphIndex;
++@end
+ @implementation NSTypesetter_concrete
+ 
+ - init {
+@@ -642,7 +647,7 @@
+ 
+             NSRange range = [_glyphRangesInLine rangeAtIndex: 0];
+             NSPoint currentLocation =
+-                    [UIF_EXTRA_NSTypesetter(self)->_layoutManager locationForGlyphAtIndex: range.location];
++                    [UIF_EXTRA_NSTypesetter(self)->_layoutManager _lbRunLocationForGlyphAtIndex: range.location];
+             for (NSInteger i = 0; i < count; ++i) {
+                 NSInteger idx = indexes[i];
+                 NSRange range = [_glyphRangesInLine rangeAtIndex: idx];
+@@ -651,12 +656,12 @@
+                       NSStringFromRange(range));
+ #endif
+                 NSPoint location = [UIF_EXTRA_NSTypesetter(self)->_layoutManager
+-                        locationForGlyphAtIndex: range.location];
++                        _lbRunLocationForGlyphAtIndex: range.location];
+                 NSRect usedRect = [UIF_EXTRA_NSTypesetter(self)->_layoutManager
+-                        lineFragmentUsedRectForGlyphAtIndex: range.location
++                        _lbRunFragmentUsedRectForGlyphAtIndex: range.location
+                                              effectiveRange: NULL];
+                 NSRect rect = [UIF_EXTRA_NSTypesetter(self)->_layoutManager
+-                        lineFragmentRectForGlyphAtIndex: range.location
++                        _lbRunFragmentRectForGlyphAtIndex: range.location
+                                          effectiveRange: NULL];
+                 usedRect.origin = currentLocation;
+                 rect.origin = currentLocation;
+@@ -690,7 +695,7 @@
+             if (count) {
+                 NSRange range = [_glyphRangesInLine rangeAtIndex: count - 1];
+                 NSRect usedRect = [UIF_EXTRA_NSTypesetter(self)->_layoutManager
+-                        lineFragmentUsedRectForGlyphAtIndex: range.location
++                        _lbRunFragmentUsedRectForGlyphAtIndex: range.location
+                                              effectiveRange: NULL];
+                 totalUsedWidth = NSMaxX(usedRect);
+ 
+@@ -768,13 +773,13 @@
+ #endif
+ 
+             NSRect backRect = [UIF_EXTRA_NSTypesetter(self)->_layoutManager
+-                    lineFragmentRectForGlyphAtIndex: range.location
++                    _lbRunFragmentRectForGlyphAtIndex: range.location
+                                      effectiveRange: NULL];
+             NSRect usedRect = [UIF_EXTRA_NSTypesetter(self)->_layoutManager
+-                    lineFragmentUsedRectForGlyphAtIndex: range.location
++                    _lbRunFragmentUsedRectForGlyphAtIndex: range.location
+                                          effectiveRange: NULL];
+             NSPoint location =
+-                    [UIF_EXTRA_NSTypesetter(self)->_layoutManager locationForGlyphAtIndex: range.location];
++                    [UIF_EXTRA_NSTypesetter(self)->_layoutManager _lbRunLocationForGlyphAtIndex: range.location];
+ 
+ #if DEBUG_GETLINEFRAGMENTRECT
+             NSLog(@"   backRect: %@", NSStringFromRect(backRect));
+@@ -1105,7 +1110,7 @@
+     _scanRect.origin.y = 0;
+     if (glyphIndex > 0) {
+         // The line fragment of the glyph before is laid out: this one goes below it.
+-        NSRect above = [UIF_EXTRA_NSTypesetter(self)->_layoutManager lineFragmentRectForGlyphAtIndex: glyphIndex - 1
++        NSRect above = [UIF_EXTRA_NSTypesetter(self)->_layoutManager _lbRunFragmentRectForGlyphAtIndex: glyphIndex - 1
+                                                                                       effectiveRange: NULL];
+         _scanRect.origin.y = NSMaxY(above);
+     }
+--- a/NSTextView.m
++++ b/darling-cocotron/AppKit/NSTextView.subproj/NSTextView.m
+@@ -131,6 +131,11 @@
+ static NSTextField *s_findField = nil;
+ static NSTextView *s_targetTextView = nil;
+ 
++@interface NSLayoutManager (LBRunFragments)
++- (NSRect) _lbRunFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSRect) _lbRunFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSPoint) _lbRunLocationForGlyphAtIndex: (NSUInteger) glyphIndex;
++@end
+ @implementation _NSFindPanelController
+ 
+ + (void) showFindPanelForTextView: (NSTextView *) textView {
+@@ -1172,7 +1177,7 @@
+                         glyphRangeForCharacterRange: range
+                                actualCharacterRange: NULL];
+                 result = [[self layoutManager]
+-                        lineFragmentUsedRectForGlyphAtIndex: range.location
++                        _lbRunFragmentUsedRectForGlyphAtIndex: range.location
+                                              effectiveRange: NULL];
+ 
+                 // Check the direction for that location
+@@ -1188,7 +1193,7 @@
+                 if (level & 1) {
+                     // Right to Left fragment
+                     result.origin.x = [[self layoutManager]
+-                            locationForGlyphAtIndex: range.location].x;
++                            _lbRunLocationForGlyphAtIndex: range.location].x;
+                 } else {
+                     // Left to right fragment
+                     result.origin.x = NSMaxX(result) -
+--- a/NSStringDrawer.m
++++ b/darling-cocotron/AppKit/NSStringDrawer.m
+@@ -64,6 +64,11 @@
+ - (void) drawAtPoint: (NSPoint) point;
+ @end
+ 
++@interface NSLayoutManager (LBRunFragments)
++- (NSRect) _lbRunFragmentRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSRect) _lbRunFragmentUsedRectForGlyphAtIndex: (NSUInteger) glyphIndex effectiveRange: (NSRangePointer) effectiveGlyphRange;
++- (NSPoint) _lbRunLocationForGlyphAtIndex: (NSUInteger) glyphIndex;
++@end
+ @implementation NSStringDrawer
+ 
+ + (NSStringDrawer *) sharedStringDrawer {
+@@ -338,14 +343,14 @@
+     NSUInteger index = 0;
+     while (index < glyphs.length) {
+         NSRange lineGlyphs;
+-        NSRect fragment = [_layoutManager lineFragmentRectForGlyphAtIndex: index
++        NSRect fragment = [_layoutManager _lbRunFragmentRectForGlyphAtIndex: index
+                                                            effectiveRange: &lineGlyphs];
+         if ([lines count] > 0 && NSMaxY(fragment) > maxSize.height + 0.01)
+             break;
+         // Each line adds two entries to the array.
+         if (maximumNumberOfLines > 0 && [lines count] / 2 >= maximumNumberOfLines)
+             break;
+-        NSRect used = [_layoutManager lineFragmentUsedRectForGlyphAtIndex: index
++        NSRect used = [_layoutManager _lbRunFragmentUsedRectForGlyphAtIndex: index
+                                                            effectiveRange: NULL];
+         NSRange chars = [_layoutManager characterRangeForGlyphRange: lineGlyphs
+                                                    actualGlyphRange: NULL];

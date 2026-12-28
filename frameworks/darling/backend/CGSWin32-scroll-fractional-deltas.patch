@@ -1,0 +1,15 @@
+613,614c613,620
+< 	CGEventRef event = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitLine, 2,
+< 		(int32_t) lround(e->dy), (int32_t) lround(e->dx), 0);
+---
+> 	// High-resolution wheels and touchpads send parts of a notch (a delta below 120). The exact amount goes into the
+> 	// fixed-point deltas AppKit reads (NSEvent deltaX/Y, scrollingDeltaX/Y), as macOS does for an accelerated wheel;
+> 	// the integer line deltas carry what has added up to whole lines, so no part of a notch is lost.
+> 	static double restX, restY;
+> 	restX += e->dx; restY += e->dy;
+> 	int32_t linesX = (int32_t) trunc(restX), linesY = (int32_t) trunc(restY);
+> 	restX -= linesX; restY -= linesY;
+> 	CGEventRef event = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitLine, 2, linesY, linesX, 0);
+616a623,624
+> 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, e->dy);
+> 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, e->dx);

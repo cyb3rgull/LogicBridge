@@ -1,0 +1,14 @@
+--- a/NSURL.m
++++ b/darling-corefoundation/NSURL.m
+@@ -1587,6 +1587,11 @@
+ 
+ static CFTypeRef CFURLSetPropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
+     CFTypeRef acceptedValue = NULL;
++    // LogicBridge: nil (NULL or kCFNull) clears a settable resource value; the cached value becomes kCFNull.
++    if (value == NULL || value == kCFNull) {
++        if (value == NULL && getenv("LB_TRACE_URL_RESOURCE")) NSLog(@"LB_URL_RESOURCE NULL value for key %@", key);
++        return CFRetain(kCFNull);
++    }
+     // Verify that these only set meta-data and not twiddle real file system items
+     if (CFEqual(key, kCFURLNameKey) && CFGetTypeID(value) == CFStringGetTypeID())
+     {

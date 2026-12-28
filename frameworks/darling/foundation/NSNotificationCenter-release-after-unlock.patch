@@ -1,0 +1,36 @@
+--- a/src/NSNotificationCenter.m
++++ b/src/NSNotificationCenter.m
+@@ -258,8 +258,15 @@
+         // addObserverForName was used
+         return notifObserver == observer || [notifObserver matchesObserver:observer];
+     }];
+-    [[_observers objectsAtIndexes:indicies] makeObjectsPerformSelector:@selector(markRemoved)];
++    // LogicBridge: the removed observers (and the blocks they hold, with everything those capture) are released after
++    // the center's lock is given up, never inside it: releasing a block can run arbitrary deinitialisers (a Combine
++    // subscription cancelling itself), which may call back into the center.
++    NSArray *removed = [[_observers objectsAtIndexes:indicies] retain];
++    [removed makeObjectsPerformSelector:@selector(markRemoved)];
+     [_observers removeObjectsAtIndexes:indicies];
++    pthread_mutex_unlock(&_observersLock);
++    [removed release];
++    return;
+ #else
+     for (NSUInteger idx = [_observers count]; idx > 0; idx--)
+     {
+@@ -286,8 +293,15 @@
+         }
+         return [notifObserver matchesObserver:observer] && matchesObject && [notifObserver.name isEqualToString:aName];
+     }];
+-    [[_observers objectsAtIndexes:indicies] makeObjectsPerformSelector:@selector(markRemoved)];
++    // LogicBridge: the removed observers (and the blocks they hold, with everything those capture) are released after
++    // the center's lock is given up, never inside it: releasing a block can run arbitrary deinitialisers (a Combine
++    // subscription cancelling itself), which may call back into the center.
++    NSArray *removed = [[_observers objectsAtIndexes:indicies] retain];
++    [removed makeObjectsPerformSelector:@selector(markRemoved)];
+     [_observers removeObjectsAtIndexes:indicies];
++    pthread_mutex_unlock(&_observersLock);
++    [removed release];
++    return;
+ #else
+     for (NSUInteger idx = [_observers count]; idx > 0; idx--)
+     {

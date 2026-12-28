@@ -1,0 +1,14 @@
+--- a/NSNib.m
++++ nib.subproj/NSNib.m
+@@ -448,7 +448,10 @@
+     BOOL result = [self instantiateNibWithExternalNameTable: nameTable];
+ 
+     if (objects != NULL && result)
+-        *objects = [NSArray arrayWithArray: topLevelObjects];
++        // LogicBridge: the array handed out is a mutable one, as on macOS, where callers that declare the result as
++        // NSArray still send it NSMutableArray messages (MAToolKit removes the view it takes over with
++        // -removeObjectIdenticalTo:). Observed from Logic 12.3.1: that message is sent to the returned array.
++        *objects = [NSMutableArray arrayWithArray: topLevelObjects];
+     [topLevelObjects release];
+ 
+     return result;

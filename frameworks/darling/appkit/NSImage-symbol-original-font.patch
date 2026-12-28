@@ -1,0 +1,55 @@
+--- a/NSImage.m
++++ NSImage.m
+@@ -55,6 +55,9 @@
+ // Defined in NSImageSymbolGlyphs.m.
+ BOOL NSImageSymbolHasGlyph(NSString *name);
+ void NSImageSymbolDrawGlyph(NSString *name, NSRect rect);
++// LogicBridge: original symbol artwork from the user's own symbol font, when installed (NSImageSymbolGlyphs.m).
++BOOL NSImageSymbolFontSize(NSString *name, CGFloat pointSize, NSSize *size);
++BOOL NSImageSymbolFontDraw(NSString *name, NSRect rect);
+ 
+ NSImageName const NSImageNameActionTemplate = @"NSActionTemplate";
+ NSImageName const NSImageNameAddTemplate = @"NSAddTemplate";
+@@ -2544,7 +2547,14 @@
+     // happen" (Logic puts the image straight into a dictionary literal). Apple's artwork is not available here, so a
+     // name without substitute artwork gives a symbol image that draws nothing; each such name is reported once.
+     BOOL hasGlyph = NSImageSymbolHasGlyph(name);
+-    if (!hasGlyph) {
++    NSSize fontSize = NSZeroSize;
++    CGFloat symbolPoints = [configuration _requestedPointSize] > 0 ? [configuration _requestedPointSize] : 13.0;
++    if ([configuration _requestedScale] == NSImageSymbolScaleSmall)
++        symbolPoints *= 0.8;
++    else if ([configuration _requestedScale] == NSImageSymbolScaleLarge)
++        symbolPoints *= 1.3;
++    BOOL fromFont = NSImageSymbolFontSize(name, symbolPoints, &fontSize);
++    if (!hasGlyph && !fromFont) {
+         static NSMutableSet *reported = nil;
+         @synchronized(self) {
+             if (reported == nil)
+@@ -2561,7 +2571,7 @@
+                 configurationWithScale: NSImageSymbolScaleMedium];
+ 
+     CGFloat side = [configuration _placeholderSide];
+-    NSSize size = NSMakeSize(side, side);
++    NSSize size = fromFont ? fontSize : NSMakeSize(side, side);
+     NSString *glyph = [[name copy] autorelease];
+     NSImage *image = [[[self alloc] initWithSize: size] autorelease];
+ #if __BLOCKS__
+@@ -2569,6 +2579,8 @@
+             initWithSize: size
+                  flipped: NO
+           drawingHandler: ^BOOL(NSRect rect) {
++              if (fromFont && NSImageSymbolFontDraw(glyph, rect))
++                  return YES;
+               if (hasGlyph)
+                   NSImageSymbolDrawGlyph(glyph, rect);
+               return YES;
+@@ -2579,7 +2591,7 @@
+ #else
+     // drawn once, at the size of the image
+     [image lockFocus];
+-    if (hasGlyph)
++    if (!(fromFont && NSImageSymbolFontDraw(glyph, NSMakeRect(0, 0, size.width, size.height))) && hasGlyph)
+         NSImageSymbolDrawGlyph(glyph, NSMakeRect(0, 0, size.width, size.height));
+     [image unlockFocus];
+ #endif /* __BLOCKS__ */

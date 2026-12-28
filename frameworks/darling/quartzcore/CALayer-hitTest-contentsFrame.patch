@@ -1,0 +1,60 @@
+--- a/CALayer.m
++++ QuartzCore/CALayer.m
+@@ -218,7 +218,27 @@
+     [NS_EXTRA(CALayer, self)->_context startTimerIfNeeded];
+ }
+ 
++// LogicBridge: the part of the bounds the contents cover (AppKit backs a very large view only around what is
++// visible); CGRectNull = all of the bounds, as on macOS.
++static char LBContentsFrameKey;
++- (void) _lbSetContentsFrame: (CGRect) frame {
++    NSValue *old = objc_getAssociatedObject(self, &LBContentsFrameKey);
++    if ((old == nil && CGRectIsNull(frame)) || (old != nil && CGRectEqualToRect([old rectValue], NSRectFromCGRect(frame))))
++        return;
++    objc_setAssociatedObject(self, &LBContentsFrameKey, CGRectIsNull(frame) ? nil : [NSValue valueWithRect: NSRectFromCGRect(frame)],
++                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    [self setNeedsDisplay];
++}
++
++- (CGRect) _lbContentsFrame {
++    NSValue *frame = objc_getAssociatedObject(self, &LBContentsFrameKey);
++    return frame != nil ? NSRectToCGRect([frame rectValue]) : CGRectNull;
++}
++
+ - (id) _contentsForRendering: (CGRect *) rect {
++    NSValue *frame = objc_getAssociatedObject(self, &LBContentsFrameKey);
++    if (frame != nil && rect != NULL)
++        *rect = NSRectToCGRect([frame rectValue]);
+     return [self contents];
+ }
+ 
+@@ -1946,6 +1966,29 @@
+     return CGRectMake(minX, minY, maxX - minX, maxY - minY);
+ }
+ 
++// Hit testing (CALayer documentation): -containsPoint: takes a point in the layer's own coordinates and answers
++// whether it lies in the bounds; -hitTest: takes a point in the superlayer's coordinates and returns the farthest
++// descendant (front-most sublayer first) that contains it, the receiver itself, or nil. Hidden layers are not hit.
++- (BOOL) containsPoint: (CGPoint) point {
++    return CGRectContainsPoint([self bounds], point);
++}
++
++- (CALayer *) hitTest: (CGPoint) point {
++    if ([self isHidden])
++        return nil;
++    CALayer *superlayer = [self superlayer];
++    CGPoint local = superlayer != nil ? [self convertPoint: point fromLayer: superlayer] : point;
++    if (![self containsPoint: local])
++        return nil;
++    NSArray *sublayers = [self sublayers];
++    for (NSInteger i = (NSInteger) [sublayers count] - 1; i >= 0; i--) {
++        CALayer *hit = [[sublayers objectAtIndex: i] hitTest: local];
++        if (hit != nil)
++            return hit;
++    }
++    return self;
++}
++
+ - (CGPoint) convertPoint: (CGPoint) point fromLayer: (CALayer *) layer {
+     return applyToPoint(transformBetweenLayers(layer, self), point);
+ }

@@ -1,0 +1,30 @@
+--- a/NSGraphicsStyle.m
++++ b/darling-cocotron/AppKit/NSInterfacePart/NSGraphicsStyle.m
+@@ -131,8 +131,16 @@
+         return nil;
+     NSAppearance *appearance = [view effectiveAppearance];
+     NSString *own = [appearance respondsToSelector: @selector(_catalogPath)] ? [appearance _catalogPath] : nil;
+-    NSArray *paths = own != nil ? [NSArray arrayWithObject: own]
+-                   : standIn && [[appearance name] rangeOfString: @"Dark"].location != NSNotFound ? LBThemeFallbackCatalogPaths() : nil;
++    // A view's own catalog first. Where a part is needed that AppKit has no dark drawing of (standIn), the stand-in
++    // catalogs follow, for a dark system appearance and for an application's own appearance (Logic's are dark;
++    // MAGarageBand, used for the library, has no scrollers).
++    NSMutableArray *paths = [NSMutableArray array];
++    if (own != nil)
++        [paths addObject: own];
++    if (standIn && (own != nil || [[appearance name] rangeOfString: @"Dark"].location != NSNotFound))
++        for (NSString *path in LBThemeFallbackCatalogPaths())
++            if (![paths containsObject: path])
++                [paths addObject: path];
+     static int trace = -1;
+     if (trace < 0)
+         trace = getenv("LB_TRACE_THEME") != NULL;
+@@ -140,6 +148,8 @@
+         fprintf(stderr, "LB_THEME element %u part %u for %s in window \"%s\": appearance %s catalog %s\n", element, part,
+                 object_getClassName(view), [[[view window] title] UTF8String] ?: "", [[appearance name] UTF8String] ?: "?",
+                 own != nil ? [[own lastPathComponent] UTF8String] : [paths count] > 0 ? "stand-in" : "none");
++    if ([paths count] == 0)
++        return nil;
+     // The artwork for the window's pixel density first (2x on a scaled screen), then the other one.
+     unsigned first = [[view window] backingScaleFactor] > 1 ? 2 : 1;
+     for (NSString *path in paths) {

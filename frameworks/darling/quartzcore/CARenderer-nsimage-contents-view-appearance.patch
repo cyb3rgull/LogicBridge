@@ -1,0 +1,50 @@
+--- a/CARenderer.m
++++ b/darling-cocotron/QuartzCore/CARenderer.m
+@@ -1,3 +1,4 @@
++#include <dlfcn.h>
+ #define GL_GLEXT_PROTOTYPES 1
+ #import <objc/message.h>
+ #import <objc/runtime.h>
+@@ -2322,9 +2323,39 @@
+             if (kept != nil && [[kept objectAtIndex: 0] isEqual: size]) {
+                 contents = [kept objectAtIndex: 1];
+             } else {
+-                CGRect proposed = rect;
+-                CGImageRef made = ((CGImageRef (*)(id, SEL, CGRect *, id, id)) objc_msgSend)(
+-                    contents, @selector(CGImageForProposedRect:context:hints:), &proposed, nil, nil);
++                __block CGRect proposed = rect;
++                // An image drawn by code (a drawing handler, NSCustomImageRep) resolves its colours in the appearance
++                // current while it draws; that is the appearance of the view the layer belongs to, as when AppKit
++                // draws the view. Without this Logic's control bar background (a 1-point-wide image drawn by a
++                // handler) came out in the light colours. [INFERRED from AppKit's documented appearance rules for
++                // drawing; how macOS's own layer code resolves NSImage contents was not read.]
++                __block CGImageRef made = NULL;
++                id owner = [layer delegate];
++                id appearance = [owner respondsToSelector: @selector(effectiveAppearance)]
++                                    ? [owner performSelector: @selector(effectiveAppearance)] : nil;
++                void (^makeImage)(void) = ^{
++                    made = ((CGImageRef (*)(id, SEL, CGRect *, id, id)) objc_msgSend)(
++                        contents, @selector(CGImageForProposedRect:context:hints:), (CGRect *) &proposed, nil, nil);
++                };
++                // LogicBridge diagnostic: LB_TRACE_DRAW=<class text> also logs the colours used while such an image of a
++                // view of that class is drawn, and the appearance it is drawn in.
++                const char *tracedDraw = getenv("LB_TRACE_DRAW");
++                int *traceDepth = tracedDraw != NULL ? dlsym(RTLD_DEFAULT, "LBTraceDrawDepth") : NULL;
++                BOOL traceThis = traceDepth != NULL && owner != nil &&
++                    [NSStringFromClass(object_getClass(owner)) rangeOfString: [NSString stringWithUTF8String: tracedDraw]].location != NSNotFound;
++                if (traceThis) {
++                    fprintf(stderr, "LB_DRAW image contents of %s in appearance %s\n", object_getClassName(owner),
++                            [[[appearance performSelector: @selector(name)] description] UTF8String]);
++                    (*traceDepth)++;
++                }
++                if (appearance != nil && [appearance respondsToSelector: @selector(performAsCurrentDrawingAppearance:)])
++                    ((void (*)(id, SEL, id)) objc_msgSend)(appearance, @selector(performAsCurrentDrawingAppearance:), makeImage);
++                else
++                    makeImage();
++                if (traceThis) {
++                    (*traceDepth)--;
++                    fflush(stderr);
++                }
+                 if (made != NULL) {
+                     objc_setAssociatedObject(contents, &madeKey, [NSArray arrayWithObjects: size, (id) made, nil],
+                                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);

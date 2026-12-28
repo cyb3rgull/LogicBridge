@@ -1,0 +1,26 @@
+--- a/src/NSBundle.m
++++ b/src/NSBundle.m
+@@ -713,14 +713,18 @@
+     }
+ }
+ 
++// On macOS the Mac App Store receipt of an application is Contents/_MASReceipt/receipt inside its bundle (a bundle
++// without a Contents folder keeps it in _MASReceipt/receipt). The StoreKit/receipt location is the iOS one.
+ - (NSURL *)appStoreReceiptURL
+ {
+     NSURL *url = [self bundleURL];
+-    if (url != nil)
+-    {
+-        url = [[url URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"StoreKit" isDirectory:YES];
+-    }
+-    return [url URLByAppendingPathComponent:@"receipt" isDirectory:NO];
++    if (url == nil)
++        return nil;
++    NSURL *contents = [url URLByAppendingPathComponent:@"Contents" isDirectory:YES];
++    BOOL isDirectory = NO;
++    if ([[NSFileManager defaultManager] fileExistsAtPath:[contents path] isDirectory:&isDirectory] && isDirectory)
++        url = contents;
++    return [[url URLByAppendingPathComponent:@"_MASReceipt" isDirectory:YES] URLByAppendingPathComponent:@"receipt" isDirectory:NO];
+ }
+ 
+ 

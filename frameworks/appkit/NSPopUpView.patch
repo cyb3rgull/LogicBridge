@@ -1,0 +1,100 @@
+--- a/NSPopUpView.m
++++ b/NSPopUpView.m
+@@ -215,9 +215,31 @@
+     _pullsDown = pullsDown;
+ }
+ 
++// The view counts the items it shows; its owner counts all items of the menu. With a hidden item before the selected one the
++// two differ: the last item selected raised (the menu never opened), and a choice came out as the item before it.
+ - (void) selectItemAtIndex: (NSInteger) index {
+-    _selectedIndex = index;
+-    _initialSelectedIndex = index;
++    NSArray *items = [[self menu] itemArray];
++    NSInteger shown = -1;
++
++    if (index >= 0 && index < (NSInteger) [items count] && ![[items objectAtIndex: index] isHidden]) {
++        shown = 0;
++        for (NSInteger i = 0; i < index; i++)
++            if (![[items objectAtIndex: i] isHidden])
++                shown++;
++    }
++    _selectedIndex = shown;
++    _initialSelectedIndex = shown;
++}
++
++static NSInteger LBMenuIndexOfShownItem(NSMenu *menu, NSInteger shown) {
++    NSInteger index = -1;
++
++    for (NSMenuItem *item in [menu itemArray]) {
++        index++;
++        if (![item isHidden] && shown-- == 0)
++            return index;
++    }
++    return NSNotFound;
+ }
+ 
+ - (NSSize) sizeForContents {
+@@ -249,6 +271,8 @@
+     if (_pullsDown) {
+         return NSZeroRect;
+     } else if (_selectedIndex == -1) {
++        if ([[self _cachedItemRects] count] == 0)
++            return NSZeroRect;
+         return [self rectForItemAtIndex: 0];
+     } else {
+         return [self rectForItemAtIndex: _selectedIndex];
+@@ -515,7 +539,7 @@
+ 
+         event = [[self window]
+                 nextEventMatchingMask: NSPeriodicMask | NSLeftMouseUpMask |
+-                                       NSMouseMovedMask |
++                                       NSMouseMovedMask | NSLeftMouseDownMask |
+                                        NSLeftMouseDraggedMask | NSKeyDownMask |
+                                        NSAppKitDefinedMask];
+         if (firstTimestamp == 0.) {
+@@ -549,10 +573,18 @@
+                 cancelled = YES;
+             }
+         }
+-        point = [NSEvent mouseLocation];
+-        if (mouseMoved == NO) {
+-            mouseMoved = ABS(point.x - firstLocation.x) > 2. ||
+-                         ABS(point.y - firstLocation.y) > 2.;
++        // A click counts where it was made: the pointer may be somewhere else already when its events are handled.
++        BOOL pointerEvent = [event type] == NSLeftMouseDown || [event type] == NSLeftMouseUp ||
++                            [event type] == NSLeftMouseDragged || [event type] == NSMouseMoved;
++        point = pointerEvent && [event window] != nil ? [[event window] convertBaseToScreen: [event locationInWindow]]
++                                                      : [NSEvent mouseLocation];
++        // The first press picks an item when it was dragged to another one; a click that shakes a little leaves the menu open.
++        if (mouseMoved == NO &&
++            (ABS(point.x - firstLocation.x) > 2. || ABS(point.y - firstLocation.y) > 2.)) {
++            NSInteger under = [self itemIndexForPoint: [self convertPoint: [[self window] convertScreenToBase: point] fromView: nil]];
++
++            mouseMoved = under != NSNotFound ? under != initialSelectedIndex
++                                             : ABS(point.x - firstLocation.x) > 8. || ABS(point.y - firstLocation.y) > 8.;
+         }
+ 
+         if (NSPointInRect(point, [[self window] frame])) {
+@@ -586,6 +618,13 @@
+             // Periodic events are just there for autoscroll so we're done with
+             // this one
+             continue;
++        }
++
++        if ([event type] == NSLeftMouseUp) {
++            NSInteger under = [self itemIndexForPoint: point];
++
++            if (under != NSNotFound)
++                [self updateSelectedIndex: under];
+         }
+ 
+         switch (state) {
+@@ -627,7 +666,7 @@
+ 
+     _keyboardUIState = KEYBOARD_INACTIVE;
+ 
+-    return (_selectedIndex == -1) ? NSNotFound : _selectedIndex;
++    return (_selectedIndex == -1) ? NSNotFound : LBMenuIndexOfShownItem([self menu], _selectedIndex);
+ }
+ 
+ - (void) keyDown: (NSEvent *) event {

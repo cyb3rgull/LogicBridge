@@ -1,0 +1,86 @@
+--- a/AppKit/NSView.m
++++ b/AppKit/NSView.m
+@@ -52,6 +52,8 @@
+ #import <CoreGraphics/CGWindowPrivate.h>
+ #import <Foundation/NSKeyedArchiver.h>
+ #import <Onyx2D/O2Context.h>
++#import <Onyx2D/O2Context_builtin_FT.h>
++#import <Onyx2D/O2Surface.h>
+ #import <QuartzCore/CALayerContext.h>
+ #import <QuartzCore/CATransaction.h>
+ #import <AppKit/NSLayoutAnchor.h>
+@@ -304,6 +306,40 @@
+ // updates its layer itself (-wantsUpdateLayer) needs no bitmap either. Measured on the Logic main window
+ // (3072x1628): clearing, allocating and copying these bitmaps was about 70 % of a display pass.
+ static char LBBackingContextKey;
++
++// A bitmap context for a layer-backed view in a window with a backing scale factor other than 1: `scale` pixels
++// per point. The scale is part of the device transform, not of the CTM, like the window's own context
++// (Win32DrawingContext, X11DrawingContext).
++@interface NSViewScaledLayerContext : O2Context_builtin_FT
++@end
++@implementation NSViewScaledLayerContext
++- (id) initWithSurface: (O2Surface *) surface scale: (CGFloat) scale {
++    if ((self = [super initWithSurface: surface flipped: NO]) != nil) {
++        _userToDeviceTransform = O2AffineTransformMake(scale, 0, 0, -scale, 0, O2SurfaceGetHeight(surface));
++        O2ContextSetCTM(self, O2AffineTransformIdentity);
++    }
++    return self;
++}
++@end
++
++static CGContextRef NSViewCreateScaledLayerContext(size_t width, size_t height, CGFloat scale) {
++    if (width == 0 || height == 0 || width > 16384 || height > 16384)
++        return NULL;
++    O2ColorSpaceRef colorSpace = O2ColorSpaceCreateDeviceRGB();
++    O2Surface *surface = [[O2Surface alloc] initWithBytes: NULL
++                                                    width: width
++                                                   height: height
++                                         bitsPerComponent: 8
++                                              bytesPerRow: 0
++                                               colorSpace: colorSpace
++                                               bitmapInfo: kO2ImageAlphaPremultipliedFirst | kO2BitmapByteOrder32Little];
++    O2ColorSpaceRelease(colorSpace);
++    if (surface == nil)
++        return NULL;
++    NSViewScaledLayerContext *context = [[NSViewScaledLayerContext alloc] initWithSurface: surface scale: scale];
++    [surface release];
++    return (CGContextRef) context;
++}
+ static __thread int LBLockFocusWithoutBacking;
+ static BOOL LBViewOverridesDrawRect(NSView *view) {
+     static IMP base;
+@@ -3876,17 +3912,31 @@
+             context = [[NSPrintOperation currentOperation] context];
+         } else if (_layer != nil) {
+             CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++            // LogicBridge: the bitmap has the window's backing scale factor in pixels per point; the scale sits in
++            // the context's device transform, because the CTM is set outright below (see NSViewScaledLayerContext).
++            CGFloat backingScale = _window != nil ? [_window backingScaleFactor] : 1;
++            if (!(backingScale > 0))
++                backingScale = 1;
+             CGFloat width = _frame.size.width;
+             CGFloat height = _frame.size.height;
+             BOOL withoutBacking = LBLockFocusWithoutBacking > 0;
+-            if (withoutBacking)
++            if (withoutBacking) {
+                 width = height = 1;
++                backingScale = 1;
++            }
++            if (backingScale != 1) {
++                width = ceil(width * backingScale - 0.001);
++                height = ceil(height * backingScale - 0.001);
++            }
+             CGContextRef kept = withoutBacking ? NULL : (CGContextRef) objc_getAssociatedObject(self, &LBBackingContextKey);
+             if (kept != NULL && (CGBitmapContextGetWidth(kept) != (size_t) width || CGBitmapContextGetHeight(kept) != (size_t) height))
+                 kept = NULL;
+-            CGContextRef graphicsPort = kept != NULL ? CGContextRetain(kept) : CGBitmapContextCreate(
++            CGContextRef graphicsPort = kept != NULL ? CGContextRetain(kept) : backingScale != 1 ?
++                    NSViewCreateScaledLayerContext((size_t) width, (size_t) height, backingScale) : CGBitmapContextCreate(
+                     NULL, width, height, 8, 0, colorSpace,
+                     kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
++            if (!withoutBacking && [_layer contentsScale] != backingScale)
++                [_layer setContentsScale: backingScale];
+             if (kept == NULL && !withoutBacking && graphicsPort != NULL)
+                 objc_setAssociatedObject(self, &LBBackingContextKey, (id) graphicsPort, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+             // The layer keeps what the view drew before: drawing (a redisplay

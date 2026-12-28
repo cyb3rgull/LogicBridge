@@ -1,0 +1,19 @@
+--- a/O2Color.m
++++ O2Color.m
+@@ -204,8 +204,16 @@
+ }
+ 
+ BOOL O2ColorEqualToColor(O2ColorRef self, O2ColorRef other) {
++    // LogicBridge: CGColorEqualToColor accepts NULL (Logic's mixer compares against a colour it has not set yet):
++    // two NULLs are equal, NULL and a colour are not. Also colours with different component counts are not equal.
++    if (self == other)
++        return YES;
++    if (self == NULL || other == NULL)
++        return NO;
+     if (![self->_colorSpace isEqualToColorSpace: other->_colorSpace])
+         return NO;
++    if (self->_numberOfComponents != other->_numberOfComponents)
++        return NO;
+ 
+     size_t i;
+     for (i = 0; i < self->_numberOfComponents; i++)

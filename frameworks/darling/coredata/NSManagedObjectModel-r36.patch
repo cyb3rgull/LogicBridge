@@ -1,0 +1,23 @@
+--- a/NSManagedObjectModel.m
++++ b/darling-cocotron/CoreData/NSManagedObjectModel.m
+@@ -148,6 +148,20 @@
+         NSURL *versionInfoURL = [url URLByAppendingPathComponent: @"VersionInfo.plist"];
+         NSDictionary *versionInfo = [NSDictionary dictionaryWithContentsOfURL: versionInfoURL];
+         NSString *version = [versionInfo objectForKey: @"NSManagedObjectModel_CurrentVersionName"];
++        // LogicBridge: a bundle with a single model version names none as current (Logic's MASearchKitIndex.momd):
++        // that version is the one, named by the only key of the version hashes or by the only .mom in the bundle.
++        // [INFERRED from the files Xcode writes; not checked against Apple's loader.]
++        if (version == nil) {
++            NSDictionary *hashes = [versionInfo objectForKey: @"NSManagedObjectModel_VersionHashes"];
++            if ([hashes isKindOfClass: [NSDictionary class]] && [hashes count] == 1)
++                version = [[hashes allKeys] objectAtIndex: 0];
++            else {
++                NSArray *moms = [[[NSFileManager defaultManager] contentsOfDirectoryAtPath: [url path] error: NULL]
++                        pathsMatchingExtensions: [NSArray arrayWithObject: @"mom"]];
++                if ([moms count] == 1)
++                    version = [[moms objectAtIndex: 0] stringByDeletingPathExtension];
++            }
++        }
+         if (![version isKindOfClass: [NSString class]] || [version length] == 0 ||
+             ![version isEqualToString: [version lastPathComponent]] ||
+             [version isEqualToString: @"."] || [version isEqualToString: @".."])

@@ -1,0 +1,45 @@
+--- a/NSFont.m
++++ AppKit/NSFont.m
+@@ -828,6 +828,8 @@
+ }
+ 
+ // Whether the font lays out with whole-pixel advances.
++CG_EXTERN CGSize CTFontGetMaximumAdvance(CTFontRef font);
++
+ static BOOL fontUsesIntegerAdvancements(NSFont *font) {
+     return NS_EXTRA(NSFont, font)->_isScreenFont &&
+            (NS_EXTRA(NSFont, font)->_renderingMode & NSFontIntegerAdvancementsRenderingMode) != 0;
+@@ -979,26 +981,14 @@
+     return NSMakeSize(cgSize.width, cgSize.height);
+ }
+ 
++// LogicBridge: the widest advance comes from CoreText, which walks the glyphs in batches and remembers the result. The
++// former code put one entry per glyph on the stack; a font with tens of thousands of glyphs (SF Pro Text has 36103)
++// overflowed the main thread's stack, and every -fontDescriptor walked all glyphs again.
+ - (NSSize) maximumAdvancement {
+-    CGSize max = CGSizeZero;
+-    NSInteger glyph, glyphCount = CTFontGetGlyphCount(NS_EXTRA(NSFont, self)->_ctFont);
+-    CGGlyph glyphs[glyphCount];
+-    CGSize advances[glyphCount];
+-
+-    for (glyph = 0; glyph < glyphCount; glyph++)
+-        glyphs[glyph] = glyph;
+-
+-    CTFontGetAdvancesForGlyphs(NS_EXTRA(NSFont, self)->_ctFont, 0, glyphs, advances, glyphCount);
+-
+-    BOOL integerAdvancements = fontUsesIntegerAdvancements(self);
+-    for (glyph = 0; glyph < glyphCount; glyph++) {
+-        if (integerAdvancements)
+-            advances[glyph].width = floor(advances[glyph].width + 0.5);
+-        max.width = MAX(max.width, advances[glyph].width);
+-        max.height = MAX(max.height, advances[glyph].height);
+-    }
+-
+-    return max;
++    CGSize max = CTFontGetMaximumAdvance(NS_EXTRA(NSFont, self)->_ctFont);
++    if (fontUsesIntegerAdvancements(self))
++        max.width = floor(max.width + 0.5);
++    return NSMakeSize(max.width, max.height);
+ }
+ 
+ - (CGFloat) underlinePosition {

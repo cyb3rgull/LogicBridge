@@ -1,0 +1,300 @@
+--- v1/probe.c
++++ v2/probe.c
+@@ -44,7 +44,11 @@
+ extern OSStatus MIDIObjectGetIntegerProperty(Ref, CFStringRef, int32_t *);
+ extern OSStatus MIDIObjectSetIntegerProperty(Ref, CFStringRef, int32_t);
+ extern OSStatus MIDIObjectFindByUniqueID(int32_t, Ref *, int32_t *);
+-extern const CFStringRef kMIDIPropertyUniqueID, kMIDIPropertyProtocolID;
++extern OSStatus MIDIObjectGetStringProperty(Ref, CFStringRef, CFStringRef *);
++extern OSStatus MIDIObjectGetDataProperty(Ref, CFStringRef, CFDataRef *);
++extern const CFStringRef kMIDIPropertyUniqueID, kMIDIPropertyProtocolID, kMIDIPropertyName, kMIDIPropertyDisplayName;
++extern const CFStringRef kMIDIPropertyManufacturer, kMIDIPropertyModel, kMIDIPropertyDriverOwner;
++extern const CFStringRef kMIDIPropertyConnectionUniqueID, kMIDIPropertyOffline;
+ 
+ static _Atomic int failures, assertions;
+ static void check(int ok, const char *description, int line) {
+@@ -67,7 +71,7 @@
+     p += 13;
+     memcpy(p, &second, 8); memcpy(p+8, &length, 2); memcpy(p+10, (uint8_t[]){0x80, 60, 0}, 3);
+ }
+-typedef struct { int calls, last, destination; void *expect; } Counter;
++typedef struct { int calls, last, destination; void *expect; uint64_t firstStamp, lastStamp; } Counter;
+ static void readPackets(const PacketList *list, void *readRef, void *sourceRef) {
+     Counter *c = readRef;
+     CHECK(c != NULL);
+@@ -84,12 +88,79 @@
+     uint64_t t;
+     uint16_t n;
+     memcpy(&t, p, 8); memcpy(&n, p+8, 2);
++    c->firstStamp = t;
+     CHECK(c->destination ? (t > 0) : (t == 11));
+     CHECK(n == 3 && !memcmp(p+10, (uint8_t[]){0x90,60,75},3));
+     p += 13;
+     memcpy(&t, p, 8); memcpy(&n, p+8, 2);
++    c->lastStamp = t;
+     CHECK(c->destination ? (t > 0) : (t == 12));
+     CHECK(n == 3 && !memcmp(p+10, (uint8_t[]){0x80,60,0},3));
++}
++static void checkLegacyTiming(Ref dest, Counter *counter, uint64_t first, uint64_t second, OSStatus expected) {
++    PacketList input, original;
++    setPackets(&input,first,second);
++    memcpy(&original,&input,sizeof input);
++    int calls = counter->calls;
++    uint64_t before = mach_absolute_time();
++    CHECK(MIDISend(output,dest,&input) == expected);
++    uint64_t after = mach_absolute_time();
++    CHECK(!memcmp(&input,&original,sizeof input));
++    CHECK(counter->calls == calls + (expected == 0));
++    if (!expected && counter->calls == calls + 1) {
++        CHECK(counter->firstStamp <= counter->lastStamp);
++        if (first) CHECK(counter->firstStamp == first);
++        else CHECK(counter->firstStamp >= before && counter->firstStamp <= after);
++        if (second) CHECK(counter->lastStamp == second);
++        else CHECK(counter->lastStamp >= before && counter->lastStamp <= after);
++        if (!first && !second) CHECK(counter->firstStamp == counter->lastStamp);
++    }
++}
++static void checkName(Ref endpoint, CFStringRef key, CFStringRef expected) {
++    CFStringRef value = NULL;
++    OSStatus status = MIDIObjectGetStringProperty(endpoint,key,&value);
++    CHECK(status == 0);
++    CHECK(value && CFEqual(value,expected));
++    if (value) CFRelease(value);
++}
++static void checkTypedProperties(Ref endpoint, Ref client) {
++    int32_t number = 0;
++    CFStringRef string = NULL;
++    CFDataRef data = NULL;
++    checkName(endpoint,kMIDIPropertyName,CFSTR("source A"));
++    checkName(endpoint,kMIDIPropertyDisplayName,CFSTR("source A"));
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyName,&number) == -10836);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyDisplayName,&number) == -10836);
++    CHECK(MIDIObjectGetDataProperty(endpoint,kMIDIPropertyName,&data) == -10836 && data == NULL);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyManufacturer,&number) == -10835);
++    CHECK(MIDIObjectGetDataProperty(endpoint,kMIDIPropertyManufacturer,&data) == -10835 && data == NULL);
++    CHECK(MIDIObjectGetStringProperty(endpoint,kMIDIPropertyManufacturer,&string) == -10835 && string == NULL);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyName,17) == -10836);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyDisplayName,18) == -10836);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyManufacturer,19) == -10836);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyModel,20) == -10836);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyDriverOwner,21) == -10836);
++    checkName(endpoint,kMIDIPropertyName,CFSTR("source A"));
++    checkName(endpoint,kMIDIPropertyDisplayName,CFSTR("source A"));
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyManufacturer,&number) == -10835);
++    CHECK(MIDIObjectGetStringProperty(endpoint,kMIDIPropertyUniqueID,&string) == -10836 && string == NULL);
++    CHECK(MIDIObjectGetDataProperty(endpoint,kMIDIPropertyUniqueID,&data) == -10836 && data == NULL);
++    CHECK(MIDIObjectGetStringProperty(endpoint,kMIDIPropertyProtocolID,&string) == -10836 && string == NULL);
++    CHECK(MIDIObjectGetDataProperty(endpoint,kMIDIPropertyProtocolID,&data) == -10836 && data == NULL);
++    CHECK(MIDIObjectGetStringProperty(client,kMIDIPropertyProtocolID,&string) == -10835 && string == NULL);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyProtocolID,&number) == 0 && number == 1);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyProtocolID,2) == -4);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyProtocolID,&number) == 0 && number == 1);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyConnectionUniqueID,0) == 0);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyConnectionUniqueID,&number) == 0 && number == 0);
++    CHECK(MIDIObjectGetDataProperty(endpoint,kMIDIPropertyConnectionUniqueID,&data) == -10836 && data == NULL);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,kMIDIPropertyOffline,0) == 0);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,kMIDIPropertyOffline,&number) == 0 && number == 0);
++    CHECK(MIDIObjectGetStringProperty(endpoint,kMIDIPropertyOffline,&string) == -10836 && string == NULL);
++    CHECK(MIDIObjectSetIntegerProperty(endpoint,CFSTR("customInteger"),42) == 0);
++    CHECK(MIDIObjectGetIntegerProperty(endpoint,CFSTR("customInteger"),&number) == 0 && number == 42);
++    CHECK(MIDIObjectGetStringProperty(endpoint,CFSTR("customInteger"),&string) == -10836 && string == NULL);
++    CHECK(MIDIObjectGetStringProperty(endpoint,CFSTR("missing"),&string) == -10835 && string == NULL);
+ }
+ static void notify(const Notify *note, void *ref) {
+     CHECK(ref == &notified);
+@@ -130,22 +201,82 @@
+         checkEvents(l);
+     });
+ }
+-static OSStatus modernDestination(Ref client, Ref *out, int *counter) {
++typedef struct { int calls; uint64_t firstStamp, lastStamp; } ModernCounter;
++static OSStatus modernDestination(Ref client, Ref *out, ModernCounter *counter) {
+     return MIDIDestinationCreateWithProtocol(client, CFSTR("modern destination"), 1, out, ^(const EventList *l, void *s) {
+         CHECK(s == NULL);
+-        ++*counter;
++        ++counter->calls;
+         checkEvents(l);
++        if (l && l->count == 2) {
++            const uint8_t *p = (const uint8_t *)l + 8;
++            memcpy(&counter->firstStamp,p,8);
++            memcpy(&counter->lastStamp,p+16,8);
++        }
+     });
+ }
+-static _Atomic int threadEntered, releaseCallback, threadReturned, disconnectStarted, disconnectReturned;
++static void setEvents(EventList *list, uint64_t first, uint64_t second) {
++    memset(list,0,sizeof *list);
++    list->protocol=1;
++    list->count=2;
++    uint8_t *ep=(uint8_t *)list+8;
++    uint32_t one=1,word=0x20903c64;
++    memcpy(ep,&first,8); memcpy(ep+8,&one,4); memcpy(ep+12,&word,4); ep+=16;
++    word=0x20803c00;
++    memcpy(ep,&second,8); memcpy(ep+8,&one,4); memcpy(ep+12,&word,4);
++}
++static void checkModernTiming(Ref dest, ModernCounter *counter, uint64_t first, uint64_t second, OSStatus expected) {
++    EventList input, original;
++    setEvents(&input,first,second);
++    memcpy(&original,&input,sizeof input);
++    int calls = counter->calls;
++    uint64_t before = mach_absolute_time();
++    CHECK(MIDISendEventList(output,dest,&input) == expected);
++    uint64_t after = mach_absolute_time();
++    CHECK(!memcmp(&input,&original,sizeof input));
++    CHECK(counter->calls == calls + (expected == 0));
++    if (!expected && counter->calls == calls + 1) {
++        CHECK(counter->firstStamp <= counter->lastStamp);
++        if (first) CHECK(counter->firstStamp == first);
++        else CHECK(counter->firstStamp >= before && counter->firstStamp <= after);
++        if (second) CHECK(counter->lastStamp == second);
++        else CHECK(counter->lastStamp >= before && counter->lastStamp <= after);
++        if (!first && !second) CHECK(counter->firstStamp == counter->lastStamp);
++    }
++}
++static _Atomic int threadEntered, releaseCallback, threadReturned, disconnectStarted, disconnectReturned, disconnectRemoved;
++static _Atomic int primaryCalls, diagnosticCalls;
+ static Ref slowPort;
++static PacketList disconnectProbePackets;
+ static void slowCallback(const PacketList *list, void *ref, void *source) {
+-    (void)list; (void)ref;
++    (void)ref;
+     CHECK(source == &connOther);
++    if (list && list->packet[0].stamp == 31) {
++        atomic_fetch_add(&diagnosticCalls,1);
++        return;
++    }
++    atomic_fetch_add(&primaryCalls,1);
++    CHECK(list && list->packet[0].stamp == 11);
+     atomic_store(&threadEntered, 1);
++    // While this original callback is parked on its owning thread, reentrant
++    // receives admit any still-present subscription. A receive without a nested
++    // callback proves removal by the disconnector, without relying on a delay.
++    for (int i=0; i<2000 && !atomic_load(&releaseCallback); ++i) {
++        if (atomic_load(&disconnectStarted)) {
++            int previous = atomic_load(&diagnosticCalls);
++            OSStatus status = MIDIReceived(sourceA,&disconnectProbePackets);
++            if (status) { CHECK(status == 0); break; }
++            int delta = atomic_load(&diagnosticCalls)-previous;
++            if (delta == 0) {
++                CHECK(!atomic_load(&disconnectReturned));
++                atomic_store(&disconnectRemoved,1);
++                break;
++            }
++            if (delta != 1) { CHECK(delta == 1); break; }
++        }
++        usleep(1000);
++    }
+     for (int i=0; i<2000 && !atomic_load(&releaseCallback); ++i) usleep(1000);
+     CHECK(atomic_load(&releaseCallback));
+-    // Registry reentry while an external disconnect is waiting.
+     CHECK(MIDIGetNumberOfSources() >= 1);
+ }
+ static void *sendThread(void *unused) {
+@@ -187,10 +318,12 @@
+     CHECK(MIDIObjectFindByUniqueID(idA,&object,&type) == 0 && object == sourceA && type == 2);
+     CHECK(MIDIObjectSetIntegerProperty(sourceB,kMIDIPropertyUniqueID,idA) == -10843);
+     CHECK(MIDIObjectGetIntegerProperty(sourceB,kMIDIPropertyUniqueID,&idB) == 0 && idB != idA);
++    checkTypedProperties(sourceA,client1);
+     CHECK(MIDIPortConnectSource(in1,sourceA,&connA) == 0);
+     CHECK(MIDIPortConnectSource(in1,sourceB,&connB) == 0);
+     CHECK(MIDIPortConnectSource(in2,sourceA,&connOther) == 0);
+     CHECK(MIDIPortConnectSource(in1,sourceA,&connA) == 0);
++    CHECK(MIDIPortConnectSource(in1,sourceA,&connB) == -50);
+     setPackets(&packets,11,12);
+     setPackets(&sendPackets,0,0);
+     CHECK(MIDIReceived(sourceA,&packets) == 0);
+@@ -223,6 +356,13 @@
+     setPackets(&malformed,UINT64_MAX,UINT64_MAX);
+     CHECK(MIDISend(output,dest1,&malformed) == -4);
+     CHECK(d1.calls == 1);
++    // Zero is sampled once per send; a mixed list is ordered by effective times.
++    checkLegacyTiming(dest1,&d1,0,0,0);
++    checkLegacyTiming(dest1,&d1,1,0,0);
++    checkLegacyTiming(dest1,&d1,0,1,-50);
++    checkLegacyTiming(dest1,&d1,1,2,0);
++    checkLegacyTiming(dest1,&d1,0,UINT64_MAX,-4);
++    checkLegacyTiming(dest1,&d1,UINT64_MAX,0,-50);
+     // Native x86_64 traversal and constructor bounds.
+     PacketList built;
+     Packet *first = MIDIPacketListInit(&built);
+@@ -244,6 +384,20 @@
+     CHECK(MIDISend(output,selfDest,&sendPackets) == -10834);
+     CHECK(MIDIPortConnectSource(lazyPort,sourceA,NULL) == -10831);
+     CHECK(MIDIPortDisconnectSource(in1,sourceA) == 0);
++    // Explicit disconnect after a conflicting duplicate allows genuine rebinding.
++    Ref reboundPort;
++    Counter rebound = {.expect = &connA};
++    CREATE(MIDIInputPortCreate(client2,CFSTR("rebound"),readPackets,&rebound,&reboundPort));
++    CHECK(MIDIPortConnectSource(reboundPort,sourceA,&connA) == 0);
++    CHECK(MIDIPortConnectSource(reboundPort,sourceA,&connA) == 0);
++    CHECK(MIDIPortConnectSource(reboundPort,sourceA,&connB) == -50);
++    CHECK(MIDIReceived(sourceA,&packets) == 0 && rebound.calls == 1 && rebound.last == 1);
++    CHECK(MIDIPortDisconnectSource(reboundPort,sourceA) == 0);
++    rebound.expect = &connB;
++    CHECK(MIDIPortConnectSource(reboundPort,sourceA,&connB) == 0);
++    CHECK(MIDIReceived(sourceA,&packets) == 0 && rebound.calls == 2 && rebound.last == 2);
++    CHECK(MIDIPortDispose(reboundPort) == 0);
++    setPackets(&disconnectProbePackets,31,32);
+     CREATE(MIDIInputPortCreate(client2,CFSTR("slow"),slowCallback,NULL,&slowPort));
+     CHECK(MIDIPortConnectSource(slowPort,sourceA,&connOther) == 0);
+     pthread_t sender, disconnector;
+@@ -254,9 +408,10 @@
+             int error = pthread_create(&disconnector,NULL,disconnectThread,NULL);
+             CHECK(!error);
+             if (!error) {
+-                for (int i=0;i<1000 && !atomic_load(&disconnectStarted);++i) usleep(1000);
++                for (int i=0;i<2000 && !atomic_load(&disconnectRemoved);++i) usleep(1000);
+                 CHECK(atomic_load(&disconnectStarted));
+-                usleep(20000);
++                CHECK(atomic_load(&disconnectRemoved));
++                CHECK(atomic_load(&primaryCalls) == 1);
+                 CHECK(!atomic_load(&disconnectReturned));
+                 atomic_store(&releaseCallback,1);
+                 pthread_join(disconnector,NULL);
+@@ -267,24 +422,39 @@
+         pthread_join(sender,NULL);
+         CHECK(atomic_load(&threadReturned));
+     } else CHECK(0);
++    CHECK(atomic_load(&primaryCalls) == 1);
++    int diagnosticBefore = atomic_load(&diagnosticCalls);
++    int totalBefore = atomic_load(&primaryCalls) + diagnosticBefore;
+     CHECK(MIDIReceived(sourceA,&packets) == 0);
++    CHECK(atomic_load(&primaryCalls) == 1);
++    CHECK(atomic_load(&diagnosticCalls) == diagnosticBefore);
++    CHECK(atomic_load(&primaryCalls) + atomic_load(&diagnosticCalls) == totalBefore);
++    printf("DISCONNECT removal=%d primary=%d diagnostic=%d total=%d returned=%d\n",
++           atomic_load(&disconnectRemoved),atomic_load(&primaryCalls),atomic_load(&diagnosticCalls),
++           atomic_load(&primaryCalls)+atomic_load(&diagnosticCalls),atomic_load(&disconnectReturned));
+     CHECK(MIDIPortDispose(slowPort) == 0);
+     Ref modernSrc,modernIn,modernDest;
+-    int modernInCount=0,modernDestCount=0;
++    int modernInCount=0;
++    ModernCounter modernDestCount = {0};
+     CREATE(MIDISourceCreateWithProtocol(client1,CFSTR("modern source"),1,&modernSrc));
+     CREATE(modernInput(client2,&modernIn,&modernInCount,&connModern));
+     CREATE(modernDestination(client2,&modernDest,&modernDestCount));
+     CHECK(MIDIPortConnectSource(modernIn,modernSrc,&connModern) == 0);
++    CHECK(MIDIPortConnectSource(modernIn,modernSrc,&connModern) == 0);
++    CHECK(MIDIPortConnectSource(modernIn,modernSrc,&connB) == -50);
+     CHECK(MIDIPortConnectSource(in1,modernSrc,NULL) == -4);
+     CHECK(MIDIPortConnectSource(modernIn,sourceA,NULL) == -4);
+     CHECK(MIDIObjectGetIntegerProperty(modernSrc,kMIDIPropertyProtocolID,&type) == 0 && type == 1);
+-    EventList events = { .protocol=1, .count=2 };
+-    uint8_t *ep=(uint8_t *)&events+8;
+-    uint32_t one=1,word=0x20903c64;
+-    memcpy(ep+8,&one,4); memcpy(ep+12,&word,4); ep+=16;
+-    word=0x20803c00; memcpy(ep+8,&one,4); memcpy(ep+12,&word,4);
++    EventList events;
++    setEvents(&events,0,0);
+     CHECK(MIDIReceivedEventList(modernSrc,&events) == 0 && modernInCount == 1);
+-    CHECK(MIDISendEventList(output,modernDest,&events) == 0 && modernDestCount == 1);
++    CHECK(MIDISendEventList(output,modernDest,&events) == 0 && modernDestCount.calls == 1);
++    checkModernTiming(modernDest,&modernDestCount,0,0,0);
++    checkModernTiming(modernDest,&modernDestCount,1,0,0);
++    checkModernTiming(modernDest,&modernDestCount,0,1,-50);
++    checkModernTiming(modernDest,&modernDestCount,1,2,0);
++    checkModernTiming(modernDest,&modernDestCount,0,UINT64_MAX,-4);
++    checkModernTiming(modernDest,&modernDestCount,UINT64_MAX,0,-50);
+     CHECK(MIDISendEventList(output,dest1,&events) == -4);
+     CHECK(MIDIReceived(modernSrc,&packets) == -4);
+     events.protocol=9;

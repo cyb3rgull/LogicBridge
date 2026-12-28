@@ -1,0 +1,16 @@
+diff --git a/Onyx2D/O2Path.m b/Onyx2D/O2Path.m
+index 63aee94..0fa6c44 100644
+--- a/Onyx2D/O2Path.m
++++ b/Onyx2D/O2Path.m
+@@ -158,7 +158,10 @@ BOOL O2PathIsEmpty(O2PathRef self) {
+ }
+ 
+ BOOL O2PathIsRect(O2PathRef self, O2Rect *rect) {
+-    if (self->_numberOfElements != 5)
++    // A closed rectangle may be closed twice (a path built from one that was already closed).
++    if (self->_numberOfElements == 6 && self->_elements[5] == kO2PathElementCloseSubpath &&
++        self->_elements[4] == kO2PathElementCloseSubpath) {
++    } else if (self->_numberOfElements != 5)
+         return NO;
+     if (self->_elements[0] != kO2PathElementMoveToPoint)
+         return NO;

@@ -1,0 +1,18 @@
+--- a/AppKit/NSInterfacePart/NSGraphicsStyle.m
++++ b/AppKit/NSInterfacePart/NSGraphicsStyle.m
+@@ -2129,7 +2129,14 @@
+     BOOL blue = enabled && (active || pressed);
+     BOOL dark = NSAquaDrawsDark();
+ 
+-    [self drawPushButtonInRect: rect defaulted: NO pressed: NO enabled: enabled active: active];
++    // Pop-up bezel from the view's appearance catalog (element 97): a three-part bezel; its arrows are drawn below
++    // in the catalog's gray instead of on a blue cap.
++    NSDictionary *themed = LBThemeRendition(_view, 97, 0, controlSize, !enabled ? 4 : pressed ? 2 : 0, 0, active);
++    BOOL themedBezel = themed != nil && LBThemeDrawThreePartHorizontal(themed, rect);
++    if (themedBezel)
++        blue = NO;
++    else
++        [self drawPushButtonInRect: rect defaulted: NO pressed: NO enabled: enabled active: active];
+     if (blue) {
+         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+         CGFloat normal[8] = {110 / 255.0, 163 / 255.0, 250 / 255.0, 1, 13 / 255.0, 97 / 255.0, 1, 1};

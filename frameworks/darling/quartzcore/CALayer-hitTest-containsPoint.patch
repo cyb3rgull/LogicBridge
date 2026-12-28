@@ -1,0 +1,32 @@
+--- a/CALayer.m
++++ CALayer.m
+@@ -1946,6 +1946,29 @@
+     return CGRectMake(minX, minY, maxX - minX, maxY - minY);
+ }
+ 
++// Hit testing (CALayer documentation): -containsPoint: takes a point in the layer's own coordinates and answers
++// whether it lies in the bounds; -hitTest: takes a point in the superlayer's coordinates and returns the farthest
++// descendant (front-most sublayer first) that contains it, the receiver itself, or nil. Hidden layers are not hit.
++- (BOOL) containsPoint: (CGPoint) point {
++    return CGRectContainsPoint([self bounds], point);
++}
++
++- (CALayer *) hitTest: (CGPoint) point {
++    if ([self isHidden])
++        return nil;
++    CALayer *superlayer = [self superlayer];
++    CGPoint local = superlayer != nil ? [self convertPoint: point fromLayer: superlayer] : point;
++    if (![self containsPoint: local])
++        return nil;
++    NSArray *sublayers = [self sublayers];
++    for (NSInteger i = (NSInteger) [sublayers count] - 1; i >= 0; i--) {
++        CALayer *hit = [[sublayers objectAtIndex: i] hitTest: local];
++        if (hit != nil)
++            return hit;
++    }
++    return self;
++}
++
+ - (CGPoint) convertPoint: (CGPoint) point fromLayer: (CALayer *) layer {
+     return applyToPoint(transformBetweenLayers(layer, self), point);
+ }

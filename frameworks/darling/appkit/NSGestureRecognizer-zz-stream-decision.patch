@@ -1,0 +1,190 @@
+--- NSGestureRecognizer.m
++++ NSGestureRecognizer.m
+@@ -23,6 +23,7 @@
+ #import "NSGestureRecognizer-Private.h"
+ 
+ #import <objc/runtime.h>
++#import <Foundation/NSIndexSet.h>
+ 
+ // Per-recognizer storage leaves the public superclass layout unchanged.
+ // A non-owning target may disappear before the next turn. Hold the selected
+@@ -46,7 +47,12 @@
+ @interface _LBGestureDelivery : NSObject {
+ @public
+     NSUInteger handlers;
++    // Admission belongs to an input stream, independent of action delivery.
++    BOOL primary;
++    NSMutableIndexSet *otherButtons;
++    unsigned char magnify, rotate;
+     BOOL draining;
++    BOOL reportedChange;
+     NSGestureRecognizerState presented;
+     NSMutableArray *pending;
+     NSTimer *timer;
+@@ -54,6 +60,7 @@
+ @end
+ @implementation _LBGestureDelivery
+ - (void)dealloc {
++    [otherButtons release];
+     [pending release];
+     [timer invalidate];
+     [timer release];
+@@ -70,6 +77,14 @@
+         [delivery release];
+     }
+     return delivery;
++}
++
++static void LBForgetStreams(NSGestureRecognizer *recognizer) {
++    _LBGestureDelivery *delivery = LBDelivery(recognizer, NO);
++    if (!delivery) return;
++    delivery->primary = NO;
++    [delivery->otherButtons removeAllIndexes];
++    delivery->magnify = delivery->rotate = 0;
+ }
+ 
+ static void LBArmDelivery(NSGestureRecognizer *recognizer, _LBGestureDelivery *delivery) {
+@@ -239,6 +254,7 @@
+ }
+ 
+ - (void) _setView: (NSView *) view {
++    if (_view != view) LBForgetStreams(self);
+     _view = view;
+ }
+ 
+@@ -250,6 +266,7 @@
+     if (_enabled == enabled)
+         return;
+     _enabled = enabled;
++    if (!enabled) LBForgetStreams(self);
+     // A pending pan or press can already own a start point or timer even
+     // though its threshold has not yet been reached.
+     if (!enabled && _state == NSGestureRecognizerStatePossible && _lastEvent != nil) {
+@@ -286,6 +303,17 @@
+         @try {
+             for (_LBGestureTransition *transition in batch) {
+                 delivery->presented = transition->state;
++                static int traceDelivery = -1;
++                if (traceDelivery < 0) traceDelivery = getenv("LB_MANUAL_TRACE") != NULL;
++                if (transition->state == NSGestureRecognizerStateBegan) delivery->reportedChange = NO;
++                if (traceDelivery && _lastEvent &&
++                    (transition->state != NSGestureRecognizerStateChanged || !delivery->reportedChange)) {
++                    delivery->reportedChange |= transition->state == NSGestureRecognizerStateChanged;
++                    fprintf(stderr, "LB_APP_ACTION w=%ld received=%.0f state=%ld target=%s action=%s delta=%.2f,%.2f\n",
++                            (long)[_lastEvent windowNumber], [_lastEvent timestamp] * 1e9,
++                            (long)transition->state, object_getClassName(transition->target),
++                            sel_getName(transition->action), (double)[_lastEvent deltaX], (double)[_lastEvent deltaY]);
++                }
+                 [transition->target performSelector: transition->action withObject: self];
+             }
+         } @finally {
+@@ -342,6 +370,9 @@
+                 (double)[_lastEvent deltaX], (double)[_lastEvent deltaY],
+                 (unsigned long)[_lastEvent modifierFlags]);
+     }
++    if (state == NSGestureRecognizerStateCancelled || state == NSGestureRecognizerStateFailed ||
++        state == NSGestureRecognizerStateEnded)
++        LBForgetStreams(self);
+     _state = state;
+     _LBGestureDelivery *delivery = LBDelivery(self, NO);
+     if (delivery) delivery->presented = NSGestureRecognizerStatePossible;
+@@ -360,6 +391,7 @@
+ }
+ 
+ - (void) reset {
++    LBForgetStreams(self);
+ }
+ 
+ - (void) _resetIfFinished {
+@@ -486,12 +518,79 @@
+     return view ? [view convertPoint: location fromView: nil] : location;
+ }
+ 
++// AppKit asks once at the beginning of a stream. A veto excludes the
++// recognizer from the rest of that stream, including delegate arbitration.
++- (BOOL) _lbAskForStream: (NSEvent *) event {
++    return _enabled && _state != NSGestureRecognizerStateFailed &&
++        (![_delegate respondsToSelector: @selector(gestureRecognizer:shouldAttemptToRecognizeWithEvent:)] ||
++         [_delegate gestureRecognizer: self shouldAttemptToRecognizeWithEvent: event]) && _enabled;
++}
++
++- (void) _lbPreparePrimaryPress: (NSEvent *) event {
++    _LBGestureDelivery *delivery = LBDelivery(self, YES);
++    delivery->primary = NO;
++    delivery->primary = [self _lbAskForStream: event];
++}
++
++- (BOOL) _lbParticipatesInPrimary {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    return delivery && delivery->primary;
++}
++
++- (BOOL) _lbAdmitsEvent: (NSEvent *) event {
++    _LBGestureDelivery *delivery = LBDelivery(self, YES);
++    NSEventType type = [event type];
++    switch (type) {
++    case NSLeftMouseDown: case NSLeftMouseDragged: case NSLeftMouseUp: {
++        BOOL accepted = delivery->primary;
++        if (type == NSLeftMouseUp) delivery->primary = NO;
++        return accepted;
++    }
++    case NSRightMouseDown: case NSRightMouseDragged: case NSRightMouseUp:
++    case NSOtherMouseDown: case NSOtherMouseDragged: case NSOtherMouseUp: {
++        NSInteger button = (type == NSRightMouseDown || type == NSRightMouseDragged || type == NSRightMouseUp)
++            ? 1 : MAX(2, [event buttonNumber]);
++        if (type == NSRightMouseDown || type == NSOtherMouseDown) {
++            [delivery->otherButtons removeIndex: button];
++            if (![self _lbAskForStream: event]) return NO;
++            if (!delivery->otherButtons) delivery->otherButtons = [NSMutableIndexSet new];
++            [delivery->otherButtons addIndex: button];
++            return YES;
++        }
++        BOOL accepted = [delivery->otherButtons containsIndex: button];
++        if (type == NSRightMouseUp || type == NSOtherMouseUp)
++            [delivery->otherButtons removeIndex: button];
++        return accepted;
++    }
++    case NSEventTypeMagnify: case NSEventTypeRotate: {
++        // MayBegin and the following Began share a decision. A new Began
++        // also starts cleanly when the old view missed the final phase.
++        enum { Asked = 1, Accepted = 2, Tentative = 4 };
++        unsigned char *stream = type == NSEventTypeMagnify ? &delivery->magnify : &delivery->rotate;
++        NSEventPhase phase = [event phase];
++        if (phase == NSEventPhaseNone) {
++            *stream = 0;
++            return [self _lbAskForStream: event];
++        }
++        if ((phase & NSEventPhaseMayBegin) ||
++            ((phase & NSEventPhaseBegan) && !(*stream & Tentative))) {
++            *stream = Asked | ((phase & NSEventPhaseMayBegin) ? Tentative : 0);
++            if ([self _lbAskForStream: event] && (*stream & Asked)) *stream |= Accepted;
++        }
++        if (phase & NSEventPhaseBegan) *stream &= ~Tentative;
++        BOOL accepted = (*stream & Accepted) != 0;
++        if (phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) *stream = 0;
++        return accepted;
++    }
++    default:
++        return [self _lbAskForStream: event];
++    }
++}
++
+ // Called by NSWindow: returns NO when the recognizer does not take the event.
+ - (BOOL) _receiveEvent: (NSEvent *) event {
+     BOOL available = _enabled && _state != NSGestureRecognizerStateFailed;
+-    BOOL accepts = available &&
+-        (![_delegate respondsToSelector: @selector(gestureRecognizer:shouldAttemptToRecognizeWithEvent:)] ||
+-         [_delegate gestureRecognizer: self shouldAttemptToRecognizeWithEvent: event]);
++    BOOL accepts = available && [self _lbAdmitsEvent: event];
+     // Distinguish a dormant recognizer, a delegate veto and a recognizer
+     // that accepted the event without changing state. Never re-call a delegate.
+     static int tracing = -1;
+@@ -537,7 +636,7 @@
+ - (void) otherMouseDragged: (NSEvent *) event {}
+ - (void) magnifyWithEvent: (NSEvent *) event {}
+ - (void) rotateWithEvent: (NSEvent *) event {}
+-- (void) mouseCancelled: (NSEvent *) event {}
++- (void) mouseCancelled: (NSEvent *) event { LBForgetStreams(self); }
+ - (void) keyDown: (NSEvent *) event {}
+ - (void) keyUp: (NSEvent *) event {}
+ - (void) flagsChanged: (NSEvent *) event {}

@@ -1,0 +1,92 @@
+--- a/NSSliderCell.m
++++ b/NSSliderCell.m
+@@ -702,17 +702,22 @@
+ // 	1. test hit in knob.. if so, go on to 3
+ //	2. test hit in bar. if hit, move knob to click location
+ //	3. track knob.
++// The start of tracking does not change the value: -trackMouse:... continues with the same point at once, and an application's
++// cell that begins the tracking itself (Logic's sliders do) reads the value afterwards and moves it from there.
++static const char sliderGrabKey; // how far from the middle of the knob it was taken hold of, along the slider
++
++// along the slider from its minimum
++static CGFloat linearPosition(NSSliderCell *self, NSPoint point) {
++    if ([self isVertical] == 1) // from the bottom on the screen
++        return [self->_controlView isFlipped] ? NSMaxY(self->_lastRect) - point.y : point.y - NSMinY(self->_lastRect);
++    return point.x - NSMinX(self->_lastRect);
++}
++
+ - (void) _setLinearDoubleValueFromPoint: (NSPoint) point {
+     // the inverse of -_aquaPositionForFraction:, so that the knob follows the mouse
+     NSAquaSliderGeometry g = [self _aquaGeometry];
+     CGFloat length = [self _aquaLength] - g.k;
+-    CGFloat position;
+-
+-    if ([self isVertical] == 1) {
+-        // from the bottom on the screen
+-        position = [_controlView isFlipped] ? NSMaxY(_lastRect) - point.y : point.y - NSMinY(_lastRect);
+-    } else
+-        position = point.x - NSMinX(_lastRect);
++    CGFloat position = linearPosition(self, point) - [objc_getAssociatedObject(self, &sliderGrabKey) doubleValue];
+ 
+     double percentPixels = length > 0 ? (position - g.k / 2) / length : 0;
+ 
+@@ -748,31 +753,29 @@
+ 
+     double value = (percentAngle * (_maxValue - _minValue)) + _minValue;
+ 
+-    [self setDoubleValue: value];
++    [self setClosestDoubleValue: value];
+ }
+ 
+ - (BOOL) startTrackingLinearSliderAt: (NSPoint) startPoint
+                               inView: (NSView *) controlView
+ {
+-    NSPoint localPoint = [controlView convertPoint: startPoint fromView: nil];
+-
+-    if (NSMouseInRect(localPoint,
++    double grab = 0;
++
++    if (NSMouseInRect(startPoint,
+                       [self knobRectFlipped: [controlView isFlipped]],
+                       [controlView isFlipped])) {
++        NSAquaSliderGeometry g = [self _aquaGeometry];
++
++        grab = linearPosition(self, startPoint) - (g.k / 2 + [self _valueFraction] * ([self _aquaLength] - g.k));
+         [self highlight: YES withFrame: _lastRect inView: controlView];
+     }
+-
+-    [self _setLinearDoubleValueFromPoint: localPoint];
++    objc_setAssociatedObject(self, &sliderGrabKey, grab != 0 ? [NSNumber numberWithDouble: grab] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+     return YES;
+ }
+ 
+ - (BOOL) startTrackingCircularSliderAt: (NSPoint) startPoint
+                                 inView: (NSView *) controlView
+ {
+-    NSPoint localPoint = [controlView convertPoint: startPoint fromView: nil];
+-
+-    [self _setCircularDoubleValueFromPoint: localPoint
+-                                   flipped: [controlView isFlipped]];
+     return YES;
+ }
+ 
+@@ -794,8 +797,7 @@
+                                           at: (NSPoint) currentPoint
+                                       inView: (NSView *) controlView
+ {
+-    NSPoint localPoint = [controlView convertPoint: currentPoint fromView: nil];
+-    [self _setLinearDoubleValueFromPoint: localPoint];
++    [self _setLinearDoubleValueFromPoint: currentPoint];
+     [controlView setNeedsDisplayInRect: _lastRect];
+ 
+     return YES;
+@@ -805,8 +807,7 @@
+                                             at: (NSPoint) currentPoint
+                                         inView: (NSView *) controlView
+ {
+-    NSPoint localPoint = [controlView convertPoint: currentPoint fromView: nil];
+-    [self _setCircularDoubleValueFromPoint: localPoint
++    [self _setCircularDoubleValueFromPoint: currentPoint
+                                    flipped: [controlView isFlipped]];
+     [controlView setNeedsDisplayInRect: _lastRect];
+     return YES;

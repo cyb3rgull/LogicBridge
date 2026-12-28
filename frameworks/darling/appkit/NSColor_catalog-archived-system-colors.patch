@@ -1,0 +1,16 @@
+--- a/NSColor_catalog.m
++++ b/darling-cocotron/AppKit/NSColor.subproj/NSColor_catalog.m
+@@ -116,6 +116,13 @@
+     NSColorInitializeDynamicSystemColors();
+     NSColor *named = NSColorGetCatalogColor(catalogName, colorName);
+ 
++    // LogicBridge: an archived System colour is the live system colour of that name, as with
++    // +colorWithCatalogName:colorName:; the components stored beside the name in the archive are only for a name
++    // the system does not know. They were used for every colour the display defines (systemGreenColor from a nib
++    // came out as the archive's pure green instead of the system green).
++    if (named == nil && [catalogName isEqualToString: @"System"])
++        named = [[NSDisplay currentDisplay] colorWithName: colorName];
++
+     return [[[self alloc] initWithCatalogName: catalogName
+                                     colorName: colorName
+                                         color: named ? named : fallback]

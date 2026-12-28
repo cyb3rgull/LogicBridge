@@ -1,0 +1,31 @@
+--- a/NSFont.m
++++ NSFont.m
+@@ -940,9 +940,14 @@
+     return CTFontGetBoundingBox(NS_EXTRA(NSFont, self)->_ctFont);
+ }
+ 
++// LogicBridge: the glyph's bounds at the font's size, from CoreText.
+ - (NSRect) boundingRectForGlyph: (NSGlyph) glyph {
+-    NSUnimplementedMethod();
+-    return NSMakeRect(0, 0, 0, 0);
++    CGGlyph cgGlyph = (CGGlyph) glyph;
++    CGRect rect = CTFontGetBoundingRectsForGlyphs(NS_EXTRA(NSFont, self)->_ctFont, kCTFontOrientationDefault,
++                                                  &cgGlyph, NULL, 1);
++    if (CGRectIsNull(rect))
++        return NSMakeRect(0, 0, 0, 0);
++    return NSMakeRect(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+ }
+ 
+ - (NSMultibyteGlyphPacking) glyphPacking {
+@@ -954,8 +959,9 @@
+ }
+ 
+ - (NSGlyph) glyphWithName: (NSString *) name {
+-    NSUnimplementedMethod();
+-    return 0;
++    if (name == nil)
++        return 0;
++    return CTFontGetGlyphWithName(NS_EXTRA(NSFont, self)->_ctFont, (CFStringRef) name);
+ }
+ 
+ - (BOOL) glyphIsEncoded: (NSGlyph) glyph {

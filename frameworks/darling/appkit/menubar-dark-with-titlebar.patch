@@ -1,0 +1,34 @@
+--- a/NSMainMenuView.m
++++ b/darling-cocotron/AppKit/NSMenu.subproj/NSMainMenuView.m
+@@ -48,8 +48,14 @@
+ 
+ // The menu bar is part of the system's look and follows no menu's or application's appearance; only the light
+ // appearance of the bar was measured (macOS 10.14.4, black-box), so it is always drawn in it.
++// LogicBridge: here the bar sits inside the window, under the Windows title bar, which LogicBridge windows get in dark
++// grey (runtime/lb_winsrv.hpp); the bar is drawn dark with it, so that both read as one strip. LB_LIGHT_TITLEBAR=1
++// keeps the system's title bar and the light bar.
+ - (NSAppearance *) effectiveAppearance {
+-    return [NSAppearance appearanceNamed: NSAppearanceNameAqua];
++    static int light = -1;
++    if (light < 0)
++        light = getenv("LB_LIGHT_TITLEBAR") != NULL;
++    return [NSAppearance appearanceNamed: light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+ }
+ 
+ // The menu bar is 22 points high on macOS 10.14.4 (-[NSMenu menuBarHeight], the thickness of the status bar and
+--- a/DarlingDisplay.m
++++ b/darling-cocotron/AppKit/DarlingDisplay.m
+@@ -169,8 +169,12 @@
+     if ([colorName isEqual: @"menuBackgroundColor"])
+         return dynamicMenuColor(colorName, [NSColor colorWithSRGBRed: 246.0f / 255 green: 246.0f / 255 blue: 246.0f / 255 alpha: 1.0f],
+                                 [NSColor colorWithSRGBRed: 55.0f / 255 green: 55.0f / 255 blue: 55.0f / 255 alpha: 1.0f]);
++    // LogicBridge: the in-window menu bar follows the appearance like the menus do. The dark value is the grey the
++    // Windows title bar of a LogicBridge window gets (runtime/lb_winsrv.hpp), so that title bar and menu bar read as
++    // one strip; it is a choice of this port (the Windows integration), not a macOS value.
+     if ([colorName isEqual: @"mainMenuBarColor"])
+-        return [NSColor colorWithSRGBRed: 251.0f / 255 green: 252.0f / 255 blue: 251.0f / 255 alpha: 1.0f];
++        return dynamicMenuColor(colorName, [NSColor colorWithSRGBRed: 251.0f / 255 green: 252.0f / 255 blue: 251.0f / 255 alpha: 1.0f],
++                                [NSColor colorWithSRGBRed: 44.0f / 255 green: 44.0f / 255 blue: 44.0f / 255 alpha: 1.0f]);
+     if ([colorName isEqual: @"controlShadowColor"])
+         return [NSColor darkGrayColor];
+     if ([colorName isEqual: @"controlLightHighlightColor"])

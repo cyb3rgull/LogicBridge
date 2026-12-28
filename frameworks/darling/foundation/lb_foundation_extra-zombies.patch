@@ -1,0 +1,94 @@
+--- a/lb_foundation_extra.m
++++ $LOGICBRIDGE/outputs/LogicBridge/darling/foundation/lb_foundation_extra.m
+@@ -74,3 +74,91 @@
+     return [obj isKindOfClass:[NSMeasurement class]] ? [self stringFromMeasurement:obj] : nil;
+ }
+ @end
++
++// LogicBridge diagnostic (LB_ZOMBIE=1): objects are not freed when deallocated; they become zombies of a class named
++// after the original one, and any later retain, release, autorelease or other message to them is logged with the
++// original class and the caller, then traps. Finds over-released objects. Memory is never given back in this mode.
++#import <objc/runtime.h>
++#import <objc/message.h>
++#include <dlfcn.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++extern void *objc_destructInstance(id obj);
++static void LBZombieReport(id self, SEL _cmd, void *caller) {
++    const char *name = class_getName(object_getClass(self)) + strlen("LBZombie_");
++    Dl_info info;
++    const char *image = "?"; unsigned long offset = 0;
++    if (dladdr(caller, &info) && info.dli_fname) {
++        const char *slash = strrchr(info.dli_fname, '/'), *back = strrchr(info.dli_fname, '\\');
++        image = back > slash ? back + 1 : slash ? slash + 1 : info.dli_fname;
++        offset = (unsigned long)((char *)caller - (char *)info.dli_fbase);
++    }
++    fprintf(stderr, "LB_ZOMBIE -[%s %s] sent to deallocated instance %p, from %s+0x%lx\n", name, sel_getName(_cmd), self, image, offset);
++    void *frames[3] = { __builtin_return_address(1), __builtin_return_address(2), __builtin_return_address(3) };
++    for (int i = 0; i < 3; i++)
++        if (dladdr(frames[i], &info) && info.dli_fname) {
++            const char *slash = strrchr(info.dli_fname, '/'), *back = strrchr(info.dli_fname, '\\');
++            fprintf(stderr, "LB_ZOMBIE   %s+0x%lx %s\n", back > slash ? back + 1 : slash ? slash + 1 : info.dli_fname,
++                    (unsigned long)((char *)frames[i] - (char *)info.dli_fbase), info.dli_sname ?: "");
++        }
++    Class zc = object_getClass(self);
++    size_t count = 12;
++    void **slots = (void **)self + 1;
++    fprintf(stderr, "LB_ZOMBIE deallocated by:\n");
++    for (size_t i = 0; i < count; i++) {
++        if (slots[i] == NULL) continue;
++        if (dladdr(slots[i], &info) && info.dli_fname) {
++            const char *slash = strrchr(info.dli_fname, '/'), *back = strrchr(info.dli_fname, 92);
++            fprintf(stderr, "LB_ZOMBIE   dealloc %s+0x%lx %s\n", back > slash ? back + 1 : slash ? slash + 1 : info.dli_fname,
++                    (unsigned long)((char *)slots[i] - (char *)info.dli_fbase), info.dli_sname ?: "");
++        } else break;
++    }
++    (void)zc;
++    fflush(stderr);
++    __builtin_trap();
++}
++static void LBZombieInitialize(id self, SEL _cmd) { }
++static id LBZombieRetain(id self, SEL _cmd) { LBZombieReport(self, _cmd, __builtin_return_address(0)); return self; }
++static void LBZombieRelease(id self, SEL _cmd) { LBZombieReport(self, _cmd, __builtin_return_address(0)); }
++static id LBZombieForward(id self, SEL _cmd, SEL sel) { LBZombieReport(self, sel, __builtin_return_address(0)); return nil; }
++static Class LBZombieClassFor(Class original) {
++    char name[512];
++    snprintf(name, sizeof name, "LBZombie_%s", class_getName(original));
++    Class zombie = objc_getClass(name);
++    if (zombie != Nil) return zombie;
++    zombie = objc_allocateClassPair(Nil, name, 0);
++    if (zombie == Nil) return objc_getClass(name);
++    class_addMethod(zombie, @selector(retain), (IMP)LBZombieRetain, "@@:");
++    class_addMethod(zombie, @selector(release), (IMP)LBZombieRelease, "v@:");
++    class_addMethod(zombie, @selector(autorelease), (IMP)LBZombieRetain, "@@:");
++    class_addMethod(zombie, @selector(forwardingTargetForSelector:), (IMP)LBZombieForward, "@@::");
++    class_addMethod(object_getClass(zombie), @selector(initialize), (IMP)LBZombieInitialize, "v@:");
++    objc_registerClassPair(zombie);
++    return zombie;
++}
++static void LBZombieDealloc(id self, SEL _cmd) {
++    Class original = object_getClass(self);
++    size_t size = class_getInstanceSize(original);
++    objc_destructInstance(self);
++    object_setClass(self, LBZombieClassFor(original));
++    // The frames that led to the deallocation are kept in the zombie's own bytes (after isa), as many as fit.
++    void **slots = (void **)self + 1;
++    size_t count = size > 8 ? (size - 8) / 8 : 0;
++    if (count > 12) count = 12;
++    void **frame = (void **)__builtin_frame_address(0);
++    for (size_t i = 0; i < count; i++) {
++        if (frame == NULL || ((uintptr_t)frame & 7) != 0) { slots[i] = NULL; continue; }
++        slots[i] = frame[1];
++        void **next = (void **)frame[0];
++        frame = next > frame ? next : NULL;
++    }
++}
++__attribute__((constructor)) static void LBInstallZombies(void) {
++    if (getenv("LB_ZOMBIE") == NULL) return;
++    Method dealloc = class_getInstanceMethod([NSObject class], @selector(dealloc));
++    if (dealloc != NULL) {
++        method_setImplementation(dealloc, (IMP)LBZombieDealloc);
++        fprintf(stderr, "LB_ZOMBIE enabled: deallocated objects are kept as zombies\n");
++    }
++}

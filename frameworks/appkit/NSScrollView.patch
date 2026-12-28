@@ -1,0 +1,24 @@
+--- a/NSScrollView.m
++++ b/NSScrollView.m
+@@ -1403,8 +1403,10 @@
+             NSRect clipRect = [_clipView bounds];
+             CGFloat heightDiff = docRect.size.height - clipRect.size.height;
+             CGFloat widthDiff = docRect.size.width - clipRect.size.width;
+-
+-            if (heightDiff <= 0) {
++            // LogicBridge: less than half a point is rounding, not something to scroll to (a list 169.016 points wide in 169).
++            const CGFloat LBScrollableSize = 0.5;
++
++            if (heightDiff < LBScrollableSize) {
+                 [_verticalScroller setEnabled: NO];
+                 [_verticalScroller setHidden: NS_EXTRA(NSScrollView, self)->_autohidesScrollers];
+             } else {
+@@ -1424,7 +1426,7 @@
+                                                   docRect.size.height];
+             }
+ 
+-            if (widthDiff <= 0) {
++            if (widthDiff < LBScrollableSize) {
+                 [_horizontalScroller setEnabled: NO];
+                 [_horizontalScroller setHidden: NS_EXTRA(NSScrollView, self)->_autohidesScrollers];
+             } else {

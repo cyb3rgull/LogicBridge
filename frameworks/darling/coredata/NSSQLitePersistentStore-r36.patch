@@ -1,0 +1,144 @@
+--- a/NSSQLitePersistentStore.m
++++ b/darling-cocotron/CoreData/NSSQLitePersistentStore.m
+@@ -8,11 +8,41 @@
+ #include <limits.h>
+ #include <math.h>
+ #include <sys/stat.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+-static BOOL storeError(NSError **error, NSInteger code) {
++static BOOL storeErrorAt(NSError **error, NSInteger code, int line) {
++    // LogicBridge diagnostic (LB_TRACE_COREDATA): which check refused a store.
++    if (getenv("LB_TRACE_COREDATA")) fprintf(stderr, "LB_COREDATA SQLite store error %ld at NSSQLitePersistentStore.m:%d\n", (long)code, line);
+     if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:code userInfo:nil];
+     return NO;
+ }
++#define storeError(error, code) storeErrorAt((error), (code), __LINE__)
++
++// LogicBridge: NSUUIDAttributeType (macOS 10.13), not in the header here.
++#define LBUUIDAttributeType ((NSAttributeType)1100)
++
++@interface NSEntityDescription (LBKind)
++- (BOOL)_isKindOfEntity:(NSEntityDescription *)other;
++@end
++
++// A transformable value is kept as the data its value transformer makes of it: the named transformer, else keyed
++// archiving (the default of Core Data, NSKeyedUnarchiveFromDataTransformerName and its secure variant).
++static NSValueTransformer *valueTransformerFor(NSAttributeDescription *attribute) {
++    NSString *name = [attribute valueTransformerName];
++    if ([name length] == 0 || [name isEqual:@"NSKeyedUnarchiveFromData"] || [name isEqual:@"NSSecureUnarchiveFromData"]) return nil;
++    return [NSValueTransformer valueTransformerForName:name];
++}
++static NSData *dataFromTransformed(NSAttributeDescription *attribute, id value) {
++    NSValueTransformer *transformer = valueTransformerFor(attribute);
++    if (transformer) return [transformer transformedValue:value];
++    @try { return [NSKeyedArchiver archivedDataWithRootObject:value]; } @catch (NSException *e) { return nil; }
++}
++static id transformedFromData(NSAttributeDescription *attribute, NSData *data) {
++    NSValueTransformer *transformer = valueTransformerFor(attribute);
++    if (transformer) return [transformer reverseTransformedValue:data];
++    @try { return [NSKeyedUnarchiver unarchiveObjectWithData:data]; } @catch (NSException *e) { return nil; }
++}
+ 
+ static NSString *columnString(sqlite3_stmt *statement, int column) {
+     const void *bytes = sqlite3_column_blob(statement, column);
+@@ -103,7 +133,9 @@
+     NSArray *names = [[[NSDictionary dictionaryWithObjects:entities forKeys:[entities valueForKey:@"name"]] allKeys] sortedArrayUsingSelector:@selector(compare:)];
+     for (NSString *name in names) {
+         NSEntityDescription *entity = [[model entitiesByName] objectForKey:name];
+-        if ([entity isAbstract] || [entity superentity] || [[entity subentities] count]) return storeError(error, NSPersistentStoreIncompatibleSchemaError);
++        if (getenv("LB_TRACE_COREDATA")) fprintf(stderr, "LB_COREDATA entity %s abstract=%d super=%s subs=%lu\n", [name UTF8String], [entity isAbstract], [[[entity superentity] name] UTF8String] ?: "-", (unsigned long)[[entity subentities] count]);
++        // LogicBridge: entity inheritance is allowed. A row records its concrete entity; an abstract entity has no
++        // rows of its own, and fetches that include subentities are resolved by the context.
+         NSMutableArray *properties = [NSMutableArray array];
+         for (NSString *key in [[[entity propertiesByName] allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+             NSPropertyDescription *property = [[entity propertiesByName] objectForKey:key];
+@@ -113,8 +145,13 @@
+                 switch (type) {
+                     case NSStringAttributeType: case NSInteger16AttributeType: case NSInteger32AttributeType: case NSInteger64AttributeType:
+                     case NSBooleanAttributeType: case NSFloatAttributeType: case NSDoubleAttributeType: case NSDateAttributeType:
+-                    case NSBinaryDataAttributeType: case NSURIAttributeType: break;
+-                    default: return storeError(error, NSPersistentStoreIncompatibleSchemaError);
++                    case NSBinaryDataAttributeType: case NSURIAttributeType:
++                    // LogicBridge: decimals and UUIDs are kept as text, transformable values as archived data.
++                    case NSDecimalAttributeType: case LBUUIDAttributeType: case NSTransformableAttributeType: break;
++                    default:
++                        if ([property isTransient]) break;
++                        if (getenv("LB_TRACE_COREDATA")) fprintf(stderr, "LB_COREDATA attribute %s.%s type %lu\n", [name UTF8String], [key UTF8String], (unsigned long)type);
++                        return storeError(error, NSPersistentStoreIncompatibleSchemaError);
+                 }
+                 [item addObject:@"attribute"];
+                 [item addObject:[NSNumber numberWithUnsignedInteger:type]];
+@@ -124,12 +161,12 @@
+             } else if ([property isKindOfClass:[NSRelationshipDescription class]]) {
+                 NSRelationshipDescription *relationship = (NSRelationshipDescription *)property;
+                 NSRelationshipDescription *inverse = [relationship inverseRelationship];
+-                if (![property isOptional] || [property isTransient] || [relationship minCount] ||
+-                    [relationship deleteRule] != NSNullifyDeleteRule || !inverse ||
+-                    [inverse inverseRelationship] != relationship || ![entities containsObject:[relationship destinationEntity]] ||
+-                    [inverse destinationEntity] != entity || [relationship isToMany] == [inverse isToMany])
++                // LogicBridge: the store keeps the links of each relationship; delete rules, inverses and counts are the
++                // context's business, so any of them is accepted. Only the destination must be stored here too.
++                if ([property isTransient]) { [item addObject:@"transient-relationship"]; [properties addObject:item]; continue; }
++                if (![entities containsObject:[relationship destinationEntity]])
+                     return storeError(error, NSPersistentStoreIncompatibleSchemaError);
+-                [item addObjectsFromArray:[NSArray arrayWithObjects: @"relationship", [[relationship destinationEntity] name], [inverse name], [NSNumber numberWithUnsignedInteger:[relationship maxCount]], nil]];
++                [item addObjectsFromArray:[NSArray arrayWithObjects: @"relationship", [[relationship destinationEntity] name], [inverse name] ?: @"", [NSNumber numberWithUnsignedInteger:[relationship maxCount]], nil]];
+             } else return storeError(error, NSPersistentStoreIncompatibleSchemaError);
+             [properties addObject:item];
+         }
+@@ -179,6 +216,12 @@
+             case NSBinaryDataAttributeType: value = [NSData dataWithBytes:sqlite3_column_blob(statement, 5) length:sqlite3_column_bytes(statement, 5)]; break;
+             case NSStringAttributeType: value = columnString(statement, 5); break;
+             case NSURIAttributeType: value = [NSURL URLWithString:columnString(statement, 5)]; break;
++            case NSDecimalAttributeType: value = [NSDecimalNumber decimalNumberWithString:columnString(statement, 5)]; break;
++            case LBUUIDAttributeType: value = [[[NSUUID alloc] initWithUUIDString:columnString(statement, 5)] autorelease]; break;
++            case NSTransformableAttributeType:
++                value = transformedFromData(attribute, [NSData dataWithBytes:sqlite3_column_blob(statement, 5) length:sqlite3_column_bytes(statement, 5)]);
++                if (!value) continue; // an archived nil: no value
++                break;
+             default: break;
+         }
+         if (!value) { status = SQLITE_CORRUPT; break; }
+@@ -192,7 +235,7 @@
+         NSString *source = columnString(statement, 0), *key = columnString(statement, 1);
+         NSAtomicStoreCacheNode *node = [nodes objectForKey:source], *target = [nodes objectForKey:columnString(statement, 2)];
+         NSRelationshipDescription *relationship = [[[[node objectID] entity] relationshipsByName] objectForKey:key];
+-        if (!node || !target || !relationship || [relationship destinationEntity] != [[target objectID] entity]) { status = SQLITE_CORRUPT; break; }
++        if (!node || !target || !relationship || ![[[target objectID] entity] _isKindOfEntity:[relationship destinationEntity]]) { status = SQLITE_CORRUPT; break; }
+         NSMutableDictionary *cache = [caches objectForKey:source];
+         if ([relationship isToMany]) {
+             NSMutableSet *set = [cache objectForKey:key];
+@@ -325,6 +368,14 @@
+         case NSBinaryDataAttributeType:
+             if (![value isKindOfClass:[NSData class]]) return NO;
+             bytes = value; break;
++        case NSDecimalAttributeType:
++            if (![value isKindOfClass:[NSNumber class]]) return NO;
++            bytes = [[value stringValue] dataUsingEncoding:NSUTF8StringEncoding]; break;
++        case LBUUIDAttributeType:
++            if (![value isKindOfClass:[NSUUID class]]) return NO;
++            bytes = [[value UUIDString] dataUsingEncoding:NSUTF8StringEncoding]; break;
++        case NSTransformableAttributeType:
++            bytes = dataFromTransformed(attribute, value); break;
+         default: return NO;
+     }
+     return bytes && [bytes length] <= INT_MAX && sqlite3_bind_blob(statement, 6, [bytes length] ? [bytes bytes] : "", (int)[bytes length], SQLITE_TRANSIENT) == SQLITE_OK;
+@@ -364,6 +415,7 @@
+         if (!success) return NO;
+     }
+     for (NSRelationshipDescription *relationship in [[[object entity] relationshipsByName] allValues]) {
++        if ([relationship isTransient]) continue;
+         NSString *key = [relationship name];
+         id value = [object primitiveValueForKey:key];
+         if (!inserted && objectTrump && ![[object changedValues] objectForKey:key]) {
+@@ -376,7 +428,7 @@
+         }
+         NSSet *targets = [relationship isToMany] ? value : (value ? [NSSet setWithObject:value] : [NSSet set]);
+         for (NSManagedObjectID *target in targets) {
+-            if ([target isTemporaryID] || [target persistentStore] != self || [target entity] != [relationship destinationEntity]) return NO;
++            if ([target isTemporaryID] || [target persistentStore] != self || ![[target entity] _isKindOfEntity:[relationship destinationEntity]]) return NO;
+             statement = [self _prepare:"INSERT INTO darling_edges VALUES(?,?,?)"];
+             success = statement && bindString(statement, 1, reference) == SQLITE_OK && bindString(statement, 2, [relationship name]) == SQLITE_OK && bindString(statement, 3, rowKeyForObjectID(target)) == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE;
+             sqlite3_finalize(statement);

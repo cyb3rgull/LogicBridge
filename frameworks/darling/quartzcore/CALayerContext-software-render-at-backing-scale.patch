@@ -1,0 +1,24 @@
+--- a/QuartzCore/CALayerContext.m
++++ b/QuartzCore/CALayerContext.m
+@@ -357,7 +357,11 @@
+         return;
+     if (!isfinite(_frame.size.width) || !isfinite(_frame.size.height))
+         return;
+-    size_t width = ceil(_frame.size.width), height = ceil(_frame.size.height);
++    // The picture is in the window's pixels: the tree is drawn scaled by the backing scale factor.
++    CGFloat scale = [_subwindow respondsToSelector: @selector(backingScaleFactor)] ? [_subwindow backingScaleFactor] : 1;
++    if (!(scale > 0))
++        scale = 1;
++    size_t width = ceil(_frame.size.width * scale - 0.001), height = ceil(_frame.size.height * scale - 0.001);
+     if (width == 0 || height == 0 || width > 16384 || height > 16384)
+         return;
+ 
+@@ -384,6 +388,8 @@
+     }
+     CGContextSaveGState(context);
+     CGContextClearRect(context, CGRectMake(0, 0, width, height));
++    if (scale != 1)
++        CGContextScaleCTM(context, scale, scale);
+     [_renderer _renderInSoftwareContext: context];
+     CGContextRestoreGState(context);
+     id surface = [(id) context respondsToSelector: @selector(surface)] ? [(id) context surface] : nil;

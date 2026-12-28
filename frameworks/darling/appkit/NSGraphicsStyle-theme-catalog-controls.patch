@@ -1,0 +1,140 @@
+--- a/NSGraphicsStyle.m
++++ NSInterfacePart/NSGraphicsStyle.m
+@@ -38,6 +38,100 @@
+     return [name isEqualToString: NSAppearanceNameDarkAqua];
+ }
+ 
++
++// ---- LogicBridge: controls drawn from an application's appearance catalog (CoreUI theme renditions) ----
++// When the view's effective appearance is an application's own (NSAppearance with a .car file, e.g. Logic's
++// MALogicAppearance) and that file holds a rendition for the control, the control is drawn from it; otherwise the
++// built-in drawing below applies. Element numbers are CoreUI's; which control an element is was read off the decoded
++// artwork of MALogicAppearance.car (1 check box, 2 radio button, 3 push button), the meaning of size (0 regular,
++// 1 small, 2 mini, 3 large), state (0 normal, 2 pressed, 4 disabled), value (0 off, 1 on, 2 mixed) and
++// presentationState (0 active, 1 inactive window) likewise. [INFERRED from the artwork; not checked against CoreUI.]
++#import <AppKit/NSBitmapImageRep.h>
++#import "NSAssetCatalog.h"
++@interface NSAppearance (LBCatalogPath)
++- (NSString *) _catalogPath;
++@end
++@interface NSAssetCatalog (LBTheme)
+++ (NSAssetCatalog *) _catalogAtPath: (NSString *) path;
++- (NSDictionary *) _themeRenditionWithElement: (unsigned) element part: (unsigned) part size: (unsigned) size
++                                    direction: (unsigned) direction value: (unsigned) value dimension1: (unsigned) dimension1
++                                        state: (unsigned) state presentationState: (unsigned) presentationState
++                                        scale: (unsigned) scale;
++@end
++
++static NSDictionary *LBThemeRendition(NSView *view, unsigned element, unsigned part, NSControlSize controlSize, unsigned state,
++                                      unsigned value, BOOL active) {
++    static int disabled = -1;
++    if (disabled < 0)
++        disabled = getenv("LB_NO_THEME_CATALOG") != NULL;
++    if (disabled || view == nil)
++        return nil;
++    NSAppearance *appearance = [view effectiveAppearance];
++    NSString *path = [appearance respondsToSelector: @selector(_catalogPath)] ? [appearance _catalogPath] : nil;
++    static int trace = -1;
++    if (trace < 0)
++        trace = getenv("LB_TRACE_THEME") != NULL;
++    if (trace)
++        fprintf(stderr, "LB_THEME element %u for %s in window \"%s\": appearance %s catalog %s\n", element, object_getClassName(view),
++                [[[view window] title] UTF8String] ?: "", [[appearance name] UTF8String] ?: "?", [[path lastPathComponent] UTF8String] ?: "none");
++    if (path == nil)
++        return nil;
++    NSAssetCatalog *catalog = [NSAssetCatalog _catalogAtPath: path];
++    unsigned size = controlSize == NSSmallControlSize ? 1 : controlSize == NSMiniControlSize ? 2 : (int) controlSize == 3 ? 3 : 0;
++    // The exact rendition first, then without the inactive-window variant, then the normal state.
++    unsigned tries[3][2] = {{state, active ? 0 : 1}, {state, 0}, {0, 0}};
++    for (int i = 0; i < 3; i++) {
++        NSDictionary *found = [catalog _themeRenditionWithElement: element part: part size: size direction: 0 value: value
++                                                       dimension1: 0 state: tries[i][0] presentationState: tries[i][1] scale: 1];
++        if (found != nil)
++            return found;
++    }
++    return nil;
++}
++
++// A one-part rendition with its body (the bitmap less its margins) centred on `body`.
++static void LBThemeDrawCentered(NSDictionary *rendition, NSRect body) {
++    NSBitmapImageRep *rep = [rendition objectForKey: @"rep"];
++    NSSize size = [rep size];
++    NSRect inset = [[rendition objectForKey: @"inset"] rectValue]; // x left, y bottom, width right, height top
++    BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++    CGFloat bodyWidth = size.width - inset.origin.x - inset.size.width, bodyHeight = size.height - inset.origin.y - inset.size.height;
++    NSRect target = NSMakeRect(floor(NSMidX(body) - bodyWidth / 2) - inset.origin.x,
++                               floor(NSMidY(body) - bodyHeight / 2) - (flipped ? inset.size.height : inset.origin.y),
++                               size.width, size.height);
++    [rep drawInRect: target fromRect: NSZeroRect operation: NSCompositeSourceOver fraction: 1.0 respectFlipped: YES hints: nil];
++}
++
++// A three-part horizontal rendition stretched over the width of `body`: the end parts keep their width, the middle
++// part fills between them; the height is the artwork's, centred on the body.
++static BOOL LBThemeDrawThreePartHorizontal(NSDictionary *rendition, NSRect body) {
++    NSBitmapImageRep *rep = [rendition objectForKey: @"rep"];
++    NSArray *slices = [rendition objectForKey: @"slices"];
++    if ([slices count] != 3)
++        return NO;
++    NSSize size = [rep size];
++    NSRect inset = [[rendition objectForKey: @"inset"] rectValue];
++    BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++    NSRect left = [[slices objectAtIndex: 0] rectValue], middle = [[slices objectAtIndex: 1] rectValue],
++           right = [[slices objectAtIndex: 2] rectValue];
++    CGFloat bodyHeight = size.height - inset.origin.y - inset.size.height;
++    CGFloat y = floor(NSMidY(body) - bodyHeight / 2) - (flipped ? inset.size.height : inset.origin.y);
++    CGFloat x0 = NSMinX(body) - inset.origin.x, x1 = NSMaxX(body) + inset.size.width;
++    if (x1 - x0 < left.size.width + right.size.width)
++        return NO;
++    NSRect targets[3] = {NSMakeRect(x0, y, left.size.width, size.height),
++                         NSMakeRect(x0 + left.size.width, y, x1 - x0 - left.size.width - right.size.width, size.height),
++                         NSMakeRect(x1 - right.size.width, y, right.size.width, size.height)};
++    NSRect sources[3] = {left, middle, right};
++    for (int i = 0; i < 3; i++)
++        if (targets[i].size.width > 0 && sources[i].size.width > 0)
++            [rep drawInRect: targets[i] fromRect: sources[i] operation: NSCompositeSourceOver fraction: 1.0 respectFlipped: YES
++                      hints: nil];
++    return YES;
++}
++
++static NSRect NSAquaToggleBoxRect(NSRect rect, BOOL radio, NSControlSize controlSize);
++
+ @implementation NSGraphicsStyle
+ 
+ static NSDictionary *sNormalMenuTextAttributes = nil;
+@@ -1738,6 +1832,12 @@
+                      active: (BOOL) active
+                 controlSize: (NSControlSize) controlSize
+ {
++    NSDictionary *themed = LBThemeRendition(_view, 1, 0, controlSize, !enabled ? 4 : highlighted ? 2 : 0,
++                                            state == NSOnState ? 1 : state == NSMixedState ? 2 : 0, active);
++    if (themed != nil) {
++        LBThemeDrawCentered(themed, NSAquaToggleBoxRect(rect, NO, controlSize));
++        return;
++    }
+     NSAquaDrawToggle(rect, NO, state, highlighted, enabled, active, controlSize);
+ }
+ 
+@@ -1748,6 +1848,12 @@
+                         active: (BOOL) active
+                    controlSize: (NSControlSize) controlSize
+ {
++    NSDictionary *themed = LBThemeRendition(_view, 2, 0, controlSize, !enabled ? 4 : highlighted ? 2 : 0,
++                                            state == NSOnState ? 1 : state == NSMixedState ? 2 : 0, active);
++    if (themed != nil) {
++        LBThemeDrawCentered(themed, NSAquaToggleBoxRect(rect, YES, controlSize));
++        return;
++    }
+     NSAquaDrawToggle(rect, YES, state, highlighted, enabled, active, controlSize);
+ }
+ 
+@@ -1775,6 +1881,10 @@
+                       enabled: (BOOL) enabled
+                        active: (BOOL) active
+ {
++    NSDictionary *themed = LBThemeRendition(_view, 3, 0, NSRegularControlSize, !enabled ? 4 : pressed ? 2 : 0,
++                                            defaulted && enabled ? 1 : 0, active);
++    if (themed != nil && LBThemeDrawThreePartHorizontal(themed, rect))
++        return;
+     CGContextRef ctx = [[NSGraphicsContext currentContext] graphicsPort];
+     NSRect body = NSMakeRect(NSMinX(rect), NSMinY(rect) + 1, NSWidth(rect), NSHeight(rect) - 1);
+     CGFloat radius = MIN(4.5, NSHeight(body) / 4.5);

@@ -1,0 +1,17 @@
+--- /tmp/NSStoryboard.m.orig
++++ NSStoryboard.m
+@@ -206,6 +206,14 @@
+     if (controller == nil)
+         [NSException raise: NSInternalInconsistencyException
+                     format: @"Storyboard scene %@ has no top-level controller", nibName];
++    // LogicBridge: a window controller of a scene gets its window through the scene nib's outlet, not through
++    // -loadWindow, so -window never ran the load callbacks. macOS sends them for storyboard window controllers as well
++    // (Logic's New Project dialog registers its observers and button actions in -windowDidLoad). Order and timing
++    // (after the scene's objects are connected) follow the nib-based case; not verified against a Mac.
++    if ([controller isKindOfClass: [NSWindowController class]] && [controller isWindowLoaded]) {
++        [controller windowWillLoad];
++        [controller windowDidLoad];
++    }
+     return controller;
+ }
+ 

@@ -1,0 +1,55 @@
+--- a/NSGraphicsStyle.m
++++ b/darling-cocotron/AppKit/NSInterfacePart/NSGraphicsStyle.m
+@@ -28,11 +28,25 @@
+ #import <AppKit/NSInterfacePartDisabledAttributedString.h>
+ #import <AppKit/NSAppearance.h>
+ #import <AppKit/NSWindow.h>
++#import <AppKit/NSApplication.h>
+ 
+ /* Whether the control being drawn takes the dark look: the drawing appearance (set from the view's effective
+    appearance while it displays) is DarkAqua or one derived from it. */
++@interface NSAppearance (LBCatalogPathForDark)
++- (NSString *) _catalogPath;
++@end
+ static BOOL NSAquaDrawsDark(void) {
+-    NSAppearanceName name = [[NSAppearance currentDrawingAppearance]
++    NSAppearance *appearance = [NSAppearance currentDrawingAppearance];
++    // LogicBridge: an application's own appearance (one read from its .car file, e.g. Logic's MAGarageBand for the
++    // library) supplies artwork and colors but no light or dark family of its own; controls it has no artwork for take
++    // the look of the system appearance the application runs in. [INFERRED from Logic on a dark Mac, where these
++    // controls are dark; not checked against AppKit's code.]
++    if ([appearance respondsToSelector: @selector(_catalogPath)] && [appearance _catalogPath] != nil) {
++        NSAppearance *app = [NSApp effectiveAppearance];
++        if (app != nil && app != appearance && [app _catalogPath] == nil)
++            appearance = app;
++    }
++    NSAppearanceName name = [appearance
+         bestMatchFromAppearancesWithNames: [NSArray arrayWithObjects: NSAppearanceNameAqua, NSAppearanceNameDarkAqua, nil]];
+ 
+     return [name isEqualToString: NSAppearanceNameDarkAqua];
+@@ -2231,10 +2245,14 @@
+                                                             yRadius: radius - 0.5];
+ 
+     // the edge is a translucent line over the background, so the white stops inside it
+-    [[NSColor whiteColor] setFill];
++    // LogicBridge: in the dark look the field is a light veil over the dark background with a faint light edge.
++    // [ASSUMPTION: alpha values chosen from the look of macOS dark search fields, not measured; to be replaced by
++    // measured values or system artwork.]
++    BOOL dark = NSAquaDrawsDark();
++    [(dark ? [NSColor colorWithCalibratedWhite: 1 alpha: 0.1] : [NSColor whiteColor]) setFill];
+     [[NSBezierPath bezierPathWithRoundedRect: NSInsetRect(rect, 1, 1) xRadius: MAX(radius - 1, 0)
+                                      yRadius: MAX(radius - 1, 0)] fill];
+-    [[NSColor colorWithCalibratedWhite: 0 alpha: enabled ? 0.2 : 0.1] setStroke];
++    [[NSColor colorWithCalibratedWhite: dark ? 1 : 0 alpha: (enabled ? 0.2 : 0.1) * (dark ? 0.6 : 1)] setStroke];
+     [outline setLineWidth: 1];
+     [outline stroke];
+ }
+@@ -2260,7 +2278,7 @@
+     NSBezierPath *handle = [NSBezierPath bezierPath];
+     CGFloat start = (r + 0.5) * M_SQRT1_2, end = reach[index] * M_SQRT1_2;
+ 
+-    [[NSColor colorWithCalibratedWhite: 0 alpha: 0.7] setStroke];
++    [[NSColor colorWithCalibratedWhite: NSAquaDrawsDark() ? 1 : 0 alpha: 0.7] setStroke];
+     [glass setLineWidth: 1];
+     [glass stroke];
+     [handle moveToPoint: NSMakePoint(center.x + start, center.y + down * start)];

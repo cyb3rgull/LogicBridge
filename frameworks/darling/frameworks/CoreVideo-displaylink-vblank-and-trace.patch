@@ -1,0 +1,95 @@
+--- a/CVDisplayLink.mm
++++ CVDisplayLink.mm
+@@ -25,6 +25,13 @@
+ // video time, in nanoseconds of the same clock.
+ 
+ static const double kDefaultRefreshRate = 60.0;
++
++// LogicBridge: the Windows host blocks until the primary display's next vertical blank (IDXGIOutput::WaitForVBlank),
++// so the link ticks in phase with the monitor, as a macOS display link does. LB_DISPLAYLINK_TIMER=1 keeps the
++// timer-only pacing. Returns 0, or -1 when no output can be waited on.
++extern "C" int lbws_wait_vblank(void) __attribute__((weak_import));
++extern "C" uint32_t lbws_current_thread_id(void) __attribute__((weak_import));
++extern "C" void lbsys_sample_thread(uint32_t id) __attribute__((weak_import));
+ static const int32_t kVideoTimeScale = 1000000000;
+ 
+ struct LinkState
+@@ -178,6 +185,30 @@
+ 			state->measuredPeriodTicks = 0;
+ 			continue;
+ 		}
++		static int useVblank = -1;
++		if (useVblank < 0)
++			useVblank = lbws_wait_vblank != NULL && getenv("LB_DISPLAYLINK_TIMER") == NULL;
++		if (useVblank > 0 && !state->inCallback)
++		{
++			pthread_mutex_unlock(&state->lock);
++			uint64_t before = mach_absolute_time();
++			int waited = lbws_wait_vblank();
++			uint64_t after = mach_absolute_time();
++			pthread_mutex_lock(&state->lock);
++			if (waited != 0)
++				useVblank = 0;
++			else if (ticksToNanos(after - before) < 200000 && state->lastCallback != 0 &&
++			         after - state->lastCallback < state->periodTicks / 2)
++			{
++				// Returned at once although the last frame is recent: no vertical blank to wait for (display off).
++				// Fall back to the timer for this frame.
++				waitUntil(state, state->lastCallback + state->periodTicks);
++				continue;
++			}
++			if (!state->running || state->generation != start.generation || state->paused)
++				continue;
++			deadline = mach_absolute_time();
++		}
+ 		uint64_t now = mach_absolute_time();
+ 		if (now < deadline)
+ 		{
+@@ -230,6 +261,47 @@
+ 		}
+ 		if (handler)
+ 			Block_release(handler);
++		{
++			// LogicBridge diagnostic (LB_TRACE_DISPLAYLINK=1): every 120 callbacks, the mean and largest interval
++			// between callback starts and the mean and largest callback duration, in milliseconds.
++			static int traceDL = -1;
++			if (traceDL < 0) traceDL = getenv("LB_TRACE_DISPLAYLINK") != NULL;
++			if (traceDL)
++			{
++				static __thread uint64_t lastStart, n;
++				static __thread double sumI, maxI, sumD, maxD;
++				uint64_t end = mach_absolute_time();
++				double interval = lastStart ? (double) ticksToNanos(now - lastStart) / 1e6 : 0;
++				double duration = (double) ticksToNanos(end - now) / 1e6;
++				lastStart = now;
++				if (interval > 0) { sumI += interval; if (interval > maxI) maxI = interval; }
++				sumD += duration; if (duration > maxD) maxD = duration;
++				// LB_SAMPLE_DISPLAYLINK=1: the first link thread with a callback over 5 ms becomes the thread the
++				// sampling profiler (LB_SAMPLE_MAIN) samples, by its Windows thread id in LB_SAMPLE_THREAD.
++				static int sampleDL = -1;
++				if (sampleDL < 0) sampleDL = getenv("LB_SAMPLE_DISPLAYLINK") != NULL;
++				if (sampleDL && duration > 5 && getenv("LB_SAMPLE_THREAD") == NULL)
++				{
++					uint64_t tid = lbws_current_thread_id != NULL ? lbws_current_thread_id() : 0;
++					int r = tid != 0 ? 0 : -1;
++					static int told;
++					if (!told++) fprintf(stderr, "LB_DISPLAYLINK slow callback %.2f ms, thread id %llu (%d)\n", duration, (unsigned long long) tid, r);
++					if (r == 0 && tid != 0)
++					{
++						char value[32]; snprintf(value, sizeof value, "%llu", (unsigned long long) tid);
++						setenv("LB_SAMPLE_THREAD", value, 1);
++						if (lbsys_sample_thread != NULL) lbsys_sample_thread((uint32_t) tid);
++						fprintf(stderr, "LB_DISPLAYLINK sampling thread %s (link=%p, callback %.2f ms)\n", value, (void*) link, duration);
++					}
++				}
++				if (++n == 120)
++				{
++					fprintf(stderr, "LB_DISPLAYLINK link=%p interval avg=%.2f max=%.2f callback avg=%.2f max=%.2f ms\n", (void*) link,
++						sumI / 119, maxI, sumD / 120, maxD);
++					n = 0; sumI = maxI = sumD = maxD = 0;
++				}
++			}
++		}
+ 
+ 		pthread_mutex_lock(&state->lock);
+ 		state->inCallback = false;

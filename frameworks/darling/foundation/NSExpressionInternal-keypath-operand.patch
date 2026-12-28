@@ -1,0 +1,11 @@
+--- a/NSExpressionInternal.h
++++ b/darling-foundation/src/NSExpressionInternal.h
+@@ -69,6 +69,8 @@
+ 
+ @interface NSKeyPathExpression : NSFunctionExpression
+ - (id)initWithKeyPath:(NSExpression *)keyPath;
++- (id)initWithOperand:(id)operand andKeyPath:(id)keyPath;
++- (NSExpression *)pathExpression;
+ @end
+ 
+ @interface NSKeyPathSpecifierExpression : NSExpression

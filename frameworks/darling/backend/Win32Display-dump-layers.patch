@@ -1,0 +1,31 @@
+--- a/Win32Display.m
++++ $LOGICBRIDGE/outputs/LogicBridge/darling/backend/Win32Display.m
+@@ -1333,8 +1333,28 @@
+ }
+ // LogicBridge diagnostic (LB_DUMP_VIEWS=<seconds>): after that many seconds print every window's view tree
+ // (class, frame, hidden, layer) so that missing content can be told apart from content that is not drawn.
++// LB_DUMP_LAYERS=<view class substring>: below such views also the layer tree (class, frame, hidden, opacity,
++// contents, delegate), at most 400 layers per view.
++static int LBLayerBudget;
++static void LBDumpLayer(CALayer *layer, int depth)
++{
++    if (layer == nil || LBLayerBudget-- <= 0) return;
++    id contents = [layer contents];
++    fprintf(stderr, "LB_LAYER %*s%s frame=%s%s opacity=%.2f contents=%s delegate=%s sublayers=%lu\n", depth * 2, "",
++            class_getName([layer class]), [NSStringFromRect(NSRectFromCGRect([layer frame])) UTF8String], [layer isHidden] ? " hidden" : "",
++            [layer opacity], contents ? class_getName(object_getClass(contents)) : "-", class_getName([[layer delegate] class]),
++            (unsigned long) [[layer sublayers] count]);
++    for (CALayer *sub in [layer sublayers]) LBDumpLayer(sub, depth + 1);
++}
+ static void LBDumpView(NSView *view, int depth)
+ {
++    {
++        const char *want = getenv("LB_DUMP_LAYERS");
++        if (want != NULL && strstr(class_getName([view class]), want) != NULL && [view layer] != nil) {
++            LBLayerBudget = 400;
++            LBDumpLayer([view layer], depth + 1);
++        }
++    }
+     CALayer *layer = [view respondsToSelector:@selector(layer)] ? [view layer] : nil;
+     NSString *extra = @"";
+     if ([view respondsToSelector:@selector(title)]) extra = [NSString stringWithFormat:@" title=\"%@\"", [(id)view title]];

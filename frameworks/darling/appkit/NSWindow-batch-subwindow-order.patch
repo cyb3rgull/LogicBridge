@@ -1,0 +1,38 @@
+--- a/AppKit/NSWindow.m
++++ b/AppKit/NSWindow.m
+@@ -3291,6 +3291,7 @@
+     NS_EXTRA(NSWindow, self)->_viewsNeedDisplay = viewsNeedDisplay;
+ }
+ 
++static char lbPendingSubwindowOrder;
+ - (void) disableFlushWindow {
+     NS_EXTRA(NSWindow, self)->_flushDisabled++;
+     [_platformWindow disableFlushWindow];
+@@ -3298,6 +3299,13 @@
+ 
+ - (void) enableFlushWindow {
+     NS_EXTRA(NSWindow, self)->_flushDisabled--;
++    // Resolve the final view order once, before the outermost flush resumes.
++    // The platform still has its flush disabled while we update the surfaces.
++    if (NS_EXTRA(NSWindow, self)->_flushDisabled == 0 &&
++        objc_getAssociatedObject(self, &lbPendingSubwindowOrder)) {
++        objc_setAssociatedObject(self, &lbPendingSubwindowOrder, nil, OBJC_ASSOCIATION_ASSIGN);
++        [self _restackSubWindows];
++    }
+     [_platformWindow enableFlushWindow];
+ }
+ 
+@@ -5923,6 +5931,13 @@
+ }
+ 
+ - (void) _restackSubWindows {
++    // Layer contexts can be added in batches (for example during table
++    // drawing). No intermediate order is presented within a disabled flush.
++    if (NS_EXTRA(NSWindow, self)->_flushDisabled > 0) {
++        if (!objc_getAssociatedObject(self, &lbPendingSubwindowOrder))
++            objc_setAssociatedObject(self, &lbPendingSubwindowOrder, self, OBJC_ASSOCIATION_ASSIGN);
++        return;
++    }
+     NSMutableArray *subwindows = [NSMutableArray array];
+ 
+     if ([self contentView] == nil)

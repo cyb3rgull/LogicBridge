@@ -1,0 +1,42 @@
+diff --git a/AppKit/NSDisplay.m b/AppKit/NSDisplay.m
+index 41de75b..462c81d 100644
+--- a/AppKit/NSDisplay.m
++++ b/AppKit/NSDisplay.m
+@@ -201,6 +201,17 @@ static void displaysReconfigured(CGDirectDisplayID display, CGDisplayChangeSumma
+         }
+     }
+ 
++    // LogicBridge: a backend linked into AppKit itself (the Win32 one; the loader of this platform
++    // does not share its images with bundles it dlopens).
++    Class builtin = NSClassFromString(@"Win32Display");
++    if (builtin != nil) {
++        NSDisplay *display = [[builtin alloc] init];
++        if (display != nil) {
++            [backends release];
++            return display;
++        }
++    }
++
+     // None of the backends can be used.
+     NSArray *available = [[backends copy] autorelease];
+     [backends release];
+diff --git a/CoreGraphics/CGS.m b/CoreGraphics/CGS.m
+index c251fb8..b37bb61 100644
+--- a/CoreGraphics/CGS.m
++++ b/CoreGraphics/CGS.m
+@@ -150,6 +150,15 @@ static void _CGSLoadBackend(void)
+ 		}
+ 	}
+ 	[backends release];
++
++	// LogicBridge: a backend linked into CoreGraphics itself (the Win32 one; the loader of this
++	// platform does not share its images with bundles it dlopens).
++	if (g_backendClass == nil)
++	{
++		Class builtin = NSClassFromString(@"CGSConnectionWin32");
++		if (builtin != nil && [builtin isAvailable])
++			g_backendClass = builtin;
++	}
+ }
+ 
+ static void _CGSLoadBackendOnce(void)

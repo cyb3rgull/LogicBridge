@@ -1,0 +1,272 @@
+--- a/NSStackView.m
++++ b/NSStackView.m
+@@ -717,12 +717,22 @@
+ - (StackSize) _naturalSizeOfEntry: (NSStackViewEntry *) entry {
+     NSSize intrinsic = [entry->view intrinsicContentSize];
+     NSSize frame = [entry->view frame].size;
+-    CGFloat width, height;
+ 
+     if (!NSEqualSizes(frame, entry->assignedSize))
+         entry->naturalSize = entry->assignedSize = frame;
+-    width = intrinsic.width != NSViewNoIntrinsicMetric ? intrinsic.width : entry->naturalSize.width;
+-    height = intrinsic.height != NSViewNoIntrinsicMetric ? intrinsic.height : entry->naturalSize.height;
++    return [self _sizeOfEntry: entry natural: entry->naturalSize intrinsic: intrinsic];
++}
++
++// The same without remembering anything: the baselines are asked for in the middle of an arrangement too.
++- (StackSize) _presentSizeOfEntry: (NSStackViewEntry *) entry {
++    NSSize frame = [entry->view frame].size;
++    return [self _sizeOfEntry: entry natural: NSEqualSizes(frame, entry->assignedSize) ? entry->naturalSize : frame intrinsic: [entry->view intrinsicContentSize]];
++}
++
++- (StackSize) _sizeOfEntry: (NSStackViewEntry *) entry natural: (NSSize) natural intrinsic: (NSSize) intrinsic {
++    CGFloat width, height;
++    width = intrinsic.width != NSViewNoIntrinsicMetric ? intrinsic.width : natural.width;
++    height = intrinsic.height != NSViewNoIntrinsicMetric ? intrinsic.height : natural.height;
+ 
+     return [self _isVertical] ? (StackSize) { height, width } : (StackSize) { width, height };
+ }
+@@ -820,6 +830,7 @@
+     return fit;
+ }
+ 
++static CGFloat largestOffset(NSArray *entries, BOOL first);
+ - (NSSize) intrinsicContentSize {
+     // A stack view that arranges its views with constraints has no intrinsic
+     // size of its own; its constraints size it.
+@@ -832,6 +843,15 @@
+ 
+     for (i = 0; i < count; i++)
+         cross = MAX(cross, [self _naturalSizeOfEntry: [attached objectAtIndex: i]].cross);
++    if (![self _isVertical] && (_alignment == NSLayoutAttributeFirstBaseline || _alignment == NSLayoutAttributeBaseline)) {
++        // Views moved to a common baseline reach further than the tallest of them.
++        BOOL first = _alignment == NSLayoutAttributeFirstBaseline;
++        CGFloat baseline = largestOffset(attached, first);
++        for (i = 0; i < count; i++) {
++            NSView *view = ((NSStackViewEntry *) [attached objectAtIndex: i])->view;
++            cross = MAX(cross, baseline - (first ? [view firstBaselineOffsetFromTop] : [view lastBaselineOffsetFromBottom]) + [self _presentSizeOfEntry: [attached objectAtIndex: i]].cross);
++        }
++    }
+     if ([self _isVertical])
+         return NSMakeSize(cross + _edgeInsets.left + _edgeInsets.right, main);
+     return NSMakeSize(main, cross + _edgeInsets.top + _edgeInsets.bottom);
+@@ -1037,6 +1057,67 @@
+ }
+ 
+ // Every change to the stack view's views or settings ends here.
++// LogicBridge: the baselines. In a row whose views are aligned by a baseline that baseline is below the top by the largest share a view has above it (its view
++// touches the top); a row aligned otherwise and a column have those of their first view and, for the last baseline, of the last one.
++// (Logic's settings: numbers with a unit, "Snap Offset", stood below their title.)
++static CGFloat largestOffset(NSArray *entries, BOOL first) {
++    CGFloat largest = 0;
++    for (NSStackViewEntry *entry in entries)
++        largest = MAX(largest, first ? [entry->view firstBaselineOffsetFromTop] : [entry->view lastBaselineOffsetFromBottom]);
++    return largest;
++}
++
++- (CGFloat) firstBaselineOffsetFromTop {
++    NSArray *attached = [self _attachedEntries];
++    if ([attached count] == 0)
++        return [super firstBaselineOffsetFromTop];
++    NSStackViewEntry *first = [attached objectAtIndex: 0];
++    CGFloat offset = [first->view firstBaselineOffsetFromTop];
++    if (![self _isVertical]) {
++        NSLayoutAttribute alignment = [self alignment];
++        if (alignment == NSLayoutAttributeFirstBaseline)
++            offset = largestOffset(attached, YES);
++        else if (alignment != NSLayoutAttributeTop) {
++            CGFloat tallest = 0;
++            for (NSStackViewEntry *entry in attached)
++                tallest = MAX(tallest, [self _presentSizeOfEntry: entry].cross);
++            CGFloat above = tallest - [self _presentSizeOfEntry: first].cross;
++            if (alignment == NSLayoutAttributeBaseline)
++                above -= largestOffset(attached, NO) - [first->view lastBaselineOffsetFromBottom];
++            else if (alignment != NSLayoutAttributeBottom)
++                above /= 2;
++            offset += MAX(0, above);
++        }
++    }
++    return _edgeInsets.top + offset;
++}
++
++- (CGFloat) lastBaselineOffsetFromBottom {
++    NSArray *attached = [self _attachedEntries];
++    if ([attached count] == 0)
++        return [super lastBaselineOffsetFromBottom];
++    BOOL vertical = [self _isVertical];
++    NSStackViewEntry *last = vertical ? [attached lastObject] : [attached objectAtIndex: 0];
++    CGFloat offset = [last->view lastBaselineOffsetFromBottom];
++    if (!vertical) {
++        NSLayoutAttribute alignment = [self alignment];
++        if (alignment == NSLayoutAttributeBaseline)
++            offset = largestOffset(attached, NO);
++        else if (alignment != NSLayoutAttributeBottom) {
++            CGFloat tallest = 0;
++            for (NSStackViewEntry *entry in attached)
++                tallest = MAX(tallest, [self _presentSizeOfEntry: entry].cross);
++            CGFloat below = tallest - [self _presentSizeOfEntry: last].cross;
++            if (alignment == NSLayoutAttributeFirstBaseline)
++                below -= largestOffset(attached, YES) - [last->view firstBaselineOffsetFromTop];
++            else if (alignment != NSLayoutAttributeTop)
++                below /= 2;
++            offset += MAX(0, below);
++        }
++    }
++    return _edgeInsets.bottom + offset;
++}
++
+ - (void) _arrangeViews {
+     _keepsDecodedFrames = NO;
+     // Detaching or reattaching views for lack of room arranges the views again.
+@@ -1083,13 +1164,13 @@
+     }
+     [self _recordArrangedSizesOfEntries: _entries];
+     [self _computeOffsets: offsets lengths: lengths forEntries: attached length: mainLength];
++    CGFloat baseline = alignment == NSLayoutAttributeFirstBaseline || alignment == NSLayoutAttributeBaseline ? largestOffset(attached, alignment == NSLayoutAttributeFirstBaseline) : 0;
+ 
+     for (i = 0; i < count; i++) {
+         NSStackViewEntry *entry = [attached objectAtIndex: i];
+         CGFloat cross = crosses[i], crossOffset;
+         NSRect frame;
+ 
+-        // Baselines are not tracked; first and last baseline align like top and bottom.
+         switch (alignment) {
+         case NSLayoutAttributeWidth:
+         case NSLayoutAttributeHeight:
+@@ -1105,12 +1186,20 @@
+             crossOffset = crossLength - cross;
+             break;
+         case NSLayoutAttributeTop:
+-        case NSLayoutAttributeFirstBaseline:
+             crossOffset = flipped ? 0 : crossLength - cross;
+             break;
+         case NSLayoutAttributeBottom:
++            crossOffset = flipped ? crossLength - cross : 0;
++            break;
++        case NSLayoutAttributeFirstBaseline:
++            crossOffset = baseline - [entry->view firstBaselineOffsetFromTop];
++            if (!flipped)
++                crossOffset = crossLength - cross - crossOffset;
++            break;
+         case NSLayoutAttributeBaseline:
+-            crossOffset = flipped ? crossLength - cross : 0;
++            crossOffset = baseline - [entry->view lastBaselineOffsetFromBottom];
++            if (flipped)
++                crossOffset = crossLength - cross - crossOffset;
+             break;
+         default:
+             crossOffset = (crossLength - cross) / 2;
+@@ -1363,6 +1452,10 @@
+     CGFloat size = [self _isVertical] ? intrinsic.height : intrinsic.width;
+ 
+     return size != NSViewNoIntrinsicMetric ? size : -1;
++}
++
++static BOOL hasOneSize(NSView *view) {
++    return [view isKindOfClass: [NSButton class]] && [(NSButton *) view bezelStyle] == 5 /* NSBezelStyleDisclosure */;
+ }
+ 
+ - (NSArray *) _arrangementConstraintsForEntries: (NSArray *) entries {
+@@ -1384,14 +1477,16 @@
+     BOOL gravityAreas = _distribution == NSStackViewDistributionGravityAreas;
+     NSLayoutAttribute alignment = [self alignment];
+ 
++    NSLayoutAttribute baseline = NSLayoutAttributeNotAnAttribute;
++
+     // An alignment for the other axis is ignored, as when frames are used.
+     if ([self _alignmentIsVertical: alignment] == vertical)
+         alignment = crossCenter;
+     switch (alignment) {
+     case NSLayoutAttributeLeft: alignment = NSLayoutAttributeLeading; break;
+     case NSLayoutAttributeRight: alignment = NSLayoutAttributeTrailing; break;
+-    case NSLayoutAttributeFirstBaseline: alignment = NSLayoutAttributeTop; break;
+-    case NSLayoutAttributeBaseline: alignment = NSLayoutAttributeBottom; break;
++    case NSLayoutAttributeFirstBaseline:
++    case NSLayoutAttributeBaseline: baseline = alignment; break;
+     // Width and height are not alignments of a stack view; the views end up at the far edge.
+     case NSLayoutAttributeWidth:
+     case NSLayoutAttributeHeight: alignment = crossEnd; break;
+@@ -1411,6 +1506,8 @@
+             [created addObject: arrangeConstraint(view, crossStart, NSLayoutRelationEqual, self, crossStart, insetCrossStart, HighPriority)];
+         if (alignment == crossEnd)
+             [created addObject: arrangeConstraint(view, crossEnd, NSLayoutRelationEqual, self, crossEnd, -insetCrossEnd, HighPriority)];
++        if (baseline != NSLayoutAttributeNotAnAttribute && i > 0)
++            [created addObject: arrangeConstraint(view, baseline, NSLayoutRelationEqual, ((NSStackViewEntry *) [entries objectAtIndex: 0])->view, baseline, 0, HighPriority)];
+         if (alignment == crossCenter)
+             [created addObject: arrangeConstraint(view, crossCenter, NSLayoutRelationEqual, self, crossCenter, 0, CrossAlignmentPriority)];
+     }
+@@ -1500,7 +1597,9 @@
+                     multiplier = size / baseSize;
+                 equal = [NSLayoutConstraint constraintWithItem: view attribute: length relatedBy: NSLayoutRelationEqual
+                                                         toItem: base attribute: length multiplier: multiplier constant: 0];
+-                [equal setPriority: HighPriority];
++                // A disclosure triangle has one size, whatever stands beside it (Interface Builder lays "Details" out as 13 and 46 points in
++                // Logic's project chooser): its hold on its size is stronger than the wish to be as wide as its label.
++                [equal setPriority: hasOneSize(base) || hasOneSize(view) ? 749 : HighPriority];
+                 [created addObject: equal];
+             }
+         }
+@@ -1508,25 +1607,49 @@
+     return created;
+ }
+ 
++// The constraints this stack view has now say the same as new ones, and it still holds every one of them (a view
++// that leaves takes its constraints along).
++static BOOL holdsConstraintsLike(NSStackView *self, NSArray *old, NSArray *created) {
++    NSUInteger i, count = [old count];
++
++    if (count == 0 || count != [created count])
++        return NO;
++    for (i = 0; i < count; i++) {
++        NSLayoutConstraint *a = [old objectAtIndex: i], *b = [created objectAtIndex: i];
++
++        if ([a firstItem] != [b firstItem] || [a secondItem] != [b secondItem] || [a firstAttribute] != [b firstAttribute] ||
++            [a secondAttribute] != [b secondAttribute] || [a relation] != [b relation] || [a multiplier] != [b multiplier] ||
++            [a constant] != [b constant] || [a priority] != [b priority])
++            return NO;
++    }
++
++    NSArray *held = [self constraints];
++
++    for (NSLayoutConstraint *constraint in old)
++        if ([held indexOfObjectIdenticalTo: constraint] == NSNotFound)
++            return NO;
++    return YES;
++}
++
++// New constraints cost a new layout of everything around the stack view, so they are only given when they say
++// something else: a stack view that merely got another frame keeps those it has.
+ - (void) updateConstraints {
+-    NSArray *old = objc_getAssociatedObject(self, &arrangementConstraintsKey);
+-
+-    if (old != nil) {
+-        [[old retain] autorelease];
+-        objc_setAssociatedObject(self, &arrangementConstraintsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-        [self removeConstraints: old];
+-    }
+-
++    NSArray *old = [[objc_getAssociatedObject(self, &arrangementConstraintsKey) retain] autorelease];
+     BOOL active = [self _constraintArrangementIsActive];
++    NSArray *created = nil;
+ 
+     [self _applyArrangementMode: active];
+     // Without arranged views (all of them detached) there is nothing to constrain.
+-    if (active && [[self _attachedEntries] count] != 0) {
+-        NSArray *attached = [self _attachedEntries];
+-        NSArray *created = [self _arrangementConstraintsForEntries: attached];
+-
+-        [self addConstraints: created];
+-        objc_setAssociatedObject(self, &arrangementConstraintsKey, created, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if (active && [[self _attachedEntries] count] != 0)
++        created = [self _arrangementConstraintsForEntries: [self _attachedEntries]];
++    if (!holdsConstraintsLike(self, old, created)) {
++        objc_setAssociatedObject(self, &arrangementConstraintsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        if (old != nil)
++            [self removeConstraints: old];
++        if (created != nil) {
++            [self addConstraints: created];
++            objc_setAssociatedObject(self, &arrangementConstraintsKey, created, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        }
+     }
+     if (active)
+         [self _recordArrangedSizesOfEntries: _entries];

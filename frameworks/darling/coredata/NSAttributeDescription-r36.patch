@@ -1,0 +1,27 @@
+--- a/NSAttributeDescription.m
++++ b/darling-cocotron/CoreData/NSAttributeDescription.m
+@@ -38,8 +38,6 @@
+     _defaultValue = [[coder decodeObjectForKey: @"NSDefaultValue"] retain];
+     _valueTransformerName =
+             [[coder decodeObjectForKey: @"NSValueTransformerName"] retain];
+-    if (_valueTransformerName != nil)
+-        NSLog(@"UNIMPLEMENTED _valueTransformerName=%@", _valueTransformerName);
+ 
+     return self;
+ }
+@@ -86,4 +84,15 @@
+     _defaultValue = value;
+ }
+ 
++// LogicBridge: the value transformer of a transformable attribute (used by the SQLite store).
++- (NSString *) valueTransformerName {
++    return _valueTransformerName;
++}
++
++- (void) setValueTransformerName: (NSString *) name {
++    name = [name copy];
++    [_valueTransformerName release];
++    _valueTransformerName = name;
++}
++
+ @end

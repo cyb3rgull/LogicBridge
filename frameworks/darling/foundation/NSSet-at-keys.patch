@@ -1,0 +1,14 @@
+--- a/NSSet.m
++++ b/darling-foundation/src/NSSet.m
+@@ -236,6 +236,11 @@
+ 
+ - (id)valueForKey:(id)key
+ {
++    // LogicBridge: "@count" and other "@" keys are looked up on the set itself, as for NSArray.
++    if ([key isKindOfClass:[NSString class]] && [key hasPrefix:@"@"])
++    {
++        return [super valueForKey:[key substringFromIndex:1]];
++    }
+     NSMutableSet *resultSet = [NSMutableSet set];
+     NSEnumerator *enumerator = [self objectEnumerator];
+     id anObj = nil;

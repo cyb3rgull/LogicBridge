@@ -1,0 +1,21 @@
+diff --git a/AppKit/NSPathCell.m b/AppKit/NSPathCell.m
+index c9b7715..4b3b8d7 100644
+--- a/AppKit/NSPathCell.m
++++ b/AppKit/NSPathCell.m
+@@ -87,9 +87,13 @@
+     if ([(id) value isKindOfClass: [NSURL class]])
+         [self setURL: (id) value];
+     else if ([(id) value isKindOfClass: [NSString class]])
+-        [self setURL: [NSURL fileURLWithPath: (id) value]];
+-
+-    [NSException raise: NSInvalidArgumentException
++        // LogicBridge: an empty string means "no path" (nib default); a path cell then shows nothing.
++        [self setURL: [(NSString *) value length] > 0 ? [NSURL fileURLWithPath: (id) value] : nil];
++    else if (value == nil)
++        [self setURL: nil];
++    else
++        // LogicBridge: the raise was unconditional (missing else), so every assignment failed.
++        [NSException raise: NSInvalidArgumentException
+                 format: @"-[%@ %s] only accepts URL's and strings, class=%@",
+                         [self class], _cmd, [(id) value class]];
+ }

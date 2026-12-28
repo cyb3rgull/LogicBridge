@@ -1,0 +1,218 @@
+--- a/AppKit/third_party/kiwi/solverimpl.h
++++ b/AppKit/third_party/kiwi/solverimpl.h
+@@ -121,7 +121,7 @@
+ 		{
+ 			rowptr->solveFor( subject );
+ 			substitute( subject, *rowptr );
+-			m_rows[ subject ] = rowptr.release();
++			installRow( subject, rowptr.release() );
+ 		}
+ 
+ 		m_cns[ constraint ] = tag;
+@@ -270,7 +270,7 @@
+ 		if( row_it != m_rows.end() )
+ 		{
+ 			if( row_it->second->add( -delta ) < 0.0 )
+-				m_infeasible_rows.push_back( row_it->first );
++				queueNegative( row_it->first );
+ 			return;
+ 		}
+ 
+@@ -279,7 +279,7 @@
+ 		if( row_it != m_rows.end() )
+ 		{
+ 			if( row_it->second->add( delta ) < 0.0 )
+-				m_infeasible_rows.push_back( row_it->first );
++				queueNegative( row_it->first );
+ 			return;
+ 		}
+ 
+@@ -290,7 +290,7 @@
+ 			if( coeff != 0.0 &&
+ 				rowPair.second->add( delta * coeff ) < 0.0 &&
+ 				rowPair.first.type() != Symbol::External )
+-				m_infeasible_rows.push_back( rowPair.first );
++				queueNegative( rowPair.first );
+ 		}
+ 	}
+ 
+@@ -331,6 +331,8 @@
+ 		m_objective.reset( new Row() );
+ 		m_artificial.reset();
+ 		m_id_tick = 1;
++		m_ranges.clear();
++		m_negative = Range();
+ 	}
+ 
+ 	SolverImpl& operator=( const SolverImpl& ) = delete;
+@@ -344,6 +346,60 @@
+ 		template<typename T>
+ 		void operator()( T& pair ) { delete pair.second; }
+ 	};
++
++	// Conservative row-ID bounds for each nonbasic symbol. Rows are
++	// ordered by basic symbol ID. Erasures leave the bounds wider, never
++	// narrower. Cap storage for long edit sessions by merging collisions.
++	struct Range
++	{
++		Symbol::Id lo = 0, hi = 0;
++		void include( Range other )
++		{
++			if( !other.lo ) return;
++			if( !lo || other.lo < lo ) lo = other.lo;
++			if( other.hi > hi ) hi = other.hi;
++		}
++	};
++
++	static Symbol::Id slot( Symbol symbol ) { return symbol.id() & 16383; }
++
++	Range rowsUsing( Symbol symbol ) const
++	{
++		auto i = slot( symbol );
++		return i < m_ranges.size() ? m_ranges[i] : Range();
++	}
++
++	RowMap::iterator firstRow( Range r )
++	{
++		if( !r.lo || m_rows.empty() ) return m_rows.end();
++		if( r.lo <= m_rows.begin()->first.id() ) return m_rows.begin();
++		return m_rows.lower_bound( Symbol( Symbol::External, r.lo ) );
++	}
++
++	void noteCells( const Row& row, Range r )
++	{
++		for( const auto& cell : row.cells() )
++		{
++			auto i = slot( cell.first );
++			if( i >= m_ranges.size() ) m_ranges.resize( i + 1 );
++			m_ranges[i].include( r );
++		}
++	}
++
++	void installRow( Symbol basic, Row* row )
++	{
++		Range r{basic.id(), basic.id()};
++		noteCells( *row, r );
++		if( basic.type() != Symbol::External && row->constant() < 0.0 )
++			m_negative.include( r );
++		m_rows[ basic ] = row;
++	}
++
++	void queueNegative( Symbol basic )
++	{
++		m_negative.include( {basic.id(), basic.id()} );
++		m_infeasible_rows.push_back( basic );
++	}
+ 
+ 	void clearRows()
+ 	{
+@@ -494,7 +550,7 @@
+  	{
+ 		// Create and add the artificial variable to the tableau
+ 		Symbol art( Symbol::Slack, m_id_tick++ );
+-		m_rows[ art ] = new Row( row );
++		installRow( art, new Row( row ) );
+ 		m_artificial.reset( new Row( row ) );
+ 
+ 		// Optimize the artificial objective. This is successful
+@@ -510,6 +566,14 @@
+ 		{
+ 			std::unique_ptr<Row> rowptr( it->second );
+ 			m_rows.erase( it );
++			// A nonzero artificial basic variable records the residual of
++			// a rejected equation. Drop that row without pivoting the
++			// rejected relation back into the set of accepted constraints.
++			if( !success )
++			{
++				optimize( *m_objective );
++				return false;
++			}
+ 			if( rowptr->cells().empty() )
+ 				return success;
+ 			Symbol entering( anyPivotableSymbol( *rowptr ) );
+@@ -517,12 +581,13 @@
+ 				return false;  // unsatisfiable (will this ever happen?)
+ 			rowptr->solveFor( art, entering );
+ 			substitute( entering, *rowptr );
+-			m_rows[ entering ] = rowptr.release();
++			installRow( entering, rowptr.release() );
+ 		}
+ 
+ 		// Remove the artificial variable from the tableau.
+-		for (auto &rowPair : m_rows)
+-			rowPair.second->remove(art);
++		Range r = rowsUsing( art );
++		for( auto it = firstRow( r ); it != m_rows.end() && it->first.id() <= r.hi; ++it )
++			it->second->remove(art);
+ 
+ 		m_objective->remove( art );
+ 		return success;
+@@ -536,12 +601,18 @@
+ 	*/
+ 	void substitute( const Symbol& symbol, const Row& row )
+ 	{
+-		for( auto& rowPair : m_rows )
+-		{
++		Range r = rowsUsing( symbol );
++		// Only rows using symbol can acquire the replacement's cells.
++		if( r.lo ) noteCells( row, r );
++		// Also keep the original order of all negative-row notifications.
++		r.include( m_negative );
++		for( auto it = firstRow( r ); it != m_rows.end() && it->first.id() <= r.hi; ++it )
++		{
++			auto& rowPair = *it;
+ 			rowPair.second->substitute( symbol, row );
+ 			if( rowPair.first.type() != Symbol::External &&
+ 				rowPair.second->constant() < 0.0 )
+-				m_infeasible_rows.push_back( rowPair.first );
++				queueNegative( rowPair.first );
+ 		}
+ 		m_objective->substitute( symbol, row );
+ 		if( m_artificial.get() )
+@@ -575,7 +646,7 @@
+ 			m_rows.erase( it );
+ 			row->solveFor( leaving, entering );
+ 			substitute( entering, *row );
+-			m_rows[ entering ] = row;
++			installRow( entering, row );
+ 		}
+ 	}
+ 
+@@ -611,7 +682,7 @@
+ 				m_rows.erase( it );
+ 				row->solveFor( leaving, entering );
+ 				substitute( entering, *row );
+-				m_rows[ entering ] = row;
++				installRow( entering, row );
+ 			}
+ 		}
+ 	}
+@@ -692,7 +763,8 @@
+ 		double ratio = std::numeric_limits<double>::max();
+ 		auto end = m_rows.end();
+ 		auto found = m_rows.end();
+-		for( auto it = m_rows.begin(); it != end; ++it )
++		Range r = rowsUsing( entering );
++		for( auto it = firstRow( r ); it != end && it->first.id() <= r.hi; ++it )
+ 		{
+ 			if( it->first.type() != Symbol::External )
+ 			{
+@@ -739,7 +811,8 @@
+ 		auto first = end;
+ 		auto second = end;
+ 		auto third = end;
+-		for( auto it = m_rows.begin(); it != end; ++it )
++		Range r = rowsUsing( marker );
++		for( auto it = firstRow( r ); it != end && it->first.id() <= r.hi; ++it )
+ 		{
+ 			double c = it->second->coefficientFor( marker );
+ 			if( c == 0.0 )
+@@ -818,6 +891,8 @@
+ 	std::unique_ptr<Row> m_objective;
+ 	std::unique_ptr<Row> m_artificial;
+ 	Symbol::Id m_id_tick;
++	std::vector<Range> m_ranges;
++	Range m_negative;
+ };
+ 
+ } // namespace impl

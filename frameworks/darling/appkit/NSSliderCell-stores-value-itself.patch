@@ -1,0 +1,39 @@
+--- a/NSSliderCell.m
++++ NSSliderCell.m
+@@ -16,6 +16,7 @@
+ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
++#import <objc/runtime.h>
+ #import "NSCoder+AppKit.h"
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSColor.h>
+@@ -35,6 +36,28 @@
+ 
+ @implementation NSSliderCell
+ 
++// LogicBridge: as on macOS, a slider cell keeps its value itself: -setDoubleValue: stores it without sending
++// -setObjectValue:, and -setObjectValue: of a number goes through -setDoubleValue:. A subclass written against that
++// (MAToolKit's MAMixerPannerCell: -setObjectValue: -> -setDoubleValue: -> -setValue: -> [super setDoubleValue:])
++// recursed without end, a stack overflow when Logic created its first track. Seen from Logic 12.3.1.
++static void sliderCellStoreObjectValue(NSSliderCell *self, id value) {
++    static IMP store = NULL;
++    if (store == NULL)
++        store = class_getMethodImplementation([NSSliderCell superclass], @selector(setObjectValue:));
++    ((void (*)(id, SEL, id)) store)(self, @selector(setObjectValue:), value);
++}
++
++- (void) setDoubleValue: (double) value {
++    sliderCellStoreObjectValue(self, [NSNumber numberWithDouble: value]);
++}
++
++- (void) setObjectValue: (id<NSCopying>) value {
++    if ([(id) value respondsToSelector: @selector(doubleValue)])
++        [self setDoubleValue: [(id) value doubleValue]];
++    else
++        sliderCellStoreObjectValue(self, value);
++}
++
+ - (void) encodeWithCoder: (NSCoder *) coder {
+     NSUnimplementedMethod();
+ }

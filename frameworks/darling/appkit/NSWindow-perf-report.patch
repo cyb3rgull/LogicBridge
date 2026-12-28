@@ -1,0 +1,34 @@
+--- a/NSWindow.m
++++ AppKit/NSWindow.m
+@@ -345,6 +345,7 @@
+ - (CGSubWindow *) _presentationSubwindow;
+ @end
+ 
++extern void LBPerfReport(int top);
+ @implementation NSWindowSheetCompletion
+ 
+ - initWithHandler: (void (^)(NSInteger returnCode)) handler {
+@@ -3327,10 +3328,23 @@
+         }
+ 
+         [NSGraphicsContext setQuartzDebugMode: NO];
++        // LogicBridge diagnostic (LB_PERF=1): time of each display pass of a window, split into drawing the views
++        // (including the layer tree) and handing the pixels to the host window.
++        static int perf = -1;
++        if (perf < 0)
++            perf = getenv("LB_PERF") != NULL;
++        CFAbsoluteTime t0 = perf ? CFAbsoluteTimeGetCurrent() : 0;
+         [self disableFlushWindow];
+         [_backgroundView displayIfNeeded];
+         [self enableFlushWindow];
++        CFAbsoluteTime t1 = perf ? CFAbsoluteTimeGetCurrent() : 0;
+         [self flushWindowIfNeeded];
++        if (perf) {
++            CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
++            fprintf(stderr, "LB_PERF display \"%s\" %.0fx%.0f draw=%.1fms flush=%.1fms\n", [[self title] UTF8String] ?: "",
++                    [self frame].size.width, [self frame].size.height, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0);
++            LBPerfReport((t1 - t0) > 0.1 ? 14 : 5);
++        }
+         [self setViewsNeedDisplay: NO];
+         [pool drain];
+     }

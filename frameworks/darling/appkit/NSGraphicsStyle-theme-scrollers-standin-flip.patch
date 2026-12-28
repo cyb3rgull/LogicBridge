@@ -1,0 +1,243 @@
+--- a/AppKit/NSInterfacePart/NSGraphicsStyle.m
++++ b/AppKit/NSInterfacePart/NSGraphicsStyle.m
+@@ -59,34 +59,157 @@
+                                         scale: (unsigned) scale;
+ @end
+ 
+-static NSDictionary *LBThemeRendition(NSView *view, unsigned element, unsigned part, NSControlSize controlSize, unsigned state,
+-                                      unsigned value, BOOL active) {
++// Whether the view being drawn has flipped coordinates. (The graphics context of a layer-backed view does not say
++// so: the flip is in its transform.)
++static BOOL LBThemeFlipped(void) {
++    NSView *focus = [NSView focusView];
++    return focus != nil ? [focus isFlipped] : [[NSGraphicsContext currentContext] isFlipped];
++}
++
++// Part of a rendition's bitmap into a rectangle, upright on screen in flipped and unflipped views.
++static void LBThemeDrawRep(NSBitmapImageRep *rep, NSRect target, NSRect source) {
++    CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];
++    BOOL flip = LBThemeFlipped() && ![[NSGraphicsContext currentContext] isFlipped];
++    if (flip) {
++        CGContextSaveGState(context);
++        CGContextTranslateCTM(context, 0, NSMinY(target) + NSMaxY(target));
++        CGContextScaleCTM(context, 1, -1);
++    }
++    [rep drawInRect: target fromRect: source operation: NSCompositeSourceOver fraction: 1.0 respectFlipped: YES hints: nil];
++    if (flip)
++        CGContextRestoreGState(context);
++}
++
++// Appearance catalogs that the application brings along (files named *Appearance*.car in the resources of the loaded
++// bundles; Logic: MALogicAppearance.car and MAActionButtonAppearance.car in MAToolKit). They are the artwork for
++// controls in a dark system appearance as long as the system's own dark artwork (macOS keeps it in its
++// SystemAppearance bundle, which is not part of an application) is not available - a stand-in to be checked against
++// macOS. LB_NO_THEME_FALLBACK=1 turns the stand-in off; a view whose own appearance has a catalog always uses that.
++static NSArray *LBThemeFallbackCatalogPaths(void) {
++    static NSArray *paths = nil;
++    if (paths == nil) {
++        NSMutableArray *found = [NSMutableArray array];
++        if (getenv("LB_NO_THEME_FALLBACK") == NULL) {
++            NSMutableArray *bundles = [NSMutableArray arrayWithObject: [NSBundle mainBundle]];
++            [bundles addObjectsFromArray: [NSBundle allFrameworks]];
++            for (NSBundle *bundle in bundles) {
++                NSString *directory = [bundle resourcePath];
++                if ([directory hasPrefix: @"/System/"] || [directory hasPrefix: @"/usr/"] || directory == nil)
++                    continue;
++                for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL])
++                    if ([[name pathExtension] isEqualToString: @"car"] && [name rangeOfString: @"Appearance"].location != NSNotFound)
++                        [found addObject: [directory stringByAppendingPathComponent: name]];
++            }
++            // The catalog named after the application ("Logic" in MALogicAppearance) comes first, a shorter name
++            // (the general appearance) before its variants; catalogs for other purposes follow.
++            NSString *application = [[[[NSBundle mainBundle] objectForInfoDictionaryKey: @"CFBundleName"] description]
++                    componentsSeparatedByString: @" "].firstObject ?: @"";
++            [found sortUsingComparator: ^NSComparisonResult(NSString *a, NSString *b) {
++                NSString *nameA = [a lastPathComponent], *nameB = [b lastPathComponent];
++                BOOL ownA = [application length] > 0 && [nameA rangeOfString: application].location != NSNotFound;
++                BOOL ownB = [application length] > 0 && [nameB rangeOfString: application].location != NSNotFound;
++                if (ownA != ownB)
++                    return ownA ? NSOrderedAscending : NSOrderedDescending;
++                if ([nameA length] != [nameB length])
++                    return [nameA length] < [nameB length] ? NSOrderedAscending : NSOrderedDescending;
++                return [nameA compare: nameB];
++            }];
++        }
++        if (getenv("LB_TRACE_THEME") != NULL)
++            fprintf(stderr, "LB_THEME stand-in catalogs: %s\n", [[found description] UTF8String]);
++        paths = [found copy];
++    }
++    return paths;
++}
++
++static NSDictionary *LBThemeRenditionFrom(NSView *view, unsigned element, unsigned part, unsigned size, unsigned direction,
++                                          unsigned state, unsigned value, BOOL active, BOOL standIn) {
+     static int disabled = -1;
+     if (disabled < 0)
+         disabled = getenv("LB_NO_THEME_CATALOG") != NULL;
+     if (disabled || view == nil)
+         return nil;
+     NSAppearance *appearance = [view effectiveAppearance];
+-    NSString *path = [appearance respondsToSelector: @selector(_catalogPath)] ? [appearance _catalogPath] : nil;
++    NSString *own = [appearance respondsToSelector: @selector(_catalogPath)] ? [appearance _catalogPath] : nil;
++    NSArray *paths = own != nil ? [NSArray arrayWithObject: own]
++                   : standIn && [[appearance name] rangeOfString: @"Dark"].location != NSNotFound ? LBThemeFallbackCatalogPaths() : nil;
+     static int trace = -1;
+     if (trace < 0)
+         trace = getenv("LB_TRACE_THEME") != NULL;
+     if (trace)
+-        fprintf(stderr, "LB_THEME element %u for %s in window \"%s\": appearance %s catalog %s\n", element, object_getClassName(view),
+-                [[[view window] title] UTF8String] ?: "", [[appearance name] UTF8String] ?: "?", [[path lastPathComponent] UTF8String] ?: "none");
+-    if (path == nil)
+-        return nil;
+-    NSAssetCatalog *catalog = [NSAssetCatalog _catalogAtPath: path];
++        fprintf(stderr, "LB_THEME element %u part %u for %s in window \"%s\": appearance %s catalog %s\n", element, part,
++                object_getClassName(view), [[[view window] title] UTF8String] ?: "", [[appearance name] UTF8String] ?: "?",
++                own != nil ? [[own lastPathComponent] UTF8String] : [paths count] > 0 ? "stand-in" : "none");
++    // The artwork for the window's pixel density first (2x on a scaled screen), then the other one.
++    unsigned first = [[view window] backingScaleFactor] > 1 ? 2 : 1;
++    for (NSString *path in paths) {
++        NSAssetCatalog *catalog = [NSAssetCatalog _catalogAtPath: path];
++        // The exact rendition first, then without the inactive-window variant, then the normal state.
++        unsigned tries[3][2] = {{state, active ? 0 : 1}, {state, 0}, {0, 0}};
++        for (int i = 0; i < 3; i++)
++            for (unsigned scale = first, n = 0; n < 2; scale = 3 - scale, n++) {
++                NSDictionary *found = [catalog _themeRenditionWithElement: element part: part size: size direction: direction
++                                                                    value: value dimension1: 0 state: tries[i][0]
++                                                        presentationState: tries[i][1] scale: scale];
++                if (found != nil) {
++                    if (trace)
++                        fprintf(stderr, "LB_THEME   found in %s: state %u scale %u size %s layout %d slices %d\n", [[path lastPathComponent] UTF8String],
++                                tries[i][0], scale, [NSStringFromSize([(NSBitmapImageRep *) [found objectForKey: @"rep"] size]) UTF8String],
++                                [[found objectForKey: @"layout"] intValue], (int) [[found objectForKey: @"slices"] count]);
++                    return found;
++                }
++            }
++    }
++    if (trace)
++        fprintf(stderr, "LB_THEME   not found: size %u direction %u state %u value %u\n", size, direction, state, value);
++    return nil;
++}
++
++// With the stand-in: for parts that AppKit has no dark drawing of its own for (scrollers). Controls that AppKit draws
++// after the system's dark appearance itself (check boxes, radio buttons, push buttons) take a catalog only from their
++// view's own appearance.
++static NSDictionary *LBThemeRenditionDirected(NSView *view, unsigned element, unsigned part, unsigned size, unsigned direction,
++                                              unsigned state, unsigned value, BOOL active) {
++    return LBThemeRenditionFrom(view, element, part, size, direction, state, value, active, YES);
++}
++
++static NSDictionary *LBThemeRendition(NSView *view, unsigned element, unsigned part, NSControlSize controlSize, unsigned state,
++                                      unsigned value, BOOL active) {
+     unsigned size = controlSize == NSSmallControlSize ? 1 : controlSize == NSMiniControlSize ? 2 : (int) controlSize == 3 ? 3 : 0;
+-    // The exact rendition first, then without the inactive-window variant, then the normal state.
+-    unsigned tries[3][2] = {{state, active ? 0 : 1}, {state, 0}, {0, 0}};
++    return LBThemeRenditionFrom(view, element, part, size, 0, state, value, active, NO);
++}
++
++// A rendition stretched over `rect` along one axis: its two ends keep their size (the catalog's three slices, or
++// half of the artwork's short side), the middle fills between them. Across the axis the artwork fills the
++// rectangle when `fill` is set and otherwise keeps its own size, centred.
++static BOOL LBThemeDrawStretched(NSDictionary *rendition, NSRect rect, BOOL vertical, BOOL fill) {
++    NSBitmapImageRep *rep = [rendition objectForKey: @"rep"];
++    NSSize size = [rep size];
++    if (rep == nil || size.width <= 0 || size.height <= 0)
++        return NO;
++    CGFloat along = vertical ? size.height : size.width, across = vertical ? size.width : size.height;
++    CGFloat cap = floor(MIN(along, across) / 2);
++    NSArray *slices = [rendition objectForKey: @"slices"];
++    if ([slices count] == 3) {
++        NSRect first = [[slices objectAtIndex: 0] rectValue];
++        cap = vertical ? first.size.height : first.size.width;
++    }
++    if (cap * 2 >= along)
++        cap = floor((along - 1) / 2);
++    CGFloat length = vertical ? rect.size.height : rect.size.width, room = vertical ? rect.size.width : rect.size.height;
++    CGFloat drawnCap = MIN(cap, floor(length / 2));
++    CGFloat thickness = fill ? room : across, offset = fill ? 0 : floor((room - across) / 2);
+     for (int i = 0; i < 3; i++) {
+-        NSDictionary *found = [catalog _themeRenditionWithElement: element part: part size: size direction: 0 value: value
+-                                                       dimension1: 0 state: tries[i][0] presentationState: tries[i][1] scale: 1];
+-        if (found != nil)
+-            return found;
++        CGFloat from = i == 0 ? 0 : i == 1 ? cap : along - cap, fromLength = i == 1 ? along - 2 * cap : cap;
++        CGFloat to = i == 0 ? 0 : i == 1 ? drawnCap : length - drawnCap, toLength = i == 1 ? length - 2 * drawnCap : drawnCap;
++        if (fromLength <= 0 || toLength <= 0)
++            continue;
++        NSRect source = vertical ? NSMakeRect(0, from, size.width, fromLength) : NSMakeRect(from, 0, fromLength, size.height);
++        NSRect target = vertical ? NSMakeRect(NSMinX(rect) + offset, NSMinY(rect) + to, thickness, toLength)
++                                 : NSMakeRect(NSMinX(rect) + to, NSMinY(rect) + offset, toLength, thickness);
++        LBThemeDrawRep(rep, target, source);
+     }
+-    return nil;
++    return YES;
+ }
+ 
+ // A one-part rendition with its body (the bitmap less its margins) centred on `body`.
+@@ -94,12 +217,12 @@
+     NSBitmapImageRep *rep = [rendition objectForKey: @"rep"];
+     NSSize size = [rep size];
+     NSRect inset = [[rendition objectForKey: @"inset"] rectValue]; // x left, y bottom, width right, height top
+-    BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++    BOOL flipped = LBThemeFlipped();
+     CGFloat bodyWidth = size.width - inset.origin.x - inset.size.width, bodyHeight = size.height - inset.origin.y - inset.size.height;
+     NSRect target = NSMakeRect(floor(NSMidX(body) - bodyWidth / 2) - inset.origin.x,
+                                floor(NSMidY(body) - bodyHeight / 2) - (flipped ? inset.size.height : inset.origin.y),
+                                size.width, size.height);
+-    [rep drawInRect: target fromRect: NSZeroRect operation: NSCompositeSourceOver fraction: 1.0 respectFlipped: YES hints: nil];
++    LBThemeDrawRep(rep, target, NSZeroRect);
+ }
+ 
+ // A three-part horizontal rendition stretched over the width of `body`: the end parts keep their width, the middle
+@@ -111,7 +234,7 @@
+         return NO;
+     NSSize size = [rep size];
+     NSRect inset = [[rendition objectForKey: @"inset"] rectValue];
+-    BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++    BOOL flipped = LBThemeFlipped();
+     NSRect left = [[slices objectAtIndex: 0] rectValue], middle = [[slices objectAtIndex: 1] rectValue],
+            right = [[slices objectAtIndex: 2] rectValue];
+     CGFloat bodyHeight = size.height - inset.origin.y - inset.size.height;
+@@ -125,8 +248,7 @@
+     NSRect sources[3] = {left, middle, right};
+     for (int i = 0; i < 3; i++)
+         if (targets[i].size.width > 0 && sources[i].size.width > 0)
+-            [rep drawInRect: targets[i] fromRect: sources[i] operation: NSCompositeSourceOver fraction: 1.0 respectFlipped: YES
+-                      hints: nil];
++            LBThemeDrawRep(rep, targets[i], sources[i]);
+     return YES;
+ }
+ 
+@@ -956,6 +1078,10 @@
+                       highlight: (BOOL) highlight
+ {
+     CGFloat thickness = vertical ? rect.size.width : rect.size.height;
++    // Scroller knob from the appearance catalog (element 18, part 10; state 1 while pressed or under the pointer).
++    NSDictionary *themed = LBThemeRenditionDirected(_view, 18, 10, thickness >= 15 ? 0 : 1, vertical ? 1 : 0, highlight ? 1 : 0, 0, YES);
++    if (themed != nil && LBThemeDrawStretched(themed, vertical ? NSInsetRect(rect, 0, 1) : NSInsetRect(rect, 1, 0), vertical, NO))
++        return;
+     CGFloat across = thickness >= 15 ? 8 : 6;
+     CGFloat inset = floor((thickness - across) / 2) + 1;
+     NSRect capsule = vertical ? NSMakeRect(NSMinX(rect) + inset, NSMinY(rect) + 1, across, rect.size.height - 2)
+@@ -976,6 +1102,11 @@
+                         vertical: (BOOL) vertical
+                         upOrLeft: (BOOL) upOrLeft
+ {
++    // Scroller track from the appearance catalog (element 18, part 9).
++    CGFloat trackThickness = vertical ? rect.size.width : rect.size.height;
++    NSDictionary *themed = LBThemeRenditionDirected(_view, 18, 9, trackThickness >= 15 ? 0 : 1, vertical ? 1 : 0, 0, 0, YES);
++    if (themed != nil && LBThemeDrawStretched(themed, rect, vertical, YES))
++        return;
+     [[NSColor colorWithCalibratedWhite: 0.98 alpha: 1] setFill];
+     NSRectFill(rect);
+     if (vertical) {
+@@ -1024,6 +1155,10 @@
+ // QUIRK: same evidence as -drawScrollerTrackInRect:vertical:upOrLeft:. Test: tests/appkit-scroller-parts.m
+ // (test_quirk_scroll_view_corner)
+ - (void) drawScrollerCornerInRect: (NSRect) rect flipped: (BOOL) flipped {
++    // The corner from the appearance catalog (element 18, part 8).
++    NSDictionary *themed = LBThemeRenditionDirected(_view, 18, 8, rect.size.width >= 15 ? 0 : 1, 0, 0, 0, YES);
++    if (themed != nil && LBThemeDrawStretched(themed, rect, NO, YES))
++        return;
+     [[NSColor colorWithCalibratedWhite: 0.98 alpha: 1] setFill];
+     NSRectFill(rect);
+     [[NSColor colorWithCalibratedWhite: 0.93 alpha: 1] setFill];

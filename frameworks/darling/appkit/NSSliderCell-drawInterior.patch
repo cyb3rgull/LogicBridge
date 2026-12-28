@@ -1,0 +1,66 @@
+diff --git a/AppKit/NSSliderCell.m b/AppKit/NSSliderCell.m
+index ceb84df..1391718 100644
+--- a/AppKit/NSSliderCell.m
++++ b/AppKit/NSSliderCell.m
+@@ -16,6 +16,7 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
++#import <objc/runtime.h>
+ #import "NSCoder+AppKit.h"
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSColor.h>
+@@ -35,6 +36,28 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
+ @implementation NSSliderCell
+ 
++// LogicBridge: as on macOS, a slider cell keeps its value itself: -setDoubleValue: stores it without sending
++// -setObjectValue:, and -setObjectValue: of a number goes through -setDoubleValue:. A subclass written against that
++// (MAToolKit's MAMixerPannerCell: -setObjectValue: -> -setDoubleValue: -> -setValue: -> [super setDoubleValue:])
++// recursed without end, a stack overflow when Logic created its first track. Seen from Logic 12.3.1.
++static void sliderCellStoreObjectValue(NSSliderCell *self, id value) {
++    static IMP store = NULL;
++    if (store == NULL)
++        store = class_getMethodImplementation([NSSliderCell superclass], @selector(setObjectValue:));
++    ((void (*)(id, SEL, id)) store)(self, @selector(setObjectValue:), value);
++}
++
++- (void) setDoubleValue: (double) value {
++    sliderCellStoreObjectValue(self, [NSNumber numberWithDouble: value]);
++}
++
++- (void) setObjectValue: (id<NSCopying>) value {
++    if ([(id) value respondsToSelector: @selector(doubleValue)])
++        [self setDoubleValue: [(id) value doubleValue]];
++    else
++        sliderCellStoreObjectValue(self, value);
++}
++
+ - (void) encodeWithCoder: (NSCoder *) coder {
+     NSUnimplementedMethod();
+ }
+@@ -595,7 +618,10 @@ typedef struct {
+     return [self isVertical] == 1 ? NSMakeSize(thickness, 40000) : NSMakeSize(40000, thickness);
+ }
+ 
+-- (void) drawWithFrame: (NSRect) frame inView: (NSView *) controlView {
++// LogicBridge: as on macOS, -drawWithFrame:inView: draws through -drawInteriorWithFrame:inView:, which draws the bar,
++// the tick marks and the knob (-drawBarInside:flipped:, -drawTickMarks, -drawKnob). Subclasses that override
++// -drawWithFrame:inView: and call -drawInteriorWithFrame:inView: themselves (Logic's MASliderCell) depend on it.
++- (void) drawInteriorWithFrame: (NSRect) frame inView: (NSView *) controlView {
+     _controlView = controlView;
+     _lastRect = frame;
+ 
+@@ -607,7 +633,12 @@ typedef struct {
+         [self drawCircularSliderWithFrame: frame inView: controlView];
+         break;
+     }
++}
+ 
++- (void) drawWithFrame: (NSRect) frame inView: (NSView *) controlView {
++    _controlView = controlView;
++    _lastRect = frame;
++    [self drawInteriorWithFrame: frame inView: controlView];
+ }
+ 
+ // the ring is drawn around the knob

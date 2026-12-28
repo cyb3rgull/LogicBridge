@@ -1,0 +1,27 @@
+--- a/AppKit/NSDisplay.m
++++ b/AppKit/NSDisplay.m
+@@ -101,6 +101,8 @@
+                                        modes: [NSArray arrayWithObject: NSRunLoopCommonModes]];
+ }
+ 
++extern bool LBDisplayContentArea(CGRect *area) __attribute__((weak_import));
++
+ @implementation NSDisplay
+ 
+ + (void) initialize {
+@@ -320,7 +322,14 @@
+         NSRect frame = NSMakeRect(bounds.origin.x,
+                                   mainHeight - bounds.origin.y - bounds.size.height,
+                                   bounds.size.width, bounds.size.height);
+-        NSScreen *screen = [[[NSScreen alloc] initWithFrame: frame visibleFrame: frame] autorelease];
++        // LogicBridge: the main display's visible frame comes from the window server when it knows one (on
++        // Windows: the work area less the title and menu bar strip above a window's content).
++        NSRect visible = frame;
++        CGRect area;
++        if (i == 0 && LBDisplayContentArea != NULL && LBDisplayContentArea(&area))
++            visible = NSIntersectionRect(frame, NSMakeRect(area.origin.x, mainHeight - area.origin.y - area.size.height,
++                                                           area.size.width, area.size.height));
++        NSScreen *screen = [[[NSScreen alloc] initWithFrame: frame visibleFrame: visible] autorelease];
+ 
+         [screen setCgDirectDisplayID: displays[i]];
+         [screen _setBackingScaleFactor: _CGSDisplayBackingScaleFactor(displays[i])];

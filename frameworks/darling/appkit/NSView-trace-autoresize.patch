@@ -1,0 +1,67 @@
+--- a/NSView.m
++++ NSView.m
+@@ -19,6 +19,7 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
++#include <stdarg.h>
+ #import <AppKit/NSApplication.h>
+ #import <AppKit/NSViewController-Private.h>
+ #import <AppKit/NSClipView.h>
+@@ -2223,6 +2224,24 @@
+ 
+ // Stores a new frame and lays out the subviews, without posting
+ // NSViewFrameDidChangeNotification. Returns whether the frame changed.
++
++// LogicBridge diagnostic output for LB_TRACE_AUTORESIZE: appended to $TMPDIR/lb_autoresize.txt, because the
++// guest's stderr is not reliably captured once Logic runs.
++static void LBTraceAutoresize(const char *format, ...) {
++    static FILE *out;
++    if (out == NULL) {
++        const char *dir = getenv("TMPDIR");
++        char path[1024];
++        snprintf(path, sizeof path, "%s/lb_autoresize.txt", dir ? dir : "/tmp");
++        out = fopen(path, "a");
++        if (out == NULL) return;
++    }
++    va_list args;
++    va_start(args, format);
++    vfprintf(out, format, args);
++    va_end(args);
++    fflush(out);
++}
+ static BOOL applyFrame(NSView *self, NSRect frame) {
+     if (NSEqualRects(self->_frame, frame))
+         return NO;
+@@ -2276,6 +2295,17 @@
+                                                         // invalidates
+                                                         // tracking areas
+ 
++    {
++        // LogicBridge diagnostic: LB_TRACE_AUTORESIZE=<class name part> logs frame changes of matching views
++        // and whether their subviews are autoresized.
++        static const char *traceClass = (const char *) -1;
++        if (traceClass == (const char *) -1) { const char *v = getenv("LB_TRACE_AUTORESIZE"); traceClass = v ? strdup(v) : NULL; }
++        if (traceClass && strstr(object_getClassName(self), traceClass))
++            LBTraceAutoresize("LB_AUTORESIZE %s %p old=%gx%g new=%gx%g bounds=%gx%g autoresizes=%d subviews=%lu\n",
++                    object_getClassName(self), self, oldSize.width, oldSize.height, frame.size.width, frame.size.height,
++                    self->_bounds.size.width, self->_bounds.size.height, (int) NS_EXTRA(NSView, self)->_autoresizesSubviews,
++                    (unsigned long) [self->_subviews count]);
++    }
+     if (NS_EXTRA(NSView, self)->_autoresizesSubviews) {
+         if (givenBySizedLayout)
+             ++layoutPhaseSizedDepth;
+@@ -2345,6 +2375,13 @@
+ 
+ - (void) setFrameSize: (NSSize) size {
+     NSRect frame = _frame;
++    {
++        static const char *traceClass = (const char *) -1;
++        if (traceClass == (const char *) -1) { const char *v = getenv("LB_TRACE_AUTORESIZE"); traceClass = v ? strdup(v) : NULL; }
++        if (traceClass && strstr(object_getClassName(self), traceClass))
++            LBTraceAutoresize("LB_SETFRAMESIZE %s %p %gx%g -> %gx%g\n", object_getClassName(self), self, frame.size.width,
++                    frame.size.height, size.width, size.height);
++    }
+ 
+     frame.size = size;
+     if (applyFrame(self, frame))

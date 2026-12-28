@@ -1,0 +1,47 @@
+--- a/stdio
++++ platform/darling_windows_stdio.cpp
+@@ -803,8 +803,35 @@
+ 	return it->second.c_str();
+ }
+ 
++// LogicBridge: Windows refuses paths of MAX_PATH (260) characters and more unless they are written in the
++// extended form "\\?\C:\..." (CreateDirectoryW already at 248). Logic's content library and its
++// downloads use deep folders, so long absolute paths are handed to Windows in that form.
++static std::filesystem::path LongPathForm(std::filesystem::path path)
++{
++	const std::wstring& native = path.native();
++	if (native.size() < 240 || native.rfind(L"\\\\?\\", 0) == 0 || native.rfind(L"\\\\.\\", 0) == 0) {
++		return path;
++	}
++	std::wstring normal = path.lexically_normal().native();
++	for (auto& c : normal) if (c == L'/') c = L'\\';
++	if (normal.size() >= 3 && iswalpha(normal[0]) && normal[1] == L':' && normal[2] == L'\\') {
++		return std::filesystem::path(L"\\\\?\\" + normal);
++	}
++	if (normal.rfind(L"\\\\", 0) == 0) {
++		return std::filesystem::path(L"\\\\?\\UNC\\" + normal.substr(2));
++	}
++	return path;
++}
++
++static std::filesystem::path Utf8PathShort(const char* value);
++
+ std::filesystem::path Utf8Path(const char* value)
+ {
++	return LongPathForm(Utf8PathShort(value));
++}
++
++static std::filesystem::path Utf8PathShort(const char* value)
++{
+ 	if (value == nullptr) {
+ 		return {};
+ 	}
+@@ -849,7 +876,7 @@
+ 		return {};
+ 	}
+ 	if (!path.is_absolute() && directory_descriptor != at_fdcwd)
+-		path = global_syscalls.PathForDescriptor(directory_descriptor) / path;
++		path = LongPathForm(global_syscalls.PathForDescriptor(directory_descriptor) / path);
+ 	return path;
+ }
+ 

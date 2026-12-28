@@ -1,0 +1,32 @@
+164a165
+>     BOOL _gpuFlushScheduled;
+667a669,672
+> // A layer tree drew a new picture: the window presents it once the event loop has rendered all pending layer trees
+> // (LBGpuFlushPendingWindows, called by -[NSApplication nextEventMatchingMask:...]), once for all the trees that
+> // changed, also when nothing in the window's own drawing asks for a flush (a scrolled layer-backed view).
+> static CFMutableArrayRef LBGpuPendingWindows;
+669a675,694
+>     if (_gpuFlushScheduled)
+>         return;
+>     _gpuFlushScheduled = YES;
+>     if (LBGpuPendingWindows == NULL)
+>         LBGpuPendingWindows = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+>     CFArrayAppendValue(LBGpuPendingWindows, self);
+> }
+> - (void) lb_flushIfGpuFrameNeeded {
+>     _gpuFlushScheduled = NO;
+>     if (_gpuFrameNeeded)
+>         [self flushBuffer];
+> }
+> void LBGpuFlushPendingWindows(void) {
+>     if (LBGpuPendingWindows == NULL || CFArrayGetCount(LBGpuPendingWindows) == 0 || !pthread_main_np())
+>         return;
+>     CFArrayRef windows = LBGpuPendingWindows;
+>     LBGpuPendingWindows = NULL;
+>     for (CFIndex i = 0; i < CFArrayGetCount(windows); i++)
+>         [(Win32Window *) CFArrayGetValueAtIndex(windows, i) lb_flushIfGpuFrameNeeded];
+>     CFRelease(windows);
+676c701
+<         _gpuFrameNeeded = YES;
+---
+>         [self lb_gpuFrameNeeded];

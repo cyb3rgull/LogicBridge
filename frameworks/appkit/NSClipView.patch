@@ -1,0 +1,144 @@
+--- a/NSClipView.m
++++ b/NSClipView.m
+@@ -27,6 +27,9 @@
+ #import <AppKit/NSScrollView.h>
+ #import <AppKit/NSScroller.h>
+ #import <Foundation/NSKeyedArchiver.h>
++#import <QuartzCore/CALayer.h>
++#import <objc/runtime.h>
++#include <stdlib.h>
+ 
+ @interface NSView (NSClipViewInvalidRects)
+ - (BOOL) _hasOnlyPartialInvalidRects;
+@@ -229,6 +232,13 @@
+     NSUnimplementedMethod();
+ }
+ 
++static void forgetPlaces(NSView *view) {
++    NS_EXTRA(NSView, view)->_validTransforms = NO;
++    NS_EXTRA(NSView, view)->_validTrackingAreas = NO;
++    for (NSView *each in [view subviews])
++        forgetPlaces(each);
++}
++
+ - (void) setDocumentView: (NSView *) view {
+     if (_docView != nil) {
+         [[NSNotificationCenter defaultCenter]
+@@ -241,11 +251,22 @@
+                         object: _docView];
+     }
+ 
+-    [_docView removeFromSuperview];
+-
++    if ([_docView superview] == self) // (another clip view may have it by now)
++        [_docView removeFromSuperview];
++
++    BOOL flipped = [self isFlipped];
+     view = [view retain];
+     [_docView release];
+     _docView = view;
++    // LogicBridge (R565): a clip view is flipped as its document is. Its layer was made for the document before (or for none, which is not flipped): a
++    // column of a browser that got its list later had it at the lower end, out of sight.
++    if ([self isFlipped] != flipped)
++        forgetPlaces(self); // (where a click falls)
++    if ([self isFlipped] != flipped && [self layer] != nil) {
++        [[self layer] setGeometryFlipped: ![[self layer] isGeometryFlipped]];
++        for (NSView *each in [self subviews])
++            [[each layer] setGeometryFlipped: ![[each layer] isGeometryFlipped]];
++    }
+ 
+     [self addSubview: view];
+ 
+@@ -383,7 +404,53 @@
+     return [_docView isFlipped];
+ }
+ 
++// LogicBridge: a layer-backed clip view of one plain colour gives its layer that colour instead of a bitmap of it, and one
++// without a background gives it nothing (macOS: -[NSClipView updateLayer]). The bitmap, as large as the clip view, was
++// cleared, filled and handed to the GPU anew whenever the clip view changed its size.
++static char layerBackgroundKey;
++static Class backingLayerClass;
++static BOOL drawsItself(NSClipView *self) {
++    static IMP own;
++    if (own == NULL)
++        own = [NSClassFromString(@"NSClipView") instanceMethodForSelector: @selector(drawRect:)];
++    return [self methodForSelector: @selector(drawRect:)] != own;
++}
++
++static BOOL colorIsPlain(NSClipView *self) {
++    if (![self drawsBackground] || self->_backgroundColor == nil)
++        return YES;
++    NSColor *resolved = [(id) self->_backgroundColor _resolvedColor];
++    return resolved != nil && [resolved type] != NSColorTypePattern;
++}
++
++- (BOOL) wantsUpdateLayer {
++    static int off = -1;
++    if (off < 0)
++        off = getenv("LB_CLIP_BITMAP") != NULL;
++    if (backingLayerClass == Nil)
++        backingLayerClass = NSClassFromString(@"NSViewBackingLayer");
++    if (off || _layer == nil || object_getClass(_layer) != backingLayerClass || drawsItself(self) || !colorIsPlain(self))
++        return NO;
++    for (NSView *view in _subviews) // (one without a layer draws into the clip view's bitmap)
++        if (view->_layer == nil)
++            return NO;
++    return YES;
++}
++
++- (void) updateLayer {
++    CGColorRef color = [self drawsBackground] ? [[(id) _backgroundColor _resolvedColor] CGColor] : NULL;
++
++    [_layer setContents: nil];
++    if (color != NULL || objc_getAssociatedObject(self, &layerBackgroundKey) != nil)
++        [_layer setBackgroundColor: color];
++    objc_setAssociatedObject(self, &layerBackgroundKey, color != NULL ? _layer : nil, OBJC_ASSOCIATION_ASSIGN);
++}
++
+ - (void) drawRect: (NSRect) rect {
++    if (objc_getAssociatedObject(self, &layerBackgroundKey) != nil) {
++        [_layer setBackgroundColor: NULL];
++        objc_setAssociatedObject(self, &layerBackgroundKey, nil, OBJC_ASSOCIATION_ASSIGN);
++    }
+     if ([_docView isOpaque]) {
+         NSRect frame = [_docView frame];
+ 
+@@ -441,6 +508,26 @@
+         return NSEqualPoints(bounds.origin, _bounds.origin) == NO;
+     } else {
+         return NO;
++    }
++}
++
++// LogicBridge: a layer-backed clip view of one plain colour, or of none, looks the same wherever its document is: its
++// layer keeps its picture, the layers of its subviews move, and only what came into view is drawn (macOS: only the
++// exposed part of the document). Marking the clip view drew its background and the whole visible document at every step.
++static BOOL backgroundIsPlain(NSClipView *self) {
++    return !drawsItself(self) && colorIsPlain(self);
++}
++
++extern __attribute__((visibility("hidden"))) BOOL LBViewStillShows(NSView *view, NSRect rect); // NSView.m
++static void markExposed(NSClipView *self, NSRect strip) {
++    if (NSIsEmptyRect(strip))
++        return;
++    for (NSView *view in [self subviews]) {
++        NSRect part = NSIntersectionRect([self convertRect: strip toView: view], [view bounds]);
++        // (Logic scrolls by a fraction of a point and back at every step of a drag: two hairlines, at the top and at the bottom, had all of it
++        // drawn again.)
++        if (!LBViewStillShows(view, part))
++            [view setNeedsDisplayInRect: part];
+     }
+ }
+ 
+@@ -495,6 +582,11 @@
+                                           oldBounds.origin.x - point.x, newVisible.size.height);
+                 [self setNeedsDisplayInRect: NSIntersectionRect(strip, newVisible)];
+             }
++        } else if (_layer != nil && !NSIsEmptyRect(overlap) && ![self needsDisplay] && backgroundIsPlain(self)) {
++            markExposed(self, NSMakeRect(NSMinX(newVisible), NSMinY(newVisible), NSWidth(newVisible), NSMinY(overlap) - NSMinY(newVisible)));
++            markExposed(self, NSMakeRect(NSMinX(newVisible), NSMaxY(overlap), NSWidth(newVisible), NSMaxY(newVisible) - NSMaxY(overlap)));
++            markExposed(self, NSMakeRect(NSMinX(newVisible), NSMinY(newVisible), NSMinX(overlap) - NSMinX(newVisible), NSHeight(newVisible)));
++            markExposed(self, NSMakeRect(NSMaxX(overlap), NSMinY(newVisible), NSMaxX(newVisible) - NSMaxX(overlap), NSHeight(newVisible)));
+         } else {
+             [self setNeedsDisplay: YES];
+         }

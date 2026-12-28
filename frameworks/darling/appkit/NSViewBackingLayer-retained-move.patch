@@ -1,0 +1,30 @@
+--- a/AppKit/NSViewBackingLayer.m
++++ b/AppKit/NSViewBackingLayer.m
+@@ -1,6 +1,27 @@
+ #import <AppKit/NSViewBackingLayer.h>
+ 
++// AppKit only enters this scope after copying the overlapping pixels
++// within an existing bitmap. QuartzCore's frame setter normally asks the
++// delegate to recreate everything. Here AppKit marks the exposed strips
++// itself and immediately publishes the moved surface to the compositor.
++// Do not clear an already pending display request.
++static __thread NSViewBackingLayer *movingBacking;
+ @implementation NSViewBackingLayer
++- (void) _lbMoveRetainedFrame: (CGRect) frame {
++    NSViewBackingLayer *previous = movingBacking;
++    movingBacking = self;
++    @try {
++        [(id) self _lbSetContentsFrame: frame];
++    } @finally {
++        movingBacking = previous;
++    }
++}
++
++- (void) setNeedsDisplay {
++    if (self != movingBacking)
++        [super setNeedsDisplay];
++}
++
+ 
+ // On macOS, -[CALayer context] returns a CAContext, not Darling's internal
+ // CALayerContext; return nil so callers receive a valid id instead of hitting

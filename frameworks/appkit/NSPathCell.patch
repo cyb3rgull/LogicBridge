@@ -1,0 +1,102 @@
+--- a/NSPathCell.m
++++ b/NSPathCell.m
+@@ -5,6 +5,25 @@
+ 
+ #import "AppKit/NSRaise.h"
+ extern BOOL NSCellLBAppKitTrackingEntered;
++
++// LogicBridge (R562): a folder as Windows shows it.
++static NSImage *LBFolderImage(void) {
++    static NSImage *folder = nil;
++    if (folder == nil)
++        folder = [[NSImage imageWithSize: NSMakeSize(16, 16)
++                                 flipped: YES
++                          drawingHandler: ^BOOL(NSRect r) {
++                              CGFloat u = NSWidth(r) / 16;
++                              NSBezierPath *back = [NSBezierPath bezierPathWithRoundedRect: NSMakeRect(1 * u, 2.5 * u, 7 * u, 5 * u) xRadius: 1.2 * u yRadius: 1.2 * u];
++                              [back appendBezierPathWithRoundedRect: NSMakeRect(1 * u, 4 * u, 14 * u, 9.5 * u) xRadius: 1.2 * u yRadius: 1.2 * u];
++                              [[NSColor colorWithCalibratedRed: 0.89 green: 0.62 blue: 0.13 alpha: 1] setFill];
++                              [back fill];
++                              [[NSColor colorWithCalibratedRed: 1 green: 0.82 blue: 0.36 alpha: 1] setFill];
++                              [[NSBezierPath bezierPathWithRoundedRect: NSMakeRect(1 * u, 5.5 * u, 14 * u, 8 * u) xRadius: 1.2 * u yRadius: 1.2 * u] fill];
++                              return YES;
++                          }] retain];
++    return folder;
++}
+ 
+ @implementation NSPathCell
+ 
+@@ -142,6 +161,15 @@
+     return [NSPathComponentCell class];
+ }
+ 
++// LogicBridge (R562): a path is shown as Windows shows one, folder after folder with an arrow between them and without a root of its own.
++- (BOOL) _lbHidesCell: (NSPathComponentCell *) cell {
++    return [_pathComponentCells count] > 1 && cell == [_pathComponentCells objectAtIndex: 0] && [[[cell URL] path] isEqualToString: @"/"];
++}
++
++- (NSFont *) font {
++    return [super font] ?: [NSFont systemFontOfSize: [NSFont systemFontSizeForControlSize: [self controlSize]]];
++}
++
+ - (NSRect) rectOfPathComponentCell: (NSPathComponentCell *) cell
+                          withFrame: (NSRect) frame
+                             inView: (NSView *) view
+@@ -149,7 +177,7 @@
+     NSRect rect = frame;
+ 
+     for (NSPathComponentCell *check in _pathComponentCells) {
+-        rect.size.width = [check cellSize].width;
++        rect.size.width = [self _lbHidesCell: check] ? 0 : [check cellSize].width;
+ 
+         if (cell == check)
+             return rect;
+@@ -268,7 +296,9 @@
+         NSMutableString *currentPath = [NSMutableString string];
+ 
+         for (NSString *path in pathComponents) {
+-            [currentPath appendString: @"/"];
++            // LogicBridge (R562): "/", "/Users", "/Users/x" (it was "//", "///Users", ...)
++            if (![currentPath hasSuffix: @"/"] && ![path isEqualToString: @"/"])
++                [currentPath appendString: @"/"];
+             [currentPath appendString: path];
+ 
+             NSURL *currentURL =
+@@ -281,6 +311,9 @@
+             if (isFileURL) {
+                 title = [fm displayNameAtPath: currentPath];
+                 image = [ws iconForFile: currentPath];
++                BOOL directory = NO;
++                if ([fm fileExistsAtPath: currentPath isDirectory: &directory] && directory && [[currentPath pathExtension] length] == 0)
++                    image = LBFolderImage();
+             } else {
+                 title = [path stringByReplacingPercentEscapesUsingEncoding:
+                                       NSUTF8StringEncoding];
+@@ -292,6 +325,7 @@
+             [cell setURL: currentURL];
+             [cell setImage: image];
+             [cell setStringValue: title];
++            [cell setFont: [self font]];
+ 
+             [cells addObject: cell];
+         }
+@@ -323,7 +357,19 @@
+         NSRect cellFrame = [self rectOfPathComponentCell: cell
+                                                withFrame: frame
+                                                   inView: view];
++        if (cellFrame.size.width <= 0)
++            continue;
+         [cell drawWithFrame: cellFrame inView: view];
++        if (count + 1 < (NSInteger) [_pathComponentCells count] && _pathStyle != NSPathStylePopUp) {
++            CGFloat x = NSMaxX(cellFrame) - 9, y = NSMidY(cellFrame);
++            NSBezierPath *arrow = [NSBezierPath bezierPath];
++            [arrow moveToPoint: NSMakePoint(x, y - 3)];
++            [arrow lineToPoint: NSMakePoint(x + 3, y)];
++            [arrow lineToPoint: NSMakePoint(x, y + 3)];
++            [arrow setLineWidth: 1];
++            [[NSColor secondaryLabelColor] setStroke];
++            [arrow stroke];
++        }
+     }
+ }
+ 

@@ -1,0 +1,143 @@
+--- a/AppKit/NSStringDrawer.m
++++ b/AppKit/NSStringDrawer.m
+@@ -21,6 +21,10 @@
+ #import <AppKit/NSGraphicsContextFunctions.h>
+ #import <AppKit/NSLayoutManager.h>
+ #import <AppKit/NSStringDrawer.h>
++#import <AppKit/NSAttributedString.h>
++#import <AppKit/NSParagraphStyle.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #import <AppKit/NSStringDrawing.h>
+ #import <AppKit/NSTextContainer.h>
+ #import <AppKit/NSTextStorage.h>
+@@ -30,13 +34,26 @@
+ 
+ const CGFloat NSStringDrawerLargeDimension = 1000000.;
+ 
++typedef struct {
++    NSUInteger _limit;
++    NSSize _used;
++    NSRange _lastLine;
++    NSUInteger _visibleLines;
++    BOOL _fitted;
++    BOOL _hidden;
++} LBFittingResult;
++
+ @interface NSStringDrawer_CacheItem : NSObject {
+     @public
+     NSString* _string;
+     NSDictionary* _attributes;
+     NSAttributedString* _attributedString;
+     NSSize _maxSize;
+-}
++    @private
++    LBFittingResult _fit;
++}
++- (LBFittingResult *)lbFitting;
++
+ 
+ -(instancetype) initWithString: (NSString *) string
+                     attributes: (NSDictionary *) attribs
+@@ -336,6 +353,44 @@
+         *numberOfLines = 0;
+     if ([astring length] == 0)
+         return NSZeroSize;
++
++    // This path also returns line counts and truncation metadata. The
++    // regular size cache only stores dimensions. Keep fitting entries
++    // distinct even for equal dimensions and unlimited line counts.
++    // Avoid holding attachments, long documents or custom mutable data.
++    NSDictionary *singleRun = nil;
++    NSUInteger length = [astring length];
++    if (length <= 256 && maxSize.width >= 0 && maxSize.height >= 0 &&
++        maxSize.width <= NSStringDrawerLargeDimension && maxSize.height <= NSStringDrawerLargeDimension) {
++        NSRange run;
++        NSDictionary *attrs = [astring attributesAtIndex: 0 effectiveRange: &run];
++        if (run.location == 0 && run.length == length) {
++            singleRun = attrs;
++            for (id key in attrs) {
++                if (![key isEqual: NSFontAttributeName] && ![key isEqual: NSForegroundColorAttributeName] &&
++                    ![key isEqual: NSParagraphStyleAttributeName] && ![key isEqual: NSKernAttributeName]) {
++                    singleRun = nil;
++                    break;
++                }
++            }
++        }
++    }
++    if (singleRun != nil) {
++        NSStringDrawer_CacheItem *lookup = [[NSStringDrawer_CacheItem alloc]
++                initWithAttributedString: astring maxSize: maxSize];
++        [lookup lbFitting]->_fitted = YES;
++        [lookup lbFitting]->_limit = maximumNumberOfLines;
++        NSStringDrawer_CacheItem *hit = [_cache objectForKey: lookup];
++        [lookup release];
++        if (hit != nil && [hit->_attributedString length] == length &&
++            [[hit->_attributedString string] compare: [astring string] options: NSLiteralSearch] == NSOrderedSame) {
++            if (lastLine != NULL) *lastLine = [hit lbFitting]->_lastLine;
++            if (hasHiddenText != NULL) *hasHiddenText = [hit lbFitting]->_hidden;
++            if (numberOfLines != NULL) *numberOfLines = [hit lbFitting]->_visibleLines;
++            if (getenv("LB_TRACE_TEXT_FIT") != NULL) fprintf(stderr, "LB_FIT_TEXT hit\n");
++            return [hit lbFitting]->_used;
++        }
++    }
+ 
+     // Lay out with an unlimited height: a container that is too short makes the
+     // layout manager emit a clipped fragment for the line that does not fit.
+@@ -393,6 +448,30 @@
+         *hasHiddenText = NSMaxRange(last) < [astring length];
+     if (numberOfLines != NULL)
+         *numberOfLines = [lines count] / 2;
++    if (singleRun != nil) {
++        // Copy the paragraph separately. Copying an attributed string alone
++        // does not prevent subsequent mutations of the original style.
++        id style = [singleRun objectForKey: NSParagraphStyleAttributeName];
++        NSMutableDictionary *attrs = [singleRun mutableCopy];
++        if (style != nil) {
++            id snapshot = [style copy];
++            [attrs setObject: snapshot forKey: NSParagraphStyleAttributeName];
++            [snapshot release];
++        }
++        NSAttributedString *label = [[NSAttributedString alloc] initWithString: [astring string] attributes: attrs];
++        [attrs release];
++        NSStringDrawer_CacheItem *entry = [[NSStringDrawer_CacheItem alloc]
++                initWithAttributedString: label maxSize: maxSize];
++        [label release];
++        [entry lbFitting]->_fitted = YES;
++        [entry lbFitting]->_limit = maximumNumberOfLines;
++        [entry lbFitting]->_used = NSMakeSize(width, height);
++        [entry lbFitting]->_lastLine = last;
++        [entry lbFitting]->_hidden = NSMaxRange(last) < [astring length];
++        [entry lbFitting]->_visibleLines = [lines count] / 2;
++        [_cache setObject: entry forKey: entry];
++        [entry release];
++    }
+     return NSMakeSize(width, height);
+ }
+ 
+@@ -598,6 +677,7 @@
+ @end
+ 
+ @implementation NSStringDrawer_CacheItem
++- (LBFittingResult *)lbFitting { return &_fit; }
+ -(instancetype) initWithString: (NSString *) string
+      attributes: (NSDictionary *) attribs
+         maxSize: (NSSize) size
+@@ -650,7 +730,7 @@
+     else
+         h = [_string hash] ^ [_attributes hash];
+ 
+-    return h ^ ((unsigned long)(_maxSize.width * _maxSize.height));
++    return h ^ (_fit._fitted ? 0x9e3779b9u + _fit._limit : 0) ^ ((unsigned long)(_maxSize.width * _maxSize.height));
+ }
+ 
+ - (BOOL) isEqual: (id) object {
+@@ -662,6 +742,8 @@
+     }
+     NSStringDrawer_CacheItem *oo = (NSStringDrawer_CacheItem *) object;
+ 
++    if (_fit._fitted != oo->_fit._fitted || _fit._limit != oo->_fit._limit)
++        return NO;
+     if (!CGSizeEqualToSize(_maxSize, oo->_maxSize))
+         return NO;
+ 

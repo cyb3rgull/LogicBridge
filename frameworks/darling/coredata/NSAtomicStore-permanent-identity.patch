@@ -1,0 +1,97 @@
+--- a/NSManagedObjectID-Private.h
++++ b/NSManagedObjectID-Private.h
+@@ -3,6 +3,7 @@
+ 
+ @interface NSManagedObjectID (private)
+ - initWithEntity: (NSEntityDescription *) entity;
++- _initWithEntity: (NSEntityDescription *) entity referenceObject: reference;
+ - (NSString *) storeIdentifier;
+ 
+ // Do not use referenceObject directly except for debugging
+--- a/NSManagedObjectID.m
++++ b/NSManagedObjectID.m
+@@ -18,6 +18,17 @@
+     _referenceObject = (NSString *) CFUUIDCreateString(NULL, uuid);
+     CFRelease(uuid);
+ 
++    return self;
++}
++
++// Existing rows already have a stable reference. Avoid creating and
++// immediately discarding a temporary UUID for every fetched object.
++- _initWithEntity: (NSEntityDescription *) entity referenceObject: reference {
++    if ((self = [super init])) {
++        _entity = [entity retain];
++        _isTemporaryID = NO;
++        _referenceObject = [reference copy];
++    }
+     return self;
+ }
+ 
+--- a/NSAtomicStore.m
++++ b/NSAtomicStore.m
+@@ -77,43 +77,32 @@
+ - (NSManagedObjectID *) objectIDForEntity: (NSEntityDescription *) entity
+                           referenceObject: referenceObject
+ {
+-    NSMutableDictionary *refTable =
+-            [_objectIDTable objectForKey: [entity name]];
+-
+-    if (refTable == nil) {
+-        refTable = [NSMutableDictionary dictionary];
+-        [_objectIDTable setObject: refTable forKey: [entity name]];
++    // Independent context queues can request the same ID concurrently.
++    // Lookup and publication must use the same lock as explicit registration.
++    @synchronized(_objectIDTable) {
++        NSMutableDictionary *refTable = [_objectIDTable objectForKey: [entity name]];
++        NSManagedObjectID *result = [refTable objectForKey: referenceObject];
++        if (!result) {
++            result = [[[NSManagedObjectID alloc] _initWithEntity: entity
++                                                referenceObject: referenceObject] autorelease];
++            [result setStoreIdentifier: [self identifier]];
++            [result setPersistentStore: self];
++            [self _uniqueObjectID: result];
++        }
++        return result;
+     }
+-
+-    NSManagedObjectID *result = [refTable objectForKey: referenceObject];
+-
+-    if (result == nil) {
+-        result = [[[NSManagedObjectID alloc] initWithEntity: entity]
+-                autorelease];
+-
+-        [result setReferenceObject: referenceObject];
+-        [result setStoreIdentifier: [self identifier]];
+-        [result setPersistentStore: self];
+-
+-        [refTable setObject: result forKey: referenceObject];
+-    }
+-
+-    return result;
+ }
+ 
+ - (void) _uniqueObjectID: (NSManagedObjectID *) objectID {
+-    NSEntityDescription *entity = [objectID entity];
+-    NSMutableDictionary *refTable =
+-            [_objectIDTable objectForKey: [entity name]];
+-
+-    if (refTable == nil) {
+-        refTable = [NSMutableDictionary dictionary];
+-        [_objectIDTable setObject: refTable forKey: [entity name]];
++    @synchronized(_objectIDTable) {
++        NSString *name = [[objectID entity] name];
++        NSMutableDictionary *refTable = [_objectIDTable objectForKey: name];
++        if (!refTable) {
++            refTable = [NSMutableDictionary dictionary];
++            [_objectIDTable setObject: refTable forKey: name];
++        }
++        [refTable setObject: objectID forKey: [objectID referenceObject]];
+     }
+-
+-    id referenceObject = [objectID referenceObject];
+-
+-    [refTable setObject: objectID forKey: referenceObject];
+ }
+ 
+ - referenceObjectForObjectID: (NSManagedObjectID *) objectID {

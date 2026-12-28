@@ -1,0 +1,333 @@
+--- a/NSAssetCatalog.m
++++ NSAssetCatalog.m
+@@ -3,6 +3,8 @@
+  */
+ #import "NSAssetCatalog.h"
+ #import "NSSVGRenderer.h"
++#import <AppKit/NSAppearance.h>
++#import <AppKit/NSApplication.h>
+ #import <AppKit/NSBitmapImageRep.h>
+ #import <AppKit/NSCustomImageRep.h>
+ #import <AppKit/NSImage.h>
+@@ -396,14 +398,16 @@
+     return colors;
+ }
+ 
+-// Decodes an LZFSE stream; the size of the decoded data, 0 on failure. The ppc slice has no libcompression (OS X
+-// 10.11) and cannot read compressed renditions.
++// Decodes an LZFSE stream; the size of the decoded data, 0 on failure.
++// LogicBridge: Apple's open-source LZFSE decoder (github.com/lzfse/lzfse, BSD 3-clause; work/apple/lzfse) is built into
++// AppKit (darling/appkit/lb_lzfse.c), because this prefix's libcompression knows zlib only. A stream that needs more room
++// than `capacity` is a failure (the decoder then answers `capacity`; callers pass a bound that is never reached exactly).
++extern size_t lzfse_decode_buffer(uint8_t *dst_buffer, size_t dst_size, const uint8_t *src_buffer, size_t src_size, void *scratch_buffer);
+ static size_t decodeLZFSE(void *destination, size_t capacity, const void *source, size_t length) {
+-#ifndef __ppc__
+-    return compression_decode_buffer(destination, capacity, source, length, NULL, COMPRESSION_LZFSE);
+-#else
+-    return 0;
+-#endif /* __ppc__ */
++    if (capacity == 0 || length == 0)
++        return 0;
++    size_t produced = lzfse_decode_buffer(destination, capacity, source, length, NULL);
++    return produced >= capacity ? 0 : produced;
+ }
+ 
+ // The SVG document of a vector rendition's payload: plain text, or LZFSE compressed ("bvx").
+@@ -542,6 +546,196 @@
+     return produced > 0;
+ }
+ 
++// ---------------------------------------------------------------------------------------------------------------------
++// "deepmap2" bitmap compression (MLEC compression 11), as CoreUI of macOS 11 and later writes it. LogicBridge: the format
++// knowledge and the decoding steps are ported from car-unpacker-py (https://github.com/xiongnemo/car-unpacker-py, MIT
++// license, Copyright (c) 2026; a copy is in work/apple/car-unpacker-py) and were checked against Logic Pro 12.3.1's
++// catalogs (all four forms below occur there). After 16 bytes the body holds "dmp2", a decode type (1 raw, 2 default,
++// 3 lossless, 4 palette), a version, a predictor byte, a pixel format (1 gray, 2 gray+alpha, 3 BGR, 4 BGRA), width and
++// height (16 bit each), for a palette its size, type and entries, and then one or more bands: a 32 bit length and an
++// LZFSE stream each. The result is in the rendition's own layout (premultiplied BGRA, or gray and alpha), rows top first.
++// Not decoded: 16 bit wide-gamut pixels (format 20, the "RGBW" renditions; the standard-gamut rendition is used instead).
++
++static inline uint8_t dm2Clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t) v; }
++
++// One row of predicted values back to plain values (three values per pixel; `up` is the row above or NULL).
++static void dm2Unpredict(int type, const int16_t *data, const int16_t *up, int16_t *out, size_t count) {
++    const size_t stride = 3;
++    size_t head = count < stride ? count : stride;
++    switch (type) {
++    case 1: // per pixel, the left or the upper neighbour, whichever the first value's gradient picks
++        for (size_t i = 0; i < head; i++) out[i] = (int16_t) (data[i] + (up ? up[i] : 0));
++        for (size_t i = stride; i < count; i += stride) {
++            int left0 = out[i - stride], up0 = up ? up[i] : 0, upLeft0 = up ? up[i - stride] : 0;
++            int predicted = abs(up0 - upLeft0) <= abs(left0 - upLeft0) ? left0 : up0;
++            int useLeft = predicted == left0;
++            for (size_t o = 0; o < stride && i + o < count; o++)
++                out[i + o] = (int16_t) (data[i + o] + (useLeft ? out[i + o - stride] : (up ? up[i + o] : 0)));
++        }
++        break;
++    case 2: // left
++        for (size_t i = 0; i < head; i++) out[i] = data[i];
++        for (size_t i = stride; i < count; i++) out[i] = (int16_t) (data[i] + out[i - stride]);
++        break;
++    case 3: // up
++        for (size_t i = 0; i < count; i++) out[i] = (int16_t) (data[i] + (up ? up[i] : 0));
++        break;
++    case 4: // mean of left and up
++        for (size_t i = 0; i < head; i++) out[i] = (int16_t) (data[i] + (up ? up[i] : 0));
++        for (size_t i = stride; i < count; i++)
++            out[i] = (int16_t) (data[i] + (out[i - stride] + (up ? up[i] : 0) + 1) / 2);
++        break;
++    default:
++        memcpy(out, data, count * sizeof(int16_t));
++        break;
++    }
++}
++
++// A band of the default form: [alpha plane] [a predictor per row] [high bytes] [low bytes] of zigzag-coded 16 bit values,
++// one per pixel for gray and three (Y, Co, Cg) for colour. The rows it holds, 0 if it is not well-formed.
++static uint32_t dm2DefaultBand(const uint8_t *dec, size_t length, uint32_t width, int format, int chromaScale, uint8_t *out,
++                               size_t outPixelSize, uint32_t maxRows) {
++    const int hasAlpha = format == 2 || format == 4, isColor = format == 3 || format == 4, components = isColor ? 3 : 1;
++    const size_t perRow = (size_t) width * ((hasAlpha ? 1 : 0) + components * 2) + 1;
++    const uint32_t rows = (uint32_t) (length / perRow);
++    if (rows == 0 || rows > maxRows)
++        return 0;
++    const size_t pixelCount = (size_t) width * rows, alphaSize = hasAlpha ? pixelCount : 0, split = pixelCount * components;
++    const uint8_t *alpha = dec, *predictors = dec + alphaSize, *high = predictors + rows, *low = high + split;
++    const size_t count = (size_t) width * 3;
++    int16_t *buffers = malloc(count * 3 * sizeof(int16_t));
++    if (buffers == NULL)
++        return 0;
++    int16_t *data = buffers, *current = buffers + count, *previous = buffers + 2 * count;
++    BOOL havePrevious = NO;
++    for (uint32_t row = 0; row < rows; row++) {
++        const uint8_t *highRow = high + (size_t) row * width * components, *lowRow = low + (size_t) row * width * components;
++        if (isColor) {
++            for (size_t i = 0; i < count; i++) {
++                unsigned combined = lowRow[i] | ((unsigned) highRow[i] << 8);
++                int magnitude = (int) (combined >> 1);
++                data[i] = (int16_t) ((combined & 1) ? -magnitude : magnitude);
++            }
++        } else {
++            for (size_t px = 0; px < width; px++) {
++                unsigned combined = lowRow[px] | ((unsigned) highRow[px] << 8);
++                int magnitude = (int) (combined >> 1);
++                data[px * 3] = (int16_t) ((combined & 1) ? -magnitude : magnitude);
++                data[px * 3 + 1] = data[px * 3 + 2] = 0;
++            }
++        }
++        dm2Unpredict(predictors[row], data, havePrevious ? previous : NULL, current, count);
++        uint8_t *target = out + (size_t) row * width * outPixelSize;
++        for (size_t px = 0; px < width; px++, target += outPixelSize) {
++            const int y = current[px * 3];
++            const uint8_t a = hasAlpha ? alpha[(size_t) row * width + px] : 0xFF;
++            if (!isColor) {
++                if (outPixelSize == 2) { target[0] = (uint8_t) y; target[1] = a; }
++                else { target[0] = target[1] = target[2] = (uint8_t) y; target[3] = a; }
++            } else {
++                const int co = current[px * 3 + 1] * (1 << chromaScale), cg = current[px * 3 + 2] * (1 << chromaScale);
++                const int temp = y - cg / 2;
++                const uint8_t first = dm2Clamp(temp + co - co / 2), second = dm2Clamp(temp + cg), third = dm2Clamp(temp - co / 2);
++                if (outPixelSize == 4) { target[0] = first; target[1] = second; target[2] = third; target[3] = a; }
++                else { target[0] = second; target[1] = a; }
++            }
++        }
++        int16_t *swap = previous; previous = current; current = swap;
++        havePrevious = YES;
++    }
++    free(buffers);
++    return rows;
++}
++
++static NSMutableData *decodeDeepmap2(Span body, size_t pixelSize, uint32_t width, uint32_t height) {
++    size_t at = 0;
++    while (at + 4 <= body.length && at <= 64 && memcmp(body.bytes + at, "dmp2", 4) != 0)
++        at++;
++    if (at + 12 > body.length || memcmp(body.bytes + at, "dmp2", 4) != 0)
++        return nil;
++    const uint8_t *header = body.bytes + at;
++    const int type = header[4], version = header[5], format = header[7];
++    const uint32_t headerWidth = le16(header + 8), headerHeight = le16(header + 10);
++    size_t headerSize = 12;
++    uint32_t paletteSize = 0, paletteType = 0;
++    const uint8_t *palette = NULL;
++    if (type == 4) {
++        if (at + 16 > body.length)
++            return nil;
++        paletteSize = le16(header + 12);
++        paletteType = le16(header + 14);
++        headerSize = 16 + (size_t) paletteSize * 4;
++        palette = header + 16;
++    }
++    if (headerWidth != width || at + headerSize > body.length || format < 1 || format > 4)
++        return nil;                    // 16 bit pixels (format 20) and tiles of another width are not decoded
++    (void) headerHeight;               // bands are counted; a header height that wraps at 65536 is not relied on
++    const size_t formatSize = (size_t) format;      // 1 gray, 2 gray+alpha, 3 BGR, 4 BGRA: also their byte counts
++    NSMutableData *result = [NSMutableData dataWithLength: (size_t) width * height * pixelSize];
++    uint8_t *out = [result mutableBytes];
++    const size_t bound = (size_t) width * height * 7 + height + 4096;
++    uint8_t *scratch = malloc(bound);
++    if (scratch == NULL)
++        return nil;
++    uint32_t row = 0;
++    size_t cursor = at + headerSize;
++    BOOL ok = YES;
++    while (ok && row < height && cursor + 4 <= body.length) {
++        const uint32_t streamSize = le32(body.bytes + cursor);
++        if (streamSize == 0 || cursor + 4 + streamSize > body.length)
++            break;
++        const uint8_t *stream = body.bytes + cursor + 4;
++        cursor += 4 + streamSize;
++        size_t length;
++        const uint8_t *dec;
++        if (type == 1) { dec = stream; length = streamSize; }
++        else { length = decodeLZFSE(scratch, bound, stream, streamSize); dec = scratch; }
++        if (length == 0) { ok = NO; break; }
++        uint8_t *target = out + (size_t) row * width * pixelSize;
++        uint32_t rows = 0;
++        if (type == 2) {
++            rows = dm2DefaultBand(dec, length, width, format, version != 0 ? 1 : 0, target, pixelSize, height - row);
++        } else if (type == 1 || type == 3) {
++            rows = (uint32_t) (length / ((size_t) width * formatSize));
++            if (rows > height - row) rows = height - row;
++            for (size_t i = 0; i < (size_t) width * rows; i++) {
++                const uint8_t *source = dec + i * formatSize;
++                uint8_t *pixel = target + i * pixelSize;
++                if (pixelSize == 4) {
++                    if (format >= 3) { pixel[0] = source[0]; pixel[1] = source[1]; pixel[2] = source[2]; pixel[3] = format == 4 ? source[3] : 0xFF; }
++                    else { pixel[0] = pixel[1] = pixel[2] = source[0]; pixel[3] = format == 2 ? source[1] : 0xFF; }
++                } else {
++                    if (format >= 3) { pixel[0] = source[1]; pixel[1] = format == 4 ? source[3] : 0xFF; }
++                    else { pixel[0] = source[0]; pixel[1] = format == 2 ? source[1] : 0xFF; }
++                }
++            }
++        } else if (type == 4 && palette != NULL && (paletteType == 3 || paletteType == 4) && pixelSize == 4) {
++            // type 3: an alpha plane, then an index plane into colours; type 4: indices into colours with their alpha
++            const size_t planes = paletteType == 3 ? 2 : 1;
++            rows = (uint32_t) (length / ((size_t) width * planes));
++            if (rows > height - row) rows = height - row;
++            const size_t n = (size_t) width * rows;
++            const uint8_t *indices = paletteType == 3 ? dec + (length / 2 / width) * width : dec;
++            if (paletteType == 3) indices = dec + (length / (2 * (size_t) width)) * (size_t) width;
++            for (size_t i = 0; i < n && ok; i++) {
++                const uint32_t index = indices[i];
++                if (index >= paletteSize) { ok = NO; break; }
++                const uint32_t entry = le32(palette + (size_t) index * 4);
++                uint8_t *pixel = target + i * 4;
++                pixel[0] = (uint8_t) entry; pixel[1] = (uint8_t) (entry >> 8); pixel[2] = (uint8_t) (entry >> 16);
++                pixel[3] = paletteType == 3 ? dec[i] : (uint8_t) (entry >> 24);
++            }
++        } else {
++            ok = NO;
++        }
++        if (rows == 0) ok = NO;
++        row += rows;
++    }
++    free(scratch);
++    return ok && row == height ? result : nil;
++}
++
++
+ // The pixels of a bitmap rendition, rows top first, and their stride; nil if
+ // the rendition is not a bitmap this reader understands.
+ static NSData *decodeBitmapPixels(Span rendition, size_t *strideOut) {
+@@ -587,36 +781,7 @@
+                 return nil;
+         }
+     } else if (compression == CompressionDeepmap2) {
+-        if (body.length < 32 || memcmp(body.bytes + 16, "dmp2", 4) != 0)
+-            return nil;
+-        uint32_t payloadLen = le32(body.bytes + 28);
+-        Span stream;
+-        if (!spanWithin(body, 32, payloadLen, &stream))
+-            return nil;
+-        if (body.bytes[20] == 2 && pixelSize == 2) {
+-            size_t planeBound = (size_t) width * height * 4 + height + 4096;
+-            NSMutableData *raw = [NSMutableData data];
+-            if (!appendLZFSE(raw, stream, planeBound) || [raw length] < (size_t) width * height)
+-                return nil;
+-            // Only the alpha plane, the first, is read. The planes after it hold the grey of the pixels, which
+-            // are all zero for black images (the template images this form is used for); a catalog with grey
+-            // that varies is not decoded rather than shown with the wrong pixels.
+-            const uint8_t *rawBytes = [raw bytes];
+-            for (size_t i = (size_t) width * height; i < [raw length]; i++)
+-                if (rawBytes[i] != 0)
+-                    return nil;
+-            pixels = [NSMutableData dataWithLength: (size_t) width * height * 2];
+-            const uint8_t *alpha = [raw bytes];
+-            uint8_t *out = [pixels mutableBytes];
+-            for (size_t i = 0; i < (size_t) width * height; i++) {
+-                out[i * 2] = 0;
+-                out[i * 2 + 1] = alpha[i];
+-            }
+-        } else {
+-            pixels = [NSMutableData data];
+-            if (!appendLZFSE(pixels, stream, bound))
+-                return nil;
+-        }
++        pixels = decodeDeepmap2(body, pixelSize, width, height);
+     }
+     if (pixels == nil || [pixels length] % height != 0 || [pixels length] / height < (size_t) width * pixelSize)
+         return nil;
+@@ -705,6 +870,32 @@
+     [list addObject: rendition];
+ }
+ 
++// LogicBridge: images have appearance variants like colours. The identifiers of the catalog's dark appearances (the
++// plain ones; the high-contrast variants are not chosen), and whether the application currently draws dark.
++static void darkImageAppearanceLeaf(Span key, Span value, void *context) {
++    if (value.length >= 2 && key.length >= 4 && memmem(key.bytes, key.length, "Dark", 4) != NULL &&
++        memmem(key.bytes, key.length, "Accessibility", 13) == NULL && memmem(key.bytes, key.length, "HighContrast", 12) == NULL)
++        [(NSMutableSet *) context addObject: [NSNumber numberWithUnsignedShort: le16(value.bytes)]];
++}
++
++static BOOL applicationDrawsDark(void) {
++    NSAppearance *appearance = [NSAppearance currentDrawingAppearance];
++    if (appearance == nil)
++        appearance = [NSApp effectiveAppearance];
++    NSAppearanceName match = [appearance bestMatchFromAppearancesWithNames:
++        [NSArray arrayWithObjects: NSAppearanceNameAqua, NSAppearanceNameDarkAqua, nil]];
++    return match != nil && [match isEqualToString: NSAppearanceNameDarkAqua];
++}
++
++// Lower is better: the appearance that is drawn, then the default appearance, then any other; within one appearance the
++// standard gamut.
++static unsigned imageRank(const KeyFormat *format, Span key, NSSet *darkAppearances, BOOL wantDark) {
++    unsigned appearance = keyAttribute(format, key, AttributeAppearance);
++    BOOL dark = appearance != 0 && [darkAppearances containsObject: [NSNumber numberWithUnsignedShort: appearance]];
++    unsigned order = appearance == 0 ? (wantDark ? 1 : 0) : dark == wantDark ? (wantDark ? 0 : 1) : 2;
++    return (order * 64 + (appearance & 31)) * 2 + (keyAttribute(format, key, AttributeDisplayGamut) != 0);
++}
++
+ @implementation NSAssetCatalog
+ 
+ - (void) _indexImages {
+@@ -984,8 +1175,14 @@
+         NSArray *renditions = identifier ? [_renditions objectForKey: identifier] : nil;
+ 
+         // For each variant (the key without the appearance and the display
+-        // gamut), the rendition of the default appearance and the standard
++        // gamut), the rendition of the appearance that is drawn (LogicBridge: dark
++        // variants in Dark Mode), else of the default appearance, and the standard
+         // gamut if there is one.
++        NSMutableSet *darkAppearances = [NSMutableSet set];
++        BOMStore bom;
++        if (_data != nil && bomOpen((Span) { [_data bytes], [_data length] }, &bom))
++            bomTree(&bom, "APPEARANCEKEYS", darkImageAppearanceLeaf, darkAppearances);
++        BOOL wantDark = [darkAppearances count] > 0 && applicationDrawsDark();
+         NSMutableDictionary *chosen = [NSMutableDictionary dictionary];
+         for (NSAssetCatalogRendition *rendition in renditions) {
+             uint32_t pixelFormat = le32(rendition->value.bytes + 24);
+@@ -1004,11 +1201,8 @@
+             }
+             [variant appendBytes: &pixelFormat length: sizeof(pixelFormat)];
+             NSAssetCatalogRendition *previous = [chosen objectForKey: variant];
+-            unsigned rank = keyAttribute(&format, rendition->key, AttributeAppearance) * 2 +
+-                            (keyAttribute(&format, rendition->key, AttributeDisplayGamut) != 0);
+-            if (previous == nil ||
+-                rank < keyAttribute(&format, previous->key, AttributeAppearance) * 2 +
+-                               (keyAttribute(&format, previous->key, AttributeDisplayGamut) != 0))
++            unsigned rank = imageRank(&format, rendition->key, darkAppearances, wantDark);
++            if (previous == nil || rank < imageRank(&format, previous->key, darkAppearances, wantDark))
+                 [chosen setObject: rendition forKey: variant];
+         }
+ 

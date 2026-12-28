@@ -1,0 +1,23 @@
+# nothing of an application, of macOS or of a build belongs in here
+*.app/
+*.dmg
+*.pkg
+*.logicx/
+*.logikcs
+*.dylib
+*.framework/
+*.macho
+*.metallib
+*.ttf
+*.ttc
+*.otf
+*.exe
+*.dll
+*.pdb
+*.o
+*.obj
+*.lib
+*.log
+*.7z
+build/
+__pycache__/

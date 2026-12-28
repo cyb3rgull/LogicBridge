@@ -1,0 +1,26 @@
+--- /tmp/NSImageSymbolGlyphs.m.orig
++++ NSImageSymbolGlyphs.m
+@@ -951,6 +951,23 @@
+     for (size_t i = 0; i < sizeof(tablerSymbols) / sizeof(tablerSymbols[0]); i++)
+         if (strcmp(tablerSymbols[i].symbol, string) == 0)
+             return tablerSymbols[i].svg;
++    // LogicBridge: further substitutes are data, not code: SystemSymbols/LBSymbolMap.plist maps a symbol name to the
++    // name of an SVG in the same directory (Tabler icons, MIT), so coverage grows without a rebuild.
++    static NSDictionary *extra = nil;
++    static BOOL loaded = NO;
++    @synchronized([NSImage class]) {
++        if (!loaded) {
++            loaded = YES;
++            NSString *path = [[NSBundle bundleForClass: [NSImage class]] pathForResource: @"LBSymbolMap"
++                                                                                  ofType: @"plist"
++                                                                             inDirectory: @"SystemSymbols"];
++            if (path != nil)
++                extra = [[NSDictionary alloc] initWithContentsOfFile: path];
++        }
++    }
++    NSString *mapped = [extra objectForKey: name];
++    if ([mapped isKindOfClass: [NSString class]])
++        return [mapped UTF8String];
+     return NULL;
+ }
+ 

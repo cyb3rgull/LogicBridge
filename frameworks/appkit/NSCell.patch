@@ -1,0 +1,259 @@
+--- a/NSCell.m
++++ b/NSCell.m
+@@ -137,6 +137,8 @@
+     return (unsigned) alignment;
+ }
+ 
++static const NSInteger LBSendActionOnMaskSet = (NSInteger) 1 << 62; // (see -sendActionOn:)
++
+ @implementation NSCell
+ 
+ NS_EXTRA_SYNTHESIZE_COPY(NSCell, identifier, _identifier, NSUserInterfaceItemIdentifier, identifier, setIdentifier:)
+@@ -171,6 +173,18 @@
+ }
+ 
+ #pragma mark -
++
++// LogicBridge (R564): the flags of a cell that MAToolKit reads and writes itself, at the bits they have in an archive (counted from its highest): 12 continuous,
++// 13 acts on mouse down, 23 on mouse dragged, 26 not on mouse up, and in the second word 50 (18) the cell being edited. Without them Logic's buttons
++// that act when they are pressed waited for the release, and the fields of the control bar drew their value behind the text being typed.
++static void syncActionFlags(NSCell *self) {
++    NSInteger mask = [self _lbEffectiveSendActionMask];
++    self->_cFlags &= ~(((NSUInteger) 1 << 12) | ((NSUInteger) 1 << 13) | ((NSUInteger) 1 << 23) | ((NSUInteger) 1 << 26));
++    if (NS_EXTRA(NSCell, self)->_isContinuous) self->_cFlags |= (NSUInteger) 1 << 12;
++    if (mask & NSEventMaskLeftMouseDown) self->_cFlags |= (NSUInteger) 1 << 13;
++    if (mask & NSEventMaskLeftMouseDragged) self->_cFlags |= (NSUInteger) 1 << 23;
++    if (!(mask & NSEventMaskLeftMouseUp)) self->_cFlags |= (NSUInteger) 1 << 26;
++}
+ 
+ - (void) _applyAppleFlags: (unsigned int) flags flags2: (unsigned int) flags2 {
+     // These flags are big endian so the first flag is over on the left of the
+@@ -201,7 +215,9 @@
+     // 0x00000100 = action on mouse drag
+     NS_EXTRA(NSCell, self)->_isContinuous = (flags & (NSCellAppleFlagContinuous | NSCellAppleFlagActOnMouseDrag)) ? YES : NO;
+ 
+-    // actOnMouseDown = (flags & 0x00040000)
++    // LogicBridge (R564): when the action is sent is archived in three flags: 0x00040000 on mouse down, 0x00000100 while dragging, 0x00000020 not on mouse up.
++    NS_EXTRA(NSCell, self)->_sendActionOnMask = LBSendActionOnMaskSet | ((flags & 0x00040000) ? NSEventMaskLeftMouseDown : 0) | ((flags & 0x00000020) ? 0 : NSEventMaskLeftMouseUp);
++    syncActionFlags(self);
+     // isLeaf         = (flags & 0x00020000)
+ 
+     // invObjectVal  = (flags & 0x00010000)
+@@ -561,24 +577,32 @@
+ // Setting a mask with that event makes the cell continuous, one without it makes it not.
+ // Frameworks such as MAToolKit read the mask a cell starts with to decide whether its value
+ // changes are sent while the mouse is dragged.
+-static const NSInteger LBSendActionOnMaskSet = (NSInteger) 1 << 62;
+-
+ - (NSEventMask) _continuousActionMask {
+     return NSEventMaskPeriodic;
+ }
+ 
++static NSInteger effectiveSendActionMask(NSCell *cell, NSEventMask continuous) {
++    // The stored mask carries a marker bit once set, so a new cell (all zero) reads as mouse-up.
++    NSInteger stored = NS_EXTRA(NSCell, cell)->_sendActionOnMask;
++    NSInteger old = (stored & LBSendActionOnMaskSet) ? (stored & ~LBSendActionOnMaskSet) : NSEventMaskLeftMouseUp;
++    if (NS_EXTRA(NSCell, cell)->_isContinuous)
++        old |= continuous;
++    return old;
++}
++
++- (NSInteger) _lbEffectiveSendActionMask {
++    return effectiveSendActionMask(self, [self _continuousActionMask]);
++}
++
+ - (NSInteger) sendActionOn: (NSInteger) mask {
+     NSEventMask continuous = [self _continuousActionMask];
+-    // The stored mask carries a marker bit once set, so a new cell (all zero) reads as mouse-up.
+-    NSInteger stored = NS_EXTRA(NSCell, self)->_sendActionOnMask;
+-    NSInteger old = (stored & LBSendActionOnMaskSet) ? (stored & ~LBSendActionOnMaskSet) : NSEventMaskLeftMouseUp;
+-    if (NS_EXTRA(NSCell, self)->_isContinuous)
+-        old |= continuous;
++    NSInteger old = effectiveSendActionMask(self, continuous);
+     BOOL isContinuous = (mask & (NSEventMaskPeriodic | NSEventMaskLeftMouseDragged)) ? YES : NO;
+     if (isContinuous)
+         mask &= ~(NSInteger) continuous;
+     NS_EXTRA(NSCell, self)->_sendActionOnMask = (mask & ~LBSendActionOnMaskSet) | LBSendActionOnMaskSet;
+     NS_EXTRA(NSCell, self)->_isContinuous = isContinuous;
++    syncActionFlags(self);
+     return old;
+ }
+ 
+@@ -673,7 +697,7 @@
+ - (BOOL) _hasKeyboardFocusInView: (NSView *) controlView {
+     NSWindow *window = [controlView window];
+ 
+-    if (window == nil || ![window isKeyWindow] || [window firstResponder] != controlView)
++    if (window == nil || [window firstResponder] != controlView || ![window isKeyWindow])
+         return NO;
+     if ([controlView isKindOfClass: [NSMatrix class]]) {
+         if ([(NSMatrix *) controlView keyCell] != self)
+@@ -721,7 +745,8 @@
+ 
+ - (NSString *) stringValue {
+     NSString *formatted;
+-    if (NS_EXTRA(NSCell, self)->_formatter != nil)
++    if (NS_EXTRA(NSCell, self)->_formatter != nil && (NS_EXTRA(NSCell, self)->_hasValidObjectValue ||
++                                                      ![NS_EXTRA(NSCell, self)->_objectValue isKindOfClass: [NSString class]]))
+         if ((formatted = [NS_EXTRA(NSCell, self)->_formatter stringForObjectValue: NS_EXTRA(NSCell, self)->_objectValue]) !=
+             nil)
+             return formatted;
+@@ -1102,6 +1127,7 @@
+ 
+ - (void) setContinuous: (BOOL) flag {
+     NS_EXTRA(NSCell, self)->_isContinuous = flag;
++    syncActionFlags(self);
+ }
+ 
+ - (void) setShowsFirstResponder: (BOOL) value {
+@@ -1174,7 +1200,9 @@
+                       errorDescription: NULL]) {
+             value = formattedValue;
+         } else {
+-            // Invalid format
++            // LogicBridge: text the formatter cannot translate leaves no valid object, but the cell still shows it (and
++            // -stringValue returns it); it used to be dropped, so an editor opened on such a value was empty.
++            [self setObjectValue: value];
+             NS_EXTRA(NSCell, self)->_hasValidObjectValue = NO;
+             return;
+         }
+@@ -1324,17 +1352,17 @@
+         untilMouseUp: (BOOL) untilMouseUp
+ {
+     NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+-    NSPoint lastPoint;
+     BOOL result = NO;
+-
+-    if (![self startTrackingAt: [event locationInWindow] inView: view])
++    // The points are in the coordinates of the control view (as documented; applications' cells rely on it).
++    NSPoint lastPoint = [view convertPoint: [event locationInWindow] fromView: nil];
++
++    if (![self startTrackingAt: lastPoint inView: view])
+         return NO;
+ 
+     do {
+         NSPoint currentPoint;
+         BOOL isWithinCellFrame;
+ 
+-        lastPoint = [event locationInWindow];
+         currentPoint = [view convertPoint: [event locationInWindow]
+                                  fromView: nil];
+         isWithinCellFrame =
+@@ -1343,7 +1371,7 @@
+         if (untilMouseUp) {
+             if ([event type] == NSLeftMouseUp) {
+                 [self stopTracking: lastPoint
+-                                at: [event locationInWindow]
++                                at: currentPoint
+                             inView: view
+                          mouseIsUp: YES];
+                 result = YES;
+@@ -1352,7 +1380,7 @@
+         } else if (isWithinCellFrame) {
+             if ([event type] == NSLeftMouseUp) {
+                 [self stopTracking: lastPoint
+-                                at: [event locationInWindow]
++                                at: currentPoint
+                             inView: view
+                          mouseIsUp: YES];
+                 result = YES;
+@@ -1360,7 +1388,7 @@
+             }
+         } else {
+             [self stopTracking: lastPoint
+-                            at: [event locationInWindow]
++                            at: currentPoint
+                         inView: view
+                      mouseIsUp: NO];
+             result = NO;
+@@ -1369,7 +1397,7 @@
+ 
+         if (untilMouseUp || isWithinCellFrame) {
+             if (![self continueTracking: lastPoint
+-                                     at: [event locationInWindow]
++                                     at: currentPoint
+                                  inView: view])
+                 break;
+ 
+@@ -1378,6 +1406,7 @@
+                                             to: [(NSControl *) view target]];
+         }
+ 
++        lastPoint = currentPoint;
+         [[view window] flushWindow];
+ 
+         event = [[view window] nextEventMatchingMask: NSLeftMouseUpMask |
+@@ -1388,7 +1417,13 @@
+     return result;
+ }
+ 
++// LogicBridge (R564): the editor that has just been given this cell's text and looks, and the cell.
++static NSText *sPreparedEditor;
++static NSCell *sPreparedCell;
++
+ - (NSText *) setUpFieldEditorAttributes: (NSText *) editor {
++    sPreparedEditor = editor;
++    sPreparedCell = self;
+     [editor setEditable: [self isEditable]];
+     [editor setSelectable: [self isSelectable]];
+     NSString *strValue = nil;
+@@ -1418,6 +1453,17 @@
+                              editor: (NSText *) editor
+                            delegate: delegate
+ {
++    // LogicBridge (R564): editing or selecting in a cell gives the editor the cell's text, font and colours, as documented. The controls here do that
++    // themselves before they come; Logic's own (the fields of its control bar) leave it to the cell, and opened an empty white box. An editor that is at
++    // work for this delegate in this view keeps what has been typed.
++    BOOL prepared = sPreparedEditor == editor && sPreparedCell == self;
++    sPreparedEditor = nil;
++    sPreparedCell = nil;
++    if (!prepared && !([(NSTextView *) editor delegate] == delegate && [editor isDescendantOf: view])) {
++        [self setUpFieldEditorAttributes: editor];
++        sPreparedEditor = nil;
++        sPreparedCell = nil;
++    }
+     /* There is some funkiness here where the editor is already in the control
+        and it is moving to a different cell or the same cell is being edited
+        after a makeFirstResponder This needs to be straightened out
+@@ -1437,6 +1483,11 @@
+             [view addSubview: clipView];
+         }
+ 
++        // LogicBridge: behind the text shows what the editor shows; a clip view paints a background by itself, which
++        // covered the shape of a field without one.
++        [clipView setDrawsBackground: [editor drawsBackground]];
++        if ([editor drawsBackground] && [editor backgroundColor] != nil)
++            [clipView setBackgroundColor: [editor backgroundColor]];
+         [clipView
+                 setAutoresizingMask: NSViewWidthSizable | NSViewHeightSizable];
+         [editor setAutoresizingMask: 0];
+@@ -1452,6 +1503,7 @@
+     }
+     [[view window] makeFirstResponder: editor];
+     [editor setDelegate: delegate];
++    [view setNeedsDisplay: YES]; // (it no longer draws the text itself)
+ 
+     if ([editor isKindOfClass: [NSTextView class]]) {
+         NSCellUndoManager *undoManager = [[NSCellUndoManager alloc] init];
+@@ -1508,6 +1560,21 @@
+ 
+ - (void) endEditing: (NSText *) editor {
+     [self setStringValue: [editor string]];
++    // LogicBridge (R564): the editor leaves the view, as documented. A control of AppKit that keeps it as its -currentEditor takes it out itself.
++    NSView *place = [editor superview], *host = place;
++    if ([place isKindOfClass: [NSClipView class]] && [(NSClipView *) place documentView] == editor)
++        host = [place superview];
++    else
++        place = editor;
++    if (host == nil || ([host isKindOfClass: [NSControl class]] && [(NSControl *) host currentEditor] == editor))
++        return;
++    [editor setDelegate: nil];
++    [[editor retain] autorelease];
++    [[place retain] autorelease];
++    if ([[host window] firstResponder] == editor)
++        [[host window] makeFirstResponder: host];
++    [place removeFromSuperview];
++    [host setNeedsDisplay: YES];
+ }
+ 
+ - (void) resetCursorRect: (NSRect) rect inView: (NSView *) view {

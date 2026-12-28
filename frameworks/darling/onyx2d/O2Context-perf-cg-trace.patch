@@ -1,0 +1,167 @@
+--- a/Onyx2D/O2Context.m
++++ b/Onyx2D/O2Context.m
+@@ -697,7 +697,7 @@
+     [self clipToState: O2GStateClipState(gState)];
+ }
+ 
+-void O2ContextClipToMask(O2ContextRef self, O2Rect rect, O2ImageRef image) {
++static void O2ContextClipToMask_lbImpl(O2ContextRef self, O2Rect rect, O2ImageRef image) {
+     if (self == nil)
+         return;
+ 
+@@ -1228,9 +1228,8 @@
+     O2ContextFillRects(self, &rect, 1);
+ }
+ 
+-void O2ContextFillRects(O2ContextRef self, const O2Rect *rects,
+-                        NSUInteger count)
+-{
++static void O2ContextFillRects_lbImpl(O2ContextRef self, const O2Rect *rects,
++                        NSUInteger count) {
+     if (self == nil)
+         return;
+ 
+@@ -1286,7 +1285,7 @@
+     O2ColorRelease(color);
+ }
+ 
+-void O2ContextDrawPath(O2ContextRef self, O2PathDrawingMode pathMode) {
++static void O2ContextDrawPath_lbImpl(O2ContextRef self, O2PathDrawingMode pathMode) {
+     if (self == nil)
+         return;
+ 
+@@ -1374,9 +1373,8 @@
+     O2ContextRestoreGState(self);
+ }
+ 
+-void O2ContextShowGlyphs(O2ContextRef self, const O2Glyph *glyphs,
+-                         NSUInteger count)
+-{
++static void O2ContextShowGlyphs_lbImpl(O2ContextRef self, const O2Glyph *glyphs,
++                         NSUInteger count) {
+     if (self == nil)
+         return;
+ 
+@@ -1414,9 +1412,8 @@
+ #endif
+ }
+ 
+-void O2ContextShowGlyphsWithAdvances(O2ContextRef self, const O2Glyph *glyphs,
+-                                     const O2Size *advances, NSUInteger count)
+-{
++static void O2ContextShowGlyphsWithAdvances_lbImpl(O2ContextRef self, const O2Glyph *glyphs,
++                                     const O2Size *advances, NSUInteger count) {
+     if (self == nil)
+         return;
+ 
+@@ -1477,14 +1474,14 @@
+     O2ContextShowText(self, text, count);
+ }
+ 
+-void O2ContextDrawShading(O2ContextRef self, O2ShadingRef shading) {
++static void O2ContextDrawShading_lbImpl(O2ContextRef self, O2ShadingRef shading) {
+     if (self == nil)
+         return;
+ 
+     [self drawShading: shading];
+ }
+ 
+-void O2ContextDrawImage(O2ContextRef self, O2Rect rect, O2ImageRef image) {
++static void O2ContextDrawImage_lbImpl(O2ContextRef self, O2Rect rect, O2ImageRef image) {
+     if (self == nil || image == nil)
+         return;
+ 
+@@ -1754,3 +1751,93 @@
+ }
+ 
+ @end
++
++// LogicBridge: LB_PERF_CG=1 prints every drawing operation that takes more than a millisecond, with the size of the
++// clip it worked in (to find what makes a view slow to draw).
++static int LBCGPerfEnabled(void) {
++    static int enabled = -1;
++    if (enabled < 0)
++        enabled = getenv("LB_PERF_CG") != NULL;
++    return enabled;
++}
++
++static void LBCGPerfNote(const char *what, O2ContextRef self, CFAbsoluteTime seconds) {
++    if (seconds < 0.001)
++        return;
++    O2Rect clip = O2ContextGetClipBoundingBox(self);
++    O2AffineTransform ctm = O2ContextGetCTM(self);
++    fprintf(stderr, "LB_PERF_CG %s %.1fms clip %.0fx%.0f scale %.2f\n", what, seconds * 1000.0, clip.size.width, clip.size.height, ctm.a);
++}
++
++void O2ContextClipToMask(O2ContextRef self, O2Rect rect, O2ImageRef image) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextClipToMask_lbImpl(self, rect, image);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextClipToMask_lbImpl(self, rect, image);
++    LBCGPerfNote("ClipToMask", self, CFAbsoluteTimeGetCurrent() - started);
++}
++
++void O2ContextFillRects(O2ContextRef self, const O2Rect *rects,
++                        NSUInteger count) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextFillRects_lbImpl(self, rects, count);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextFillRects_lbImpl(self, rects, count);
++    LBCGPerfNote("FillRects", self, CFAbsoluteTimeGetCurrent() - started);
++}
++
++void O2ContextDrawPath(O2ContextRef self, O2PathDrawingMode pathMode) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextDrawPath_lbImpl(self, pathMode);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextDrawPath_lbImpl(self, pathMode);
++    LBCGPerfNote("DrawPath", self, CFAbsoluteTimeGetCurrent() - started);
++}
++
++void O2ContextShowGlyphs(O2ContextRef self, const O2Glyph *glyphs,
++                         NSUInteger count) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextShowGlyphs_lbImpl(self, glyphs, count);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextShowGlyphs_lbImpl(self, glyphs, count);
++    LBCGPerfNote("ShowGlyphs", self, CFAbsoluteTimeGetCurrent() - started);
++}
++
++void O2ContextShowGlyphsWithAdvances(O2ContextRef self, const O2Glyph *glyphs,
++                                     const O2Size *advances, NSUInteger count) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextShowGlyphsWithAdvances_lbImpl(self, glyphs, advances, count);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextShowGlyphsWithAdvances_lbImpl(self, glyphs, advances, count);
++    LBCGPerfNote("ShowGlyphsWithAdvances", self, CFAbsoluteTimeGetCurrent() - started);
++}
++
++void O2ContextDrawShading(O2ContextRef self, O2ShadingRef shading) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextDrawShading_lbImpl(self, shading);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextDrawShading_lbImpl(self, shading);
++    LBCGPerfNote("DrawShading", self, CFAbsoluteTimeGetCurrent() - started);
++}
++
++void O2ContextDrawImage(O2ContextRef self, O2Rect rect, O2ImageRef image) {
++    if (!LBCGPerfEnabled()) {
++        O2ContextDrawImage_lbImpl(self, rect, image);
++        return;
++    }
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    O2ContextDrawImage_lbImpl(self, rect, image);
++    LBCGPerfNote("DrawImage", self, CFAbsoluteTimeGetCurrent() - started);
++}

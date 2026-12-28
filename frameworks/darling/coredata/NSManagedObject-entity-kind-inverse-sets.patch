@@ -1,0 +1,66 @@
+--- a/NSManagedObject.m
++++ b/darling-cocotron/CoreData/NSManagedObject.m
+@@ -17,6 +17,7 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ #import "NSEntityDescription-Private.h"
++#import <objc/runtime.h>
+ #import "NSManagedObjectContext-Private.h"
+ #import "NSManagedObjectID-Private.h"
+ #import "NSManagedObjectMutableSet.h"
+@@ -579,8 +580,10 @@
+         NSMutableSet *newIDs = [NSMutableSet set];
+         NSSet *newObjects = [relationship isToMany] ? value : (value ? [NSSet setWithObject:value] : [NSSet set]);
+         for (NSManagedObject *target in newObjects) {
+-            if (![target isKindOfClass:[NSManagedObject class]] || [target managedObjectContext] != _context || [target entity] != [relationship destinationEntity])
+-                [NSException raise:NSInvalidArgumentException format:@"A relationship requires objects in this context with the declared entity."];
++            if (![target isKindOfClass:[NSManagedObject class]] || [target managedObjectContext] != _context ||
++                ![[target entity] isKindOfEntity:[relationship destinationEntity]])
++                [NSException raise:NSInvalidArgumentException format:@"Illegal attempt to establish a relationship '%@' between objects in different contexts or of a wrong entity (source entity %@ in %p, destination %@ of entity %@ in %p, declared destination %@)",
++                    propertyName, [[self entity] name], _context, [target class], [[target entity] name], [target managedObjectContext], [[relationship destinationEntity] name]];
+             [newIDs addObject:[target objectID]];
+         }
+         id previous = [self _lbPrimitiveValueForKey: propertyName];
+@@ -602,17 +605,15 @@
+                     id oldOwnerValue = [oldOwner _lbPrimitiveValueForKey: propertyName];
+                     [oldOwner willChangeValueForKey:propertyName];
+                     if ([relationship isToMany]) {
+-                        NSMutableSet *remaining = [NSMutableSet setWithSet:oldOwnerValue ?: [NSSet set]];
+-                        [remaining removeObject:targetID];
+-                        [oldOwner _lbSetPrimitiveValue: remaining forKey:propertyName];
++                        (void)oldOwnerValue;
++                        [[oldOwner _lbOwnedMutableSetForKey:propertyName] removeObject:targetID];
+                     } else [oldOwner _lbSetPrimitiveValue: nil forKey:propertyName];
+                     [oldOwner didChangeValueForKey:propertyName];
+                 }
+                 [target willChangeValueForKey:inverseName];
+                 if ([inverse isToMany]) {
+-                    NSMutableSet *set = [NSMutableSet setWithSet:oldInverse ?: [NSSet set]];
++                    NSMutableSet *set = [target _lbOwnedMutableSetForKey:inverseName];
+                     if (added) [set addObject:[self objectID]]; else [set removeObject:[self objectID]];
+-                    [target _lbSetPrimitiveValue: set forKey:inverseName];
+                 } else if (added || oldInverse == [self objectID]) {
+                     [target _lbSetPrimitiveValue: (added ? [self objectID] : nil) forKey:inverseName];
+                 }
+@@ -625,6 +626,21 @@
+     [super setValue: value forKey: key];
+ }
+ 
++// LogicBridge: the changed value of a to-many relationship as a set this object owns, so that keeping the inverse
++// side of a relationship up to date changes one set in place instead of copying it for every object that joins it
++// (an import that links thousands of items to a package copied the package's set of ~100 000 items each time).
++static char kLBOwnedSetKey;
++- (NSMutableSet *) _lbOwnedMutableSetForKey: (NSString *) key {
++    id current = [_changedValues objectForKey: key];
++    if ([current isKindOfClass: [NSMutableSet class]] && objc_getAssociatedObject(current, &kLBOwnedSetKey) == (id) self)
++        return current;
++    id base = [self _lbPrimitiveValueForKey: key];
++    NSMutableSet *set = base ? [NSMutableSet setWithSet: base] : [NSMutableSet set];
++    objc_setAssociatedObject(set, &kLBOwnedSetKey, self, OBJC_ASSOCIATION_ASSIGN);
++    [self _lbSetPrimitiveValue: set forKey: key];
++    return set;
++}
++
+ - (NSMutableSet *) mutableSetValueForKey: (NSString *) key {
+     return [[[NSManagedObjectMutableSet alloc] initWithManagedObject: self
+                                                                  key: key]

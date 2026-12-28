@@ -1,0 +1,34 @@
+--- a/NSKeyedUnarchiver.m
++++ NSKeyedUnarchiver.m
+@@ -790,7 +790,9 @@
+ 
+             NSCAssert(instance != nil, @"object was replaced as nil from awakeAfterUsingCoder:");
+ 
+-            id delegateRes = [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance];
++            // The delegate methods are optional (NSKeyedUnarchiverDelegate): only a delegate that implements it is asked.
++            id delegateRes = [unarchiver->_delegate respondsToSelector: @selector(unarchiver:didDecodeObject:)] ?
++                [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance] : nil;
+             if (delegateRes != nil)
+             {
+                 instance = delegateRes;
+@@ -962,7 +964,9 @@
+         //     }
+         // }
+ 
+-        id delegateRes = [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance];
++        // The delegate methods are optional (NSKeyedUnarchiverDelegate): only a delegate that implements it is asked.
++            id delegateRes = [unarchiver->_delegate respondsToSelector: @selector(unarchiver:didDecodeObject:)] ?
++                [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance] : nil;
+         if (delegateRes != nil)
+         {
+             instance = delegateRes;
+@@ -2194,7 +2198,8 @@
+ 
+ - (void)replaceObject:(id)obj withObject:(id)replacement
+ {
+-    [_delegate unarchiver: self willReplaceObject: obj withObject: replacement];
++    if ([_delegate respondsToSelector:@selector(unarchiver:willReplaceObject:withObject:)])
++        [_delegate unarchiver: self willReplaceObject: obj withObject: replacement];
+     if (obj != replacement)
+     {
+         void *uid = CFDictionaryGetValue(_objRefMap, obj);

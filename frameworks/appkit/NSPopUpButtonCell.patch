@@ -1,0 +1,368 @@
+--- a/NSPopUpButtonCell.m
++++ b/NSPopUpButtonCell.m
+@@ -17,7 +17,11 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
++#import <pthread.h>
+ #import <AppKit/NSEvent.h>
++#import "NSImage+TemplateDrawing.h"
++#import <AppKit/NSAppearance.h>
++#import <AppKit/NSColor.h>
+ #import <AppKit/NSGraphics.h>
+ #import <AppKit/NSGraphicsStyle.h>
+ #import <AppKit/NSImage.h>
+@@ -37,6 +41,31 @@
+ - (NSRect) _aquaBezelArtworkRectForFrame: (NSRect) frame inView: (NSView *) controlView;
+ @end
+ 
++// LogicBridge: as on macOS, a pop-up button cell follows its menu: when an item is added to the menu of a pop-up (not
++// pull-down) cell that has no selected item, the first item becomes the selected one, so the button shows it. Programs
++// that fill the menu directly ([[popUp menu] addItem...], Logic's plug-in pop-ups among them) and then select an item
++// by a tag that is not (yet) there relied on this; without it their pop-ups showed no title at all.
++static void LBObserveMenu(NSPopUpButtonCell *cell, NSMenu *menu) {
++    if (menu != nil)
++        [[NSNotificationCenter defaultCenter] addObserver: cell selector: @selector(_lbMenuDidAddItem:)
++                                                     name: NSMenuDidAddItemNotification object: menu];
++}
++
++static void LBStopObservingMenu(NSPopUpButtonCell *cell, NSMenu *menu) {
++    if (menu != nil)
++        [[NSNotificationCenter defaultCenter] removeObserver: cell name: NSMenuDidAddItemNotification object: menu];
++}
++
++// LogicBridge: a button whose menu is taken away goes on showing the title it had (Logic gives its button a title that way:
++// setTitle:, then setMenu: nil, and shows a menu of its own at a click).
++static char sKeepsTitle;
++static BOOL LBKeepsTitle(NSPopUpButtonCell *cell, NSMenu *menu) {
++    return menu == nil && objc_getAssociatedObject(cell, &sKeepsTitle) != nil;
++}
++static void LBKeepTitle(NSPopUpButtonCell *cell, BOOL keeps) {
++    objc_setAssociatedObject(cell, &sKeepsTitle, keeps ? cell : nil, OBJC_ASSOCIATION_ASSIGN);
++}
++
+ @implementation NSPopUpButtonCell
+ 
+ - init {
+@@ -44,6 +73,7 @@
+     NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown = NO;
+     _menu = [[NSMenu alloc] init];
+     _selectedIndex = -1;
++    LBObserveMenu(self, _menu);
+     NS_EXTRA(NSPopUpButtonCell, self)->_arrowPosition = NSPopUpArrowAtCenter;
+     NS_EXTRA(NSPopUpButtonCell, self)->_preferredEdge = NSMaxYEdge;
+     NS_EXTRA(NSPopUpButtonCell, self)->_altersStateOfSelectedItem = YES;
+@@ -66,6 +96,7 @@
+     if ([coder allowsKeyedCoding]) {
+         NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown = [coder decodeBoolForKey: @"NSPullDown"];
+         _menu = [[coder decodeObjectForKey: @"NSMenu"] retain];
++        LBObserveMenu(self, _menu);
+         _selectedIndex = [coder decodeIntForKey: @"NSSelectedIndex"];
+         NS_EXTRA(NSPopUpButtonCell, self)->_arrowPosition = [coder decodeIntForKey: @"NSArrowPosition"];
+         NS_EXTRA(NSPopUpButtonCell, self)->_preferredEdge = [coder decodeIntForKey: @"NSPreferredEdge"];
+@@ -77,6 +108,7 @@
+     } else {
+         int flags, selectedIndex;
+         [coder decodeValuesOfObjCTypes: "i@i", &flags, &_menu, &selectedIndex];
++        LBObserveMenu(self, _menu);
+         _selectedIndex = selectedIndex;
+ 
+         // The flag word, in Mac archives: bit 31 pulls down, bits 28-29 the preferred edge,
+@@ -101,6 +133,7 @@
+     NS_EXTRA(NSPopUpButtonCell, copy)->_delegate = nil;
+     objc_storeWeak(&NS_EXTRA(NSPopUpButtonCell, copy)->_delegate, [self delegate]);
+     copy->_menu = [_menu copy];
++    LBObserveMenu(copy, copy->_menu);
+ 
+     return copy;
+ }
+@@ -108,6 +141,7 @@
+ - initTextCell: (NSString *) string pullsDown: (BOOL) pullDown {
+     self = [super initTextCell: string];
+     _menu = [[NSMenu alloc] initWithTitle: string ?: @""];
++    LBObserveMenu(self, _menu);
+     // The title becomes the first item; an empty title adds none.
+     if ([string length] > 0) {
+         [_menu addItemWithTitle: string action: [self action] keyEquivalent: @""];
+@@ -134,6 +168,7 @@
+ - (void) dealloc {
+     if (NS_EXTRA_ALLOCATED(NSPopUpButtonCell, self))
+         objc_storeWeak(&NS_EXTRA(NSPopUpButtonCell, self)->_delegate, nil);
++    LBStopObservingMenu(self, _menu);
+     [_menu release];
+     NS_EXTRA_FREE(NSPopUpButtonCell, self);
+     [super dealloc];
+@@ -161,9 +196,19 @@
+ }
+ 
+ - (void) setMenuItem: (NSMenuItem *) item {
++    BOOL independent = !NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu;
++    BOOL removesOwnItem = independent && item == nil && [super menuItem] != nil;
+     [super setMenuItem: item];
+-    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu)
++    if (independent) {
++        // Explicitly removing an assigned independent item clears its title.
++        if (removesOwnItem) {
++            BOOL titleChanged = [[super title] length] != 0;
++            [super setTitle: @""];
++            if (titleChanged)
++                [[self controlView] invalidateIntrinsicContentSize];
++        }
+         [self synchronizeTitleAndSelectedItem];
++    }
+ }
+ 
+ // The cell's menu item is the item it shows.
+@@ -265,7 +310,7 @@
+ // so a cell whose stored title was written afterwards (subclasses such as Logic's MAPopUpButtonCell, which draws
+ // [self title] itself) kept showing NSButtonCell's placeholder "Button" in front of a populated menu.
+ - (void) _lbRefreshStoredTitle {
+-    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu)
++    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu || LBKeepsTitle(self, _menu))
+         return;
+     NSMenuItem *item = [self _displayedItem];
+     NSString *shown = item != nil ? [item title] : (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown ? nil : @"");
+@@ -280,7 +325,22 @@
+ 
+ - (NSAttributedString *) attributedTitle {
+     [self _lbRefreshStoredTitle];
+-    return [super attributedTitle];
++    NSAttributedString *title = [super attributedTitle];
++    // The title of a pop-up button is one line: where it does not fit, it is cut and not wrapped (the names of the rows in Logic's step
++    // sequencer, which its own cell draws with the attributes of this title).
++    if ([title length] > 0) {
++        NSParagraphStyle *style = [title attribute: NSParagraphStyleAttributeName atIndex: 0 effectiveRange: NULL];
++
++        if (style != nil && ([style lineBreakMode] == NSLineBreakByWordWrapping || [style lineBreakMode] == NSLineBreakByCharWrapping)) {
++            NSMutableParagraphStyle *line = [[style mutableCopy] autorelease];
++            NSMutableAttributedString *cut = [[title mutableCopy] autorelease];
++
++            [line setLineBreakMode: NSLineBreakByTruncatingTail];
++            [cut addAttribute: NSParagraphStyleAttributeName value: line range: NSMakeRange(0, [cut length])];
++            return cut;
++        }
++    }
++    return title;
+ }
+ 
+ - (NSInteger) indexOfSelectedItem {
+@@ -292,9 +352,15 @@
+ }
+ 
+ - (void) setMenu: (NSMenu *) menu {
++    if (menu != nil)
++        LBKeepTitle(self, NO);
++    else if (_menu != nil && [[self title] length] > 0)
++        LBKeepTitle(self, YES);
+     menu = [menu retain];
++    LBStopObservingMenu(self, _menu);
+     [_menu release];
+     _menu = menu;
++    LBObserveMenu(self, _menu);
+ 
+     if ([_menu numberOfItems] > 0)
+         _selectedIndex = 0;
+@@ -302,6 +368,13 @@
+         _selectedIndex = -1;
+ 
+     [self synchronizeTitleAndSelectedItem];
++}
++
++- (void) _lbMenuDidAddItem: (NSNotification *) note {
++    if ([note object] != _menu || NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown || _selectedIndex >= 0 ||
++        [_menu numberOfItems] == 0)
++        return;
++    [self selectItemAtIndex: 0];
+ }
+ 
+ - (void) setAutoenablesItems: (BOOL) value {
+@@ -416,8 +489,13 @@
+         [self didChangeValueForKey: @"selectedItem"];
+     }
+     [self _setStateOfItemAtIndex: _selectedIndex to: NSControlStateValueOn];
++    // LogicBridge: selecting updates the title the cell shows, but it does not call an overriding
++    // -synchronizeTitleAndSelectedItem. Logic's MAPopUpButtonCell overrides it to select the first item whose state is
++    // on, and selects nothing when none is; its plug-in pop-ups do not alter the state of the selected item. Had selecting
++    // called that override, every selection would end in "nothing selected" (as it did here: their titles stayed
++    // empty), so on macOS -selectItem: cannot be calling it.
+     if (changed)
+-        [self synchronizeTitleAndSelectedItem];
++        [self _lbSynchronizeTitleAndSelectedItem];
+ }
+ 
+ // An index that names no item selects nothing and raises nothing, while -itemAtIndex: raises for it. A table gives its
+@@ -572,11 +650,20 @@
+ }
+ 
+ - (void) synchronizeTitleAndSelectedItem {
++    [self _lbSynchronizeTitleAndSelectedItem];
++}
++
++// The title of the cell from the item it shows, without going through subclass overrides of
++// -synchronizeTitleAndSelectedItem.
++- (void) _lbSynchronizeTitleAndSelectedItem {
+     NSMenuItem *item = [self _displayedItem];
+     // With no items the title is the empty string rather than nil.
+     NSString *oldTitle = [[super title] retain];
+ 
+-    [super setTitle: item != nil ? [item title] : @""];
++    // With no independent menu item, the manually assigned title belongs
++    // to the cell. Synchronization must leave its value intact.
++    if (item != nil || (NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu && !LBKeepsTitle(self, _menu)))
++        [super setTitle: item != nil ? [item title] : @""];
+     // The size of a pop-up button follows the title it shows.
+     if (![oldTitle isEqual: [super title]])
+         [[self controlView] invalidateIntrinsicContentSize];
+@@ -683,6 +770,13 @@
+                 popUpTitleInsets(NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown, [self controlSize], &left, &taken);
+             rect.origin.x += left;
+             rect.size.width = MAX(0, rect.size.width - taken);
++            // LogicBridge (R562): the area is as high as the line of text and lies where -drawTitle:withFrame:inView: draws it. Logic
++            // places "View:" beside the zoom pop-up of its plug-in windows by this rectangle; with the full height it stood 3 points too high.
++            CGFloat line = ceil([[self attributedTitle] size].height);
++            if (line > 0 && line < rect.size.height) {
++                rect.origin.y += floor((rect.size.height - line) / 2 + 0.5);
++                rect.size.height = line;
++            }
+             return rect;
+         }
+         // Don't use the room used by the arrow, with some margin
+@@ -737,6 +831,41 @@
+ 
+     [self drawBorderAndBackgroundWithFrame: cellFrame inView: controlView];
+     [self drawInteriorWithFrame: cellFrame inView: controlView];
++}
++
++// LogicBridge: a menu item cell draws its interior through -drawImageWithFrame:inView: and -drawTitleWithFrame:inView:
++// (NSMenuItemCell), and pop-up button cell subclasses override these to draw the title or the image themselves (Logic's
++// MAPopUpButtonCell draws its title with the text style of its asset in -drawTitleWithFrame:inView: and sets no title
++// for the button cell drawing). A subclass that overrides either is drawn through them, image and then title; any other
++// pop-up button cell keeps the button cell's interior drawing. Without this, such pop-up buttons showed no title.
++static BOOL LBPopUpCellOverrides(NSPopUpButtonCell *cell, SEL selector) {
++    // the class is looked up by name: this file refers to no class of its own otherwise
++    return class_getMethodImplementation(object_getClass(cell), selector) !=
++           class_getMethodImplementation(objc_getClass("NSPopUpButtonCell"), selector);
++}
++
++- (void) drawInteriorWithFrame: (NSRect) frame inView: (NSView *) controlView {
++    if (!LBPopUpCellOverrides(self, @selector(drawTitleWithFrame:inView:)) &&
++        !LBPopUpCellOverrides(self, @selector(drawImageWithFrame:inView:))) {
++        [super drawInteriorWithFrame: frame inView: controlView];
++        return;
++    }
++    [self drawImageWithFrame: frame inView: controlView];
++    [self drawTitleWithFrame: frame inView: controlView];
++}
++
++// The image of the selected item in the image area of the cell.
++- (void) drawImageWithFrame: (NSRect) frame inView: (NSView *) controlView {
++    NSImage *image = [self image];
++    if (image != nil)
++        [self drawImage: image withFrame: [self imageRectForBounds: frame] inView: controlView];
++}
++
++// The title of the selected item in the title area of the cell.
++- (void) drawTitleWithFrame: (NSRect) frame inView: (NSView *) controlView {
++    NSAttributedString *title = [self attributedTitle];
++    if ([title length] > 0)
++        [self drawTitle: title withFrame: [self titleRectForBounds: frame] inView: controlView];
+ }
+ 
+ - (void) drawBezelWithFrame: (NSRect) frame inView: (NSView *) controlView {
+@@ -774,11 +903,32 @@
+             return;
+ 
+         NSRect arrowFrame = [self _arrowRectForRect: frame];
++        // LogicBridge (R562): the black artwork is for the light appearance; in the dark one the arrows are as light as the title beside them
++        if ([[[NSAppearance currentDrawingAppearance] bestMatchFromAppearancesWithNames: [NSArray arrayWithObjects: NSAppearanceNameAqua, NSAppearanceNameDarkAqua, nil]] isEqualToString: NSAppearanceNameDarkAqua])
++            arrowImage = [arrowImage _imageTintedWithColor: [self isEnabled] ? [NSColor controlTextColor] : [NSColor disabledControlTextColor]];
+         [[controlView graphicsStyle] drawButtonImage: arrowImage
+                                               inRect: arrowFrame
+                                              enabled: YES
+                                                mixed: YES];
+     }
++}
++
++// LogicBridge (R560): the widths of the titles of menus, which every pass of the layout asks for again (all scales of the piano roll's list twice per
++// step of a divider).
++static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attributes) {
++    static struct { NSString *title; NSFont *font; CGFloat width; } known[512];
++    if (title == nil || font == nil || !pthread_main_np())
++        return [title sizeWithAttributes: attributes].width;
++    NSUInteger slot = ([title hash] ^ ((uintptr_t) font >> 4)) * 0x9E3779B97F4A7C15ull >> 55;
++    if (known[slot].title != nil && known[slot].font == font && (known[slot].title == title || [known[slot].title isEqualToString: title]))
++        return known[slot].width;
++    CGFloat width = [title sizeWithAttributes: attributes].width;
++    [known[slot].title release];
++    [known[slot].font release];
++    known[slot].title = [title copy];
++    known[slot].font = [font retain];
++    known[slot].width = width;
++    return width;
+ }
+ 
+ // QUIRK: a pop-up button (not a pull-down) is as wide as its widest item, not as the item that is
+@@ -797,7 +947,7 @@
+         NSString *title = [item title];
+ 
+         if (![item isSeparatorItem])
+-            widest = MAX(widest, [title sizeWithAttributes: attributes].width);
++            widest = MAX(widest, LBWidthOfTitle(title, font, attributes));
+     }
+     return widest;
+ }
+@@ -847,7 +997,9 @@
+ 
+     case NSRegularControlSize:
+     case NSControlSizeLarge:
+-        result.height = 22;
++        // LogicBridge: 20 where constraints place it, the height that nibs made with the SDK of macOS 14 and later leave for it. (Four rows of the
++        // AAF export's grid did not fit: the last ones were cut.)
++        result.height = [self controlView] != nil && ![[self controlView] translatesAutoresizingMaskIntoConstraints] ? 20 : 22;
+         break;
+ 
+     case NSSmallControlSize:
+@@ -868,6 +1020,16 @@
+         // Doc.s for pulls down behavior are not correct, it just sets the title
+         // to the argument and doesn't affect the selection
+         [super setTitle: title];
++    } else if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu && [super menuItem] != nil) {
++        // LogicBridge (R574): a button that shows an item of its own gives the title to that item; its menu stays as it is. Logic does this
++        // for the "Quantize Start" of the Live Loops grid, whose field stayed empty while the title went into the menu.
++        [[super menuItem] setTitle: title != nil ? title : @""];
++        [self synchronizeTitleAndSelectedItem];
++    } else if (_menu == nil) {
++        LBKeepTitle(self, YES);
++        [super setTitle: title ?: @""];
++        [[self controlView] invalidateIntrinsicContentSize];
++        [(NSControl *) [self controlView] updateCell: self];
+     } else {
+         NSMenuItem *item = [_menu itemWithTitle: title];
+ 
+@@ -907,6 +1069,13 @@
+         untilMouseUp: (BOOL) flag
+ {
+     NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
++    // LogicBridge: announced before the menu is looked at, because a program may fill it now, or show a menu of its own over a button that
++    // has none (the output of Logic's "Create New Track").
++    if ([controlView isKindOfClass: [NSPopUpButton class]])
++        [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonWillPopUpNotification object: controlView];
++    [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonCellWillPopUpNotification object: self];
++    if (_menu == nil)
++        return NO;
+     NSPoint origin = [controlView bounds].origin;
+ 
+ #if 0
+@@ -948,6 +1117,12 @@
+         [_menu _updateWithoutSubmenus];
+         [center postNotificationName: NSMenuDidBeginTrackingNotification object: _menu];
+     }
++    // LogicBridge: an item that a program added to the menu itself ([[popUp menu] addItem:]) has no action, and in a pop-up button it needs
++    // none: choosing it selects it. The validation of an ordinary menu had greyed such items (Logic's audio devices could not be chosen).
++    if ([_menu autoenablesItems])
++        for (NSMenuItem *item in [_menu itemArray])
++            if ([item action] == NULL && ![item hasSubmenu] && ![item isSeparatorItem] && ![item isEnabled])
++                [item setEnabled: YES];
+     if ([[_menu delegate] respondsToSelector: @selector(menuWillOpen:)])
+         [[_menu delegate] menuWillOpen: _menu];
+     NSMenu *menu = _menu;

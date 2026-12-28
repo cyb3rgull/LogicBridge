@@ -1,0 +1,23 @@
+--- backup/darling_windows_dyld.cpp.pre-hostbind
++++ $LOGICBRIDGE/work/Wintosh/wintosh-windows/loader/darling_windows_dyld.cpp
+@@ -1032,6 +1032,20 @@
+ 						// place, e.g. libSystem SPI absent from the SDK stubs.
+ 						import.ordinal == 0 ||
+ 						requested_provider.empty())) {
++					// LogicBridge diagnostic (LB_TRACE_HOSTBIND=1): imports of the object frameworks (CoreFoundation,
++					// CoreGraphics, ImageIO, Foundation ...) that end up at a Wintosh host provider. In guest mode
++					// those providers work on their own object model, not on the guest frameworks' objects, so each
++					// such binding is a function the guest libraries still have to supply.
++					if (std::getenv("LB_TRACE_HOSTBIND") != nullptr) {
++						static const char* const families[] = {"_CF", "__CF", "_kCF", "_CG", "_kCG", "_NS", "_CT", "_kCT",
++							"_UT", "_kUT", "_LS", "_CV", "_kCV", "_CM", "_kCM", "_AX", "_IOSurface", "_Sec", "_kSec", "_CA"};
++						for (const char* family : families)
++							if (import.name.rfind(family, 0) == 0) {
++								std::fprintf(stderr, "LB_HOSTBIND %s client=%s\n", import.name.c_str(),
++									node.path.filename().string().c_str());
++								break;
++							}
++					}
+ 					bindings.push_back({import.name, {}, {}, host_address,
+ 						node.path, binding_ordinal, two_level});
+ 					continue;

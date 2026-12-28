@@ -1,0 +1,32 @@
+--- a/NSTextField.m
++++ b/NSTextField.m
+@@ -905,18 +905,18 @@
+     [_cell setRefusesFirstResponder: flag];
+ }
+ 
++// LogicBridge (R562): the field editor asks its delegate, this field, before it does what a key means, and the field asks its own delegate. It was
++// asked only for what the editor does not do itself: a search field's delegate never heard of the arrow keys, Return and Tab.
++- (BOOL) textView: (NSTextView *) textView doCommandBySelector: (SEL) selector {
++    id delegate = objc_loadWeak(&_delegate);
++
++    if ([delegate respondsToSelector: @selector(control:textView:doCommandBySelector:)])
++        return [delegate control: self textView: textView doCommandBySelector: selector];
++    return NO;
++}
++
+ - (void) doCommandBySelector: (SEL) selector {
+-    BOOL didSelector = NO;
+-    id delegate = objc_loadWeak(&_delegate);
+-
+-    if ([delegate respondsToSelector: @selector(control:
+-                                                textView:doCommandBySelector:)])
+-        didSelector = [delegate control: self
+-                                textView: (NSTextView *) NS_EXTRA(NSControl, self)->_currentEditor
+-                     doCommandBySelector: selector];
+-
+-    if (!didSelector)
+-        [super doCommandBySelector: selector];
++    [super doCommandBySelector: selector];
+ }
+ 
+ - (void) setTitleWithMnemonic: (NSString *) value {

@@ -1,0 +1,35 @@
+diff --git a/AppKit/NSEventQueue.m b/AppKit/NSEventQueue.m
+index 618d8f2..802aa65 100644
+--- a/AppKit/NSEventQueue.m
++++ b/AppKit/NSEventQueue.m
+@@ -506,6 +506,18 @@ NSEvent *_NSEventCreateFromCGEvent(CGEventRef cgEvent) {
+                                          forPointerEvent: cgEvent])
+                 windowNumber = nativeNumber;
+         }
++        // LogicBridge: a scroll wheel event has no window fields (they belong to mouse events only); the window
++        // server gives it to the window under the pointer, as here.
++        if (windowNumber == 0 && type == kCGEventScrollWheel) {
++            NSPoint at = NSPointFromCGPoint(screenLocation(cgEvent));
++            windowNumber = [NSWindow windowNumberAtPoint: at belowWindowWithWindowNumber: 0];
++            if (windowNumber == 0)
++                for (NSWindow *candidate in [NSApp orderedWindows])
++                    if ([candidate isVisible] && NSPointInRect(at, [candidate frame])) {
++                        windowNumber = [candidate windowNumber];
++                        break;
++                    }
++        }
+         NSWindow *window = windowNumber != 0 ? [NSApp windowWithWindowNumber: windowNumber] : nil;
+         NSPoint location = screenLocation(cgEvent);
+         if (window != nil)
+@@ -514,6 +526,11 @@ NSEvent *_NSEventCreateFromCGEvent(CGEventRef cgEvent) {
+             windowNumber = 0;
+ 
+         NSEvent_mouse *mouse;
++        if (type == kCGEventScrollWheel && getenv("LB_TRACE_EVENTS") != NULL)
++            fprintf(stderr, "LB_EVENT scroll CGEvent window %ld (%s) at %.0f,%.0f d=%.1f,%.1f\n", (long) windowNumber,
++                    window != nil ? object_getClassName(window) : "none", location.x, location.y,
++                    CGEventGetDoubleValueField(cgEvent, kCGScrollWheelEventFixedPtDeltaAxis1),
++                    CGEventGetDoubleValueField(cgEvent, kCGScrollWheelEventFixedPtDeltaAxis2));
+         if (type == kCGEventScrollWheel) {
+             mouse = [[NSEvent_mouse alloc] initWithType: NSScrollWheel
+                                                location: location

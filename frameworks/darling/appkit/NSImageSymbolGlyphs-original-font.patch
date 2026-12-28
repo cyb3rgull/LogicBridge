@@ -1,0 +1,133 @@
+--- a/NSImageSymbolGlyphs.m
++++ NSImageSymbolGlyphs.m
+@@ -16,6 +16,9 @@
+ #import <Foundation/NSData.h>
+ #import <Foundation/NSDictionary.h>
+ #import <Foundation/NSString.h>
++#import <CoreText/CoreText.h>
++#import <CoreGraphics/CoreGraphics.h>
++#import <AppKit/NSGraphicsContext.h>
+ #include <math.h>
+ #include <string.h>
+ 
+@@ -1032,3 +1035,120 @@
+     [[NSColor blackColor] set];
+     drawPlaceholder(box, line);
+ }
++
++
++// LogicBridge: original symbol artwork. When the user has installed their own copy of Apple's symbol font (it is not part
++// of this project and never shipped with it) together with SystemSymbols/SFSymbolMap.plist, a table "symbol name ->
++// Unicode code point", a symbol is drawn from that font. Every name the table or the font does not have keeps the
++// substitute drawings above. The font's regular weight is used for every configuration (its weight axis is not applied).
++static NSDictionary *symbolFontMap(void) {
++    static NSDictionary *map = nil;
++    static BOOL loaded = NO;
++    @synchronized([NSImage class]) {
++        if (!loaded) {
++            loaded = YES;
++            NSString *path = [[NSBundle bundleForClass: [NSImage class]] pathForResource: @"SFSymbolMap"
++                                                                                  ofType: @"plist"
++                                                                             inDirectory: @"SystemSymbols"];
++            if (path != nil)
++                map = [[NSDictionary alloc] initWithContentsOfFile: path];
++        }
++    }
++    return map;
++}
++
++#define SYMBOL_FONT_SIZE 100.0
++
++static CTFontRef symbolFont(void) {
++    static CTFontRef font = NULL;
++    static BOOL tried = NO;
++    @synchronized([NSImage class]) {
++        if (!tried) {
++            tried = YES;
++            CTFontRef candidate = CTFontCreateWithName(CFSTR(".SFSymbolsFallback-Regular"), SYMBOL_FONT_SIZE, NULL);
++            if (candidate != NULL) {
++                // a name the system does not have gives some other font; only the symbol font itself will do
++                CFStringRef name = CTFontCopyPostScriptName(candidate);
++                BOOL right = name != NULL && [(NSString *) name rangeOfString: @"SFSymbols"].location != NSNotFound;
++                if (name != NULL)
++                    CFRelease(name);
++                if (right)
++                    font = candidate;
++                else
++                    CFRelease(candidate);
++            }
++            NSLog(@"LB_SYMBOL original symbol font %s", font != NULL ? "in use" : "not installed; substitutes are drawn");
++        }
++    }
++    return font;
++}
++
++// The glyph of a symbol name in the symbol font, 0 when the font or the name is not there.
++static CGGlyph symbolFontGlyph(NSString *name, CTFontRef *fontOut) {
++    NSNumber *code = [symbolFontMap() objectForKey: name];
++    if (![code isKindOfClass: [NSNumber class]])
++        return 0;
++    CTFontRef font = symbolFont();
++    if (font == NULL)
++        return 0;
++    uint32_t point = (uint32_t) [code unsignedIntValue];
++    UniChar units[2];
++    CGGlyph glyphs[2] = { 0, 0 };
++    CFIndex count = 1;
++    if (point >= 0x10000) {
++        point -= 0x10000;
++        units[0] = (UniChar) (0xD800 + (point >> 10));
++        units[1] = (UniChar) (0xDC00 + (point & 0x3FF));
++        count = 2;
++    } else {
++        units[0] = (UniChar) point;
++    }
++    CTFontGetGlyphsForCharacters(font, units, glyphs, count);
++    if (fontOut != NULL)
++        *fontOut = font;
++    return glyphs[0];
++}
++
++// The size of the symbol's artwork at a point size (the glyph's bounds), NO when it is not in the symbol font.
++BOOL NSImageSymbolFontSize(NSString *name, CGFloat pointSize, NSSize *size) {
++    CTFontRef font = NULL;
++    CGGlyph glyph = symbolFontGlyph(name, &font);
++    if (glyph == 0)
++        return NO;
++    CGRect bounds = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
++    if (CGRectIsNull(bounds) || bounds.size.width <= 0 || bounds.size.height <= 0)
++        return NO;
++    CGFloat scale = pointSize / SYMBOL_FONT_SIZE;
++    if (size != NULL)
++        *size = NSMakeSize(MAX(1.0, ceil(bounds.size.width * scale)), MAX(1.0, ceil(bounds.size.height * scale)));
++    return YES;
++}
++
++BOOL NSImageSymbolFontDraw(NSString *name, NSRect rect) {
++    CTFontRef font = NULL;
++    CGGlyph glyph = symbolFontGlyph(name, &font);
++    if (glyph == 0)
++        return NO;
++    CGRect bounds = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
++    if (CGRectIsNull(bounds) || bounds.size.width <= 0 || bounds.size.height <= 0)
++        return NO;
++    CGPathRef path = CTFontCreatePathForGlyph(font, glyph, NULL);
++    if (path == NULL)
++        return NO;
++    CGContextRef context = (CGContextRef) [[NSGraphicsContext currentContext] graphicsPort];
++    if (context == NULL) {
++        CGPathRelease(path);
++        return NO;
++    }
++    CGFloat scale = MIN(NSWidth(rect) / bounds.size.width, NSHeight(rect) / bounds.size.height);
++    CGContextSaveGState(context);
++    CGContextTranslateCTM(context, NSMidX(rect) - (bounds.origin.x + bounds.size.width / 2) * scale,
++                          NSMidY(rect) - (bounds.origin.y + bounds.size.height / 2) * scale);
++    CGContextScaleCTM(context, scale, scale);
++    CGContextAddPath(context, path);
++    CGContextSetRGBFillColor(context, 0, 0, 0, 1);
++    CGContextFillPath(context);
++    CGContextRestoreGState(context);
++    CGPathRelease(path);
++    return YES;
++}

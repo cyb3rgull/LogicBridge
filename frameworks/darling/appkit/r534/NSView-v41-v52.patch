@@ -1,0 +1,285 @@
+--- a/NSView.m
++++ b/NSView.m
+@@ -238,6 +238,12 @@
+ NSAppearance *NSAppearanceBeginCurrentDrawing(NSAppearance *appearance);
+ void NSAppearanceEndCurrentDrawing(NSAppearance *previous);
+ static void layoutInputsChanged(NSView *self);
++// LogicBridge: every display cycle asked every view of the window whether its constraints need an update. The walk is left out when
++// none was marked and no view changed its superview since the last walk over the same tree (views are marked from other threads too).
++static uint64_t constraintFlagChanges = 1;
++static void LBConstraintFlagsSet(void) { __atomic_add_fetch(&constraintFlagChanges, 1, __ATOMIC_RELAXED); }
++static struct { NSView *root; uint64_t at; } constraintWalks[8]; // main thread
++static __thread int constraintWalkDepth;
+ 
+ @interface NSView ()
+ - (BOOL) _isDetachedLayoutItem: (id) item;
+@@ -511,6 +517,9 @@
+     // Whole points, with the size not depending on where the part is (NSIntegralRect could add a point).
+     return NSMakeRect(floor(x), floor(y), ceil(w), ceil(h));
+ }
++// The view whose focus is taken to draw one part of it, and that part.
++static __thread NSView *LBDisplayedView;
++static __thread NSRect LBDisplayedRect;
+ // The view whose -unlockFocus ends a display of `LBDrawnRect` (its coordinates), and that rect.
+ static NSView *LBDrawnRectView;
+ static NSRect LBDrawnRect;
+@@ -605,6 +614,7 @@
+ // Test: tests/appkit-view-first-layout-pass.m (first pass counts; passes unchanged on those macOS versions)
+ static void markNewViewNeedsLayout(NSView *self) {
+     NS_EXTRA(NSView, self)->_needsUpdateConstraints = YES;
++    LBConstraintFlagsSet();
+     NS_EXTRA(NSView, self)->_needsLayout = YES;
+ }
+ 
+@@ -2413,8 +2423,10 @@
+ 
+ // Something a layout pass reads changed (a frame, a constraint, an intrinsic size, the view tree): the
+ // next display cycle lays the window out again.
++extern __attribute__((visibility("hidden"))) void DarlingLayoutViewChanged(NSView *view, BOOL structural); // DarlingLayout.mm: which layout problem
+ static void layoutInputsChanged(NSView *self) {
+     DarlingLayoutInputsChangedInWindow(self->_window);
++    DarlingLayoutViewChanged(self, YES);
+     [self->_window setViewsNeedDisplay: YES];
+ }
+ 
+@@ -2481,6 +2493,7 @@
+     }
+     if (readAsIntrinsicSize) {
+         NS_EXTRA(NSView, self)->_intrinsicInvalidatedAt = DarlingLayoutFrameChanged();
++        DarlingLayoutViewChanged(self, NO);
+         [self->_window setViewsNeedDisplay: YES];
+     } else
+         layoutInputsChanged(self);
+@@ -2786,8 +2799,10 @@
+ 
+         setWindowDepth--;
+         // Changes the views of the subtree made while it moved were credited to the window the view still had then.
+-        if (setWindowDepth == 0)
++        if (setWindowDepth == 0) {
+             DarlingLayoutInputsChangedInWindow(window);
++            DarlingLayoutViewChanged(self, YES);
++        }
+         [NSViewController _didPerformAppearanceTransitions: appearance];
+     }
+ }
+@@ -2803,6 +2818,8 @@
+     if (_layer != nil)
+         [self _removeLayerFromSuperlayer];
+     _superview = superview;
++    LBConstraintFlagsSet(); // (a marked view may come with it)
++    DarlingLayoutViewChanged(self, YES); // (the problem it joins; layoutInputsChanged named the one it leaves)
+     if (superview != nil && (NS_EXTRA(NSView, self)->_needsLayout || NS_EXTRA(NSView, self)->_hasDescendantNeedsLayout)) {
+         for (NSView *p = superview; p != nil && !NS_EXTRA(NSView, p)->_hasDescendantNeedsLayout; p = p->_superview)
+             NS_EXTRA(NSView, p)->_hasDescendantNeedsLayout = YES;
+@@ -4441,8 +4458,9 @@
+         CGContextSetCTM(graphicsPort, [self transformToWindow]);
+         CGContextClipToRect(graphicsPort, [self visibleRect]);
+         // LogicBridge: the window's backing changes here; the platform window presents only what changed.
++        // (A display draws one part of the view: only that. A focus of the application's may draw all it sees.)
+         if ([_window respondsToSelector: @selector(dirtyRect:)])
+-            [(id) _window dirtyRect: [self convertRect: [self visibleRect] toView: nil]];
++            [(id) _window dirtyRect: [self convertRect: LBDisplayedView == self ? LBDisplayedRect : [self visibleRect] toView: nil]];
+     } else {
+         CGAffineTransform transform = CGAffineTransformIdentity;
+         if (viewBeingPrinted != nil) {
+@@ -5167,14 +5185,20 @@
+         return;
+     }
+     if (!updatesLayer && LBSamePicture(old, &state) && (NSIsEmptyRect(old->marked) || NSContainsRect(rect, old->marked))) {
+-        NSRect a = old->drawn;
+-        BOOL rows = NSMinX(a) == NSMinX(rect) && NSMaxX(a) == NSMaxX(rect) && NSMinY(a) <= NSMaxY(rect) && NSMinY(rect) <= NSMaxY(a);
+-        BOOL columns = NSMinY(a) == NSMinY(rect) && NSMaxY(a) == NSMaxY(rect) && NSMinX(a) <= NSMaxX(rect) && NSMinX(rect) <= NSMaxX(a);
++        NSRect a = old->drawn, best = rect;
+         state.usesKey |= old->usesKey; // part of the picture stays
+-        if (NSContainsRect(a, rect) || ((rows || columns) && !NSIsEmptyRect(a)))
+-            state.drawn = NSUnionRect(a, rect);
+-        else if (!NSContainsRect(rect, a) && NSWidth(a) * NSHeight(a) > NSWidth(rect) * NSHeight(rect))
+-            state.drawn = a;
++        if (!NSIsEmptyRect(a)) {
++            // Both hold; so does what they make up together over their common width, or their common height.
++            NSRect all = NSUnionRect(a, rect), rows = NSZeroRect, columns = NSZeroRect;
++            CGFloat x0 = MAX(NSMinX(a), NSMinX(rect)), x1 = MIN(NSMaxX(a), NSMaxX(rect)), y0 = MAX(NSMinY(a), NSMinY(rect)), y1 = MIN(NSMaxY(a), NSMaxY(rect));
++            if (y0 <= y1 && x0 < x1) rows = NSMakeRect(x0, NSMinY(all), x1 - x0, NSHeight(all));
++            if (x0 <= x1 && y0 < y1) columns = NSMakeRect(NSMinX(all), y0, NSWidth(all), y1 - y0);
++            NSRect candidates[] = {a, rows, columns};
++            for (int i = 0; i < 3; i++)
++                if (NSWidth(candidates[i]) * NSHeight(candidates[i]) > NSWidth(best) * NSHeight(best))
++                    best = candidates[i];
++        }
++        state.drawn = best;
+     }
+     *old = state;
+ }
+@@ -5193,6 +5217,23 @@
+     return now.width != 0 && NSContainsRect(state->drawn, rect) && (NSIsEmptyRect(state->marked) || !NSIntersectsRect(state->marked, rect)) &&
+            (partial == nil || NSContainsRect([partial rectValue], rect));
+ }
++// The part of a rect (inside the visible rect) that is not known to be drawn when the rest is: a strip along one edge, else all of it.
++static NSRect LBNotYetDrawn(NSView *view, NSRect rect) {
++    const LBDrawnState *state = LBDrawnStateOf(view);
++    if (state == NULL)
++        return rect;
++    NSRect a = state->drawn, both = NSIntersectionRect(a, rect), rest = rect;
++    if (NSIsEmptyRect(both) || !LBStillDrawn(view, both, NO))
++        return rect;
++    if (NSWidth(both) == NSWidth(rect)) {
++        if (NSMinY(both) == NSMinY(rect)) rest = NSMakeRect(NSMinX(rect), NSMaxY(both), NSWidth(rect), NSMaxY(rect) - NSMaxY(both));
++        else if (NSMaxY(both) == NSMaxY(rect)) rest = NSMakeRect(NSMinX(rect), NSMinY(rect), NSWidth(rect), NSMinY(both) - NSMinY(rect));
++    } else if (NSHeight(both) == NSHeight(rect)) {
++        if (NSMinX(both) == NSMinX(rect)) rest = NSMakeRect(NSMaxX(both), NSMinY(rect), NSMaxX(rect) - NSMaxX(both), NSHeight(rect));
++        else if (NSMaxX(both) == NSMaxX(rect)) rest = NSMakeRect(NSMinX(rect), NSMinY(rect), NSMinX(both) - NSMinX(rect), NSHeight(rect));
++    }
++    return NSIsEmptyRect(rest) ? rect : rest;
++}
+ 
+ // Whether this display belongs to the event loop's pass, which composites the layer trees right after it
+ // (companion/display_pass.m). A program that calls -displayIfNeeded in the middle of its work gets its picture at once.
+@@ -5216,13 +5257,17 @@
+     }
+     BOOL updatesLayer = [child wantsUpdateLayer];
+     if ((updatesLayer || LBViewOverridesDrawRect(child)) && !LBStillDrawn(child, rect, updatesLayer)) {
++        // Where only a strip is missing (scrolled into view), that is drawn, and the subviews over the rest are looked at below.
++        NSRect missing = updatesLayer ? rect : LBNotYetDrawn(child, NSIntersectionRect(rect, [child visibleRect]));
++        BOOL strip = !updatesLayer && !NSContainsRect(missing, NSIntersectionRect(rect, [child visibleRect]));
+         LBIfNeededView = child;
+         @try {
+-            [child displayRectIgnoringOpacity: rect];
++            [child displayRectIgnoringOpacity: strip ? missing : rect];
+         } @finally {
+             LBIfNeededView = nil;
+         }
+-        return;
++        if (!strip)
++            return;
+     }
+     SubviewSnapshot snapshot;
+     takeSubviewSnapshot(child, &snapshot);
+@@ -5252,7 +5297,7 @@
+ 
+     [self _layerBackSubviewsOverLayerBackedSiblings];
+ 
+-    BOOL shouldFlush = NO;
++    BOOL shouldFlush = NO, entire = NO;
+ 
+     if (LBTraceDrawMatches(self))
+         fprintf(stderr, "LB_DRAW displayRectIgnoringOpacity %s canDraw %d\n", class_getName(object_getClass(self)), [self canDraw]); fflush(stderr);
+@@ -5268,6 +5313,21 @@
+         if (nothingToDraw)
+             goto subviews;
+         NSRect logicalDamage = rect;
++        // A view of moderate size with a layer of its own draws all of itself the first time any of it is in sight, as on macOS
++        // (its layer has all of it). Drawn as far as it was in sight, a row of a list scrolled into view was drawn again at every step.
++        if (layered && !updatesLayer && [_layer isKindOfClass: [NSViewBackingLayer class]] && !NSContainsRect(visibleRect, _bounds) &&
++            NSWidth(_bounds) * NSHeight(_bounds) <= 512 * 512 && LBViewOverridesDrawRect(self) && !NSShowAllViews && ![NSGraphicsContext inQuartzDebugMode]) {
++            const LBDrawnState *state = LBDrawnStateOf(self);
++            LBDrawnState picture = LBPictureOf(self);
++            entire = state == NULL || !NSContainsRect(state->drawn, _bounds) || !LBSamePicture(state, &picture);
++            if (entire) {
++                rect = visibleRect = _bounds;
++                clearRectsBeingRedrawn(self);
++                NS_EXTRA(NSView, self)->_rectsBeingRedrawn = NSZoneCalloc(NULL, 1, sizeof(NSRect));
++                NS_EXTRA(NSView, self)->_rectsBeingRedrawn[0] = rect;
++                NS_EXTRA(NSView, self)->_rectsBeingRedrawnCount = 1;
++            }
++        }
+         unsigned keyWindowAsked = LBKeyWindowAsked;
+         BOOL focusLocked = NO;
+         BOOL drawCompleted = NO;
+@@ -5280,7 +5340,13 @@
+             // gState changes may affect subviews.
+             CFAbsoluteTime perfLock = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+             LBClearBacking = nil;
+-            [self lockFocus];
++            LBDisplayedView = self;
++            LBDisplayedRect = rect;
++            @try {
++                [self lockFocus];
++            } @finally {
++                LBDisplayedView = nil;
++            }
+             focusLocked = YES;
+             BOOL clearBacking = LBClearBacking == self;
+             LBClearBacking = nil;
+@@ -5506,7 +5572,7 @@
+ 
+     // Don't do anything to interfere with what will be drawn in non-debug mode
+     if ([NSGraphicsContext inQuartzDebugMode] == NO) {
+-        removeRectFromInvalidInVisibleRect(self, rect, visibleRect);
++        removeRectFromInvalidInVisibleRect(self, entire ? _bounds : rect, visibleRect);
+ 
+         // Rects being drawn are only valid while we redraw
+         clearRectsBeingRedrawn(self);
+@@ -6149,10 +6215,12 @@
+         if (!NS_EXTRA(NSView, self)->_needsUpdateConstraints)
+             NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = YES;
+         NS_EXTRA(NSView, self)->_needsUpdateConstraints = YES;
++        LBConstraintFlagsSet();
+     }
+     // Not an input change of its own: the next pass over the tree reads the size again and is skipped when it
+     // is what the last pass used, as it is for a label that gets a text of the same width.
+     NS_EXTRA(NSView, self)->_intrinsicInvalidatedAt = DarlingLayoutIntrinsicSizeInvalidated();
++    DarlingLayoutViewChanged(self, NO);
+     [self->_window setViewsNeedDisplay: YES];
+     [[self superview] _subviewIntrinsicContentSizeDidChange: self];
+ }
+@@ -6479,6 +6547,7 @@
+     NS_EXTRA(NSView, self)->_needsUpdateConstraints = flag;
+     NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = NO;
+     if (flag) {
++        LBConstraintFlagsSet();
+         NS_EXTRA(NSView, self)->_needsLayout = YES;
+         layoutInputsChanged(self);
+     }
+@@ -6515,16 +6584,26 @@
+ }
+ 
+ - (void) updateConstraintsForSubtreeIfNeeded {
++    BOOL whole = constraintWalkDepth == 0 && [NSThread isMainThread];
++    uint64_t at = __atomic_load_n(&constraintFlagChanges, __ATOMIC_RELAXED);
++    int walk = 0;
++    if (whole) {
++        while (walk < 8 && constraintWalks[walk].root != self) walk++;
++        if (walk < 8 && constraintWalks[walk].at == at)
++            return;
++    }
+     // Constraint updates run from descendants toward their containing view.
+     // An update callback can remove or reparent a sibling. Keep the snapshot
+     // alive through callbacks, but only visit children still belonging here.
+     NSArray *children = [_subviews copy];
++    ++constraintWalkDepth;
+     @try {
+         for (NSView *child in children) {
+             if ([child superview] == self)
+                 [child updateConstraintsForSubtreeIfNeeded];
+         }
+     } @finally {
++        --constraintWalkDepth;
+         [children release];
+     }
+     if (NS_EXTRA(NSView, self)->_needsUpdateConstraints) {
+@@ -6532,6 +6611,12 @@
+         NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = NO;
+         [self updateConstraints];
+     }
++    if (whole) {
++        static int next;
++        if (walk == 8) walk = next++ & 7;
++        constraintWalks[walk].root = self;
++        constraintWalks[walk].at = at;
++    }
+ }
+ 
+ - (void) layout {
+@@ -6566,6 +6651,12 @@
+ // the update before that pass ran with this size, so it would only start the pass again (a host whose -layout
+ // invalidates its intrinsic size and whose -updateConstraints asks for a layout is one such loop).
+ - (BOOL) _subtreeNeedsUpdateConstraintsAfterPassAt: (uint64_t) passStart inPassOver: (NSView *) root {
++    if (self == root && [NSThread isMainThread]) { // (none marked since the last walk)
++        uint64_t at = __atomic_load_n(&constraintFlagChanges, __ATOMIC_RELAXED);
++        for (int i = 0; i < 8; i++)
++            if (constraintWalks[i].root == self && constraintWalks[i].at == at)
++                return NO;
++    }
+     BOOL needs = NO;
+     // The check below calls into the application, which may change the subviews.
+     NSArray *children = [_subviews copy];

@@ -1,0 +1,152 @@
+--- a/NSButtonCell.m
++++ b/NSButtonCell.m
+@@ -21,6 +21,8 @@
+ #import <AppKit/NSApplication.h>
+ #import <AppKit/NSAttributedString.h>
+ #import <AppKit/NSBezierPath.h>
++#import <AppKit/NSBitmapImageRep.h>
++#import <AppKit/NSAppearance.h>
+ #import <AppKit/NSButton.h>
+ #import <AppKit/NSButtonCell.h>
+ #import <objc/runtime.h>
+@@ -79,6 +81,59 @@
+                   appliesMask: (BOOL) appliesMask;
+ @end
+ 
++// LogicBridge: the brightness (0 to 1) of the push button artwork that the graphics style takes from the catalog of the
++// control's own appearance for a state and value, or -1 without such artwork. Logic's dark appearance draws a push
++// button that is on with a nearly white bezel, on which a white title cannot be read.
++@protocol LBThemeCatalog
+++ (id) _catalogAtPath: (NSString *) path;
++- (NSString *) _catalogPath;
++- (NSDictionary *) _themeRenditionWithElement: (unsigned) element part: (unsigned) part size: (unsigned) size
++                                    direction: (unsigned) direction value: (unsigned) value dimension1: (unsigned) dimension1
++                                        state: (unsigned) state presentationState: (unsigned) presentationState
++                                        scale: (unsigned) scale;
++@end
++
++static CGFloat LBPushButtonArtworkWhite(NSView *view, unsigned state, unsigned value) {
++    id appearance = [view effectiveAppearance];
++    if (![appearance respondsToSelector: @selector(_catalogPath)] || getenv("LB_NO_THEME_CATALOG") != NULL)
++        return -1;
++    NSString *path = [(id <LBThemeCatalog>) appearance _catalogPath];
++    if (path == nil)
++        return -1;
++    static NSString *cachedPath = nil;
++    static CGFloat cached[3][2];
++    static BOOL known[3][2];
++    unsigned row = state == 4 ? 2 : state == 2 ? 1 : 0;
++    if (![path isEqualToString: cachedPath]) {
++        [cachedPath release];
++        cachedPath = [path copy];
++        memset(known, 0, sizeof(known));
++    }
++    if (known[row][value != 0])
++        return cached[row][value != 0];
++    id catalog = [(id) objc_getClass("NSAssetCatalog") _catalogAtPath: path];
++    CGFloat white = -1;
++    unsigned states[2] = {state, 0};
++    for (int i = 0; i < 2 && white < 0; i++)
++        for (unsigned scale = 2; scale > 0 && white < 0; scale--) {
++            NSDictionary *found = [catalog _themeRenditionWithElement: 3 part: 0 size: 0 direction: 0 value: value dimension1: 0
++                                                                state: states[i] presentationState: 0 scale: scale];
++            NSBitmapImageRep *rep = [found objectForKey: @"rep"];
++            if (rep == nil)
++                continue;
++            NSColor *middle = [[rep colorAtX: [rep pixelsWide] / 2 y: [rep pixelsHigh] / 2]
++                    colorUsingColorSpaceName: NSDeviceRGBColorSpace];
++            if (middle != nil) // over the dark window behind it
++                white = (0.299 * [middle redComponent] + 0.587 * [middle greenComponent] + 0.114 * [middle blueComponent]) *
++                        [middle alphaComponent];
++        }
++    known[row][value != 0] = YES;
++    if (getenv("LB_TRACE_THEME") != NULL)
++        fprintf(stderr, "LB_THEME push button state %u value %u in %s: white %.2f\n", state, value, [[path lastPathComponent] UTF8String], white);
++    return cached[row][value != 0] = white;
++}
++
++extern unsigned LBKeyWindowAsked __attribute__((visibility("hidden"))); // NSView.m: this drawing depends on the key window
+ @implementation NSButtonCell
+ 
+ + (BOOL) prefersTrackingUntilMouseUp {
+@@ -759,20 +814,10 @@
+ }
+ 
+ - (BOOL) isOpaque {
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSDisclosureBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSTexturedSquareBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSTexturedRoundedBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSShadowlessSquareBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSRecessedBezelStyle)
+-        return NO;
+-    if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSBezelStyleHelpButton)
+-        return NO;
+-
+-    return ![self isTransparent] && [self isBordered];
++    // LogicBridge: no bezel of this cell fills its bounds: they have round corners and a shadow, and in the dark
++    // appearance their fill is translucent. As an opaque view the button was drawn again over its own earlier drawing,
++    // without what is behind it, until the bezel was white (Compare in Logic's plug-in windows after 26 redraws).
++    return NO;
+ }
+ 
+ - (NSFont *) keyEquivalentFont {
+@@ -1317,7 +1362,7 @@
+                                               pullsDown: [(NSPopUpButtonCell *) self pullsDown]
+                                                 pressed: pressed
+                                                 enabled: [self isEnabled]
+-                                                 active: [[_controlView window] isKeyWindow]
++                                                 active: (LBKeyWindowAsked++, [[_controlView window] isKeyWindow])
+                                             controlSize: [self controlSize]];
+     return YES;
+ }
+@@ -1601,12 +1646,17 @@
+             // pressed push-in buttons and default buttons are blue when drawn by the style
+             BOOL pressed = ([self highlightsBy] & NSPushInCellMask) && [self isHighlighted];
+ 
++            // LogicBridge: a push-on, push-off button of this style shows its on state with the artwork of the on value
++            // (the accent-coloured bezel, or what the appearance's own catalog has), not with the pressed one. The
++            // title's colour follows the artwork (see LBPushButtonArtworkWhite).
++            BOOL on = [self _aquaBezelOn];
++
+             if (![self _drawsPopUpBezelInRect: frame])
+                 [[_controlView graphicsStyle] drawPushButtonInRect: frame
+-                                                         defaulted: defaulted
+-                                                           pressed: pressed || [self isVisuallyHighlighted]
++                                                         defaulted: defaulted || on
++                                                           pressed: pressed || (!on && [self isVisuallyHighlighted])
+                                                            enabled: [self isEnabled]
+-                                                            active: [[controlView window] isKeyWindow]];
++                                                            active: on || (LBKeyWindowAsked++, [[controlView window] isKeyWindow])];
+         }
+         if (mirror)
+             CGContextRestoreGState(context);
+@@ -1661,7 +1711,7 @@
+         local.origin.x -= kImageMargin;
+         local.size.width += kImageMargin;
+         NSInteger state = [self state];
+-        BOOL active = [[controlView window] isKeyWindow];
++        BOOL active = (LBKeyWindowAsked++, [[controlView window] isKeyWindow]);
+ 
+         if (isSwitch)
+             [[controlView graphicsStyle] drawCheckBoxInRect: local
+@@ -1868,11 +1918,14 @@
+         [NS_EXTRA(NSCell, self)->_titleOrAttributedTitle isKindOfClass: [NSString class]] && [self isEnabled]) {
+         BOOL pressed = ([self highlightsBy] & NSPushInCellMask) && [self isHighlighted];
+ 
+-        if (pressed || (defaulted && [[controlView window] isKeyWindow])) {
++        if (pressed || [self _aquaBezelOn] || (defaulted && (LBKeyWindowAsked++, [[controlView window] isKeyWindow]))) {
+             NSMutableAttributedString *white = [[title mutableCopy] autorelease];
+ 
+             [white addAttribute: NSForegroundColorAttributeName
+-                          value: [NSColor whiteColor]
++                          value: LBPushButtonArtworkWhite(controlView, pressed ? 2 : 0,
++                                                          defaulted || [self _aquaBezelOn] ? 1 : 0) > 0.6
++                                         ? [NSColor colorWithCalibratedWhite: 0 alpha: 0.85]
++                                         : [NSColor whiteColor]
+                           range: NSMakeRange(0, [white length])];
+             title = white;
+         }

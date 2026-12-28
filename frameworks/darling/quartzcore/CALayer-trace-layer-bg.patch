@@ -1,0 +1,54 @@
+--- a/CALayer.m
++++ b/darling-cocotron/QuartzCore/CALayer.m
+@@ -681,6 +681,20 @@
+ }
+ 
+ - (void) setContents: (id) value {
++    // LogicBridge diagnostic: with LB_TRACE_LAYER_BG, also the contents set on those layers.
++    const char *tracedContents = getenv("LB_TRACE_LAYER_BG");
++    if (tracedContents != NULL && value != nil) {
++        id delegate = NS_EXTRA(CALayer, self)->_delegate;
++        NSString *name = delegate != nil ? NSStringFromClass(object_getClass(delegate)) : @"-";
++        if ([name rangeOfString: [NSString stringWithUTF8String: tracedContents]].location != NSNotFound &&
++            ![value isKindOfClass: NSClassFromString(@"O2Surface")]) {
++            NSString *imageName = [value respondsToSelector: @selector(name)] ? [value performSelector: @selector(name)] : nil;
++            fprintf(stderr, "LB_LAYER_CONTENTS %s %s name=%s %s\n", [name UTF8String], object_getClassName(value),
++                    [[imageName description] UTF8String], [[[value description] substringToIndex:
++                        MIN((NSUInteger) 300, [[value description] length])] UTF8String]);
++            fflush(stderr);
++        }
++    }
+     if (contentsUnchanged(self, value)) {
+         // The same object again: changed only if it is a bitmap that is drawn into (a surface); an image (CGImage,
+         // NSImage) cannot have changed.
+@@ -1289,6 +1303,30 @@
+ // Appearance changes need a new frame even when no view is redisplayed: the
+ // context's timer renders and presents one, then stops again once idle.
+ - (void) setBackgroundColor: (CGColorRef) value {
++    // LogicBridge diagnostic (LB_TRACE_LAYER_BG=<text>): background colours set on layers whose delegate's class name
++    // contains the text.
++    static const char *traced;
++    static int tracedRead;
++    if (!tracedRead) {
++        traced = getenv("LB_TRACE_LAYER_BG");
++        tracedRead = 1;
++    }
++    if (traced != NULL) {
++        id delegate = NS_EXTRA(CALayer, self)->_delegate;
++        const char *name = delegate != nil ? class_getName(object_getClass(delegate)) : "-";
++        if (strstr(name, traced) != NULL) {
++            size_t n = value != NULL ? CGColorGetNumberOfComponents(value) : 0;
++            const CGFloat *v = value != NULL ? CGColorGetComponents(value) : NULL;
++            void *caller = __builtin_return_address(0);
++            Dl_info info;
++            const char *image = dladdr(caller, &info) && info.dli_fname ? info.dli_fname : "?";
++            const char *slash = strrchr(image, '/');
++            fprintf(stderr, "LB_LAYER_BG %s %zu: %.3f %.3f %.3f %.3f from %s+0x%lx\n", name, n, n > 0 ? v[0] : -1,
++                    n > 1 ? v[1] : -1, n > 2 ? v[2] : -1, n > 3 ? v[3] : -1, slash ? slash + 1 : image,
++                    (unsigned long) ((char *) caller - (char *) info.dli_fbase));
++            fflush(stderr);
++        }
++    }
+     if (colorsEqual(NS_EXTRA(CALayer, self)->_backgroundColor, value))
+         return;
+     replaceColor(&NS_EXTRA(CALayer, self)->_backgroundColor, value);

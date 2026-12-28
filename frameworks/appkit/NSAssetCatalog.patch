@@ -1,0 +1,372 @@
+--- a/NSAssetCatalog.m
++++ b/NSAssetCatalog.m
+@@ -1,11 +1,13 @@
+ /*
+  * Copyright (C) 2026 Darling Developers
+  */
++#include <objc/runtime.h>
+ #import "NSAssetCatalog.h"
+ #import "NSSVGRenderer.h"
+ #import <AppKit/NSAppearance.h>
+ #import <AppKit/NSApplication.h>
+ #import <AppKit/NSBitmapImageRep.h>
++#import <AppKit/NSGraphicsContextFunctions.h>
+ #import <AppKit/NSCustomImageRep.h>
+ #import <AppKit/NSImage.h>
+ #import <AppKit/NSPDFImageRep.h>
+@@ -416,8 +418,11 @@
+         size_t expected = payload.length >= 8 ? le32(payload.bytes + 4) : 0;
+         if (expected == 0 || expected > 16 * 1024 * 1024)
+             expected = 65536;
+-        NSMutableData *decoded = [NSMutableData dataWithLength: expected];
+-        size_t produced = decodeLZFSE([decoded mutableBytes], expected, payload.bytes, payload.length);
++        // LogicBridge: one byte more than the document has: decodeLZFSE takes a full buffer for a truncated result, so with
++        // the exact size every compressed symbol was refused and the catalog's black bitmap of it was used instead of a
++        // template image (Logic's own symbols, such as the browser's knob).
++        NSMutableData *decoded = [NSMutableData dataWithLength: expected + 1];
++        size_t produced = decodeLZFSE([decoded mutableBytes], expected + 1, payload.bytes, payload.length);
+         if (produced == 0)
+             return nil;
+         [decoded setLength: produced];
+@@ -788,7 +793,26 @@
+                 return nil;
+         }
+     } else if (compression == CompressionDeepmap2) {
+-        pixels = decodeDeepmap2(body, pixelSize, width, height);
++        if (body.length >= 4 && memcmp(body.bytes, "KCBC", 4) == 0) {
++            // R562: a large picture comes in blocks of rows (their number is in the block's header), each a deepmap2 stream of its own.
++            pixels = [NSMutableData data];
++            size_t position = 0;
++            for (uint32_t row = 0; row < height;) {
++                Span chunk;
++                if (!spanWithin(body, position, 20, &chunk) || memcmp(chunk.bytes, "KCBC", 4) != 0)
++                    return nil;
++                uint32_t rows = le32(chunk.bytes + 12), length = le32(chunk.bytes + 16);
++                if (rows == 0 || rows > height - row || !spanWithin(body, position + 20, length, &chunk))
++                    return nil;
++                NSData *block = decodeDeepmap2(chunk, pixelSize, width, rows);
++                if (block == nil)
++                    return nil;
++                [pixels appendData: block];
++                position += 20 + length;
++                row += rows;
++            }
++        } else
++            pixels = decodeDeepmap2(body, pixelSize, width, height);
+     }
+     if (pixels == nil || [pixels length] % height != 0 || [pixels length] / height < (size_t) width * pixelSize)
+         return nil;
+@@ -987,6 +1011,72 @@
+                             le32(packed->value.bytes + 24), x, topY, width, height, scale);
+ }
+ 
++// LogicBridge: the picture of an SVG rendition is made again for a destination that has more pixels than it, as macOS does with
++// artwork whose vector data is preserved. The document stays with the bitmap, and so do its last few sizes.
++static const char svgDocumentKey, svgPicturesKey, svgBlackKey; // (black: a symbol, of which only the coverage counts)
++static void LBMakeBlack(NSBitmapImageRep *rep);
++
++static NSBitmapImageRep *largerPicture(NSBitmapImageRep *rep, CGContextRef context) {
++    NSData *svg = context != NULL ? objc_getAssociatedObject(rep, &svgDocumentKey) : nil;
++    NSSize size = [rep size];
++
++    if (svg == nil || !(size.width > 0 && size.height > 0))
++        return nil;
++    CGAffineTransform m = CGContextGetUserSpaceToDeviceSpaceTransform(context);
++    CGFloat scale = MAX(hypot(m.a, m.b), hypot(m.c, m.d));
++
++    if (!isfinite(scale) || size.width * scale <= [rep pixelsWide] + 0.5)
++        return nil;
++    scale = MIN(scale, 2048 / MAX(size.width, size.height));
++
++    NSInteger wide = lround(size.width * scale);
++
++    @synchronized(rep) {
++        NSMutableArray *kept = objc_getAssociatedObject(rep, &svgPicturesKey);
++
++        for (NSBitmapImageRep *picture in kept)
++            if (labs([picture pixelsWide] - wide) <= 1)
++                return [[picture retain] autorelease];
++        NSBitmapImageRep *picture = NSRenderSVGData(svg, size, scale);
++        if (picture == nil || [picture pixelsWide] <= [rep pixelsWide])
++            return nil;
++        if (objc_getAssociatedObject(rep, &svgBlackKey) != nil)
++            LBMakeBlack(picture);
++        if (kept == nil) {
++            kept = [NSMutableArray array];
++            objc_setAssociatedObject(rep, &svgPicturesKey, kept, OBJC_ASSOCIATION_RETAIN);
++        }
++        // (Small ones of many sizes: Logic's track headers draw their icon in another size at every step of the divider above the editor.)
++        NSUInteger most = MAX((NSUInteger) 4, MIN((NSUInteger) 64, (NSUInteger) (1024 * 1024 / MAX((NSInteger) 1, wide * wide * 4))));
++        while ([kept count] >= most)
++            [kept removeObjectAtIndex: 0];
++        [kept addObject: picture];
++        return picture;
++    }
++}
++
++static BOOL (*plainDraw)(id, SEL);
++static BOOL drawVector(NSBitmapImageRep *self, SEL cmd) {
++    NSBitmapImageRep *larger = largerPicture(self, NSCurrentGraphicsPort());
++
++    if (larger == nil)
++        return plainDraw(self, cmd);
++    NSSize size = [self size];
++    [larger setSize: size];
++    return plainDraw(larger, cmd);
++}
++
++static void keepDocument(NSBitmapImageRep *rep, NSData *svg, BOOL black) {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        Method draw = class_getInstanceMethod([NSBitmapImageRep class], @selector(draw));
++        plainDraw = (BOOL (*)(id, SEL)) method_setImplementation(draw, (IMP) drawVector);
++    });
++    if (black)
++        objc_setAssociatedObject(rep, &svgBlackKey, svg, OBJC_ASSOCIATION_RETAIN);
++    objc_setAssociatedObject(rep, &svgDocumentKey, svg, OBJC_ASSOCIATION_RETAIN);
++}
++
+ - (NSImageRep *) _representation: (NSAssetCatalogRendition *) rendition format: (const KeyFormat *) format {
+     Span value = rendition->value;
+     uint16_t layout = le16(value.bytes + 36);
+@@ -1015,7 +1105,10 @@
+ 
+         NSData *svgData = svgDocument(payload);
+         NSSize pointSize = NSMakeSize(le32(value.bytes + 12) / scale, le32(value.bytes + 16) / scale);
+-        return NSRenderSVGData(svgData, pointSize, scale);
++        NSBitmapImageRep *picture = NSRenderSVGData(svgData, pointSize, scale);
++        if (picture != nil && svgData != nil)
++            keepDocument(picture, svgData, NO);
++        return picture;
+     }
+     if (layout == RenditionLayoutInternalLink)
+         return [self _linkedBitmap: value format: format scale: scale];
+@@ -1062,6 +1155,53 @@
+     return YES;
+ }
+ 
++// The mean coverage (alpha, 0 to 1) of a bitmap; 1 when it has none to read.
++static double LBBitmapInk(NSBitmapImageRep *rep) {
++    const unsigned char *bytes = [rep respondsToSelector: @selector(bitmapData)] ? [rep bitmapData] : NULL;
++    NSInteger width = [rep pixelsWide], height = [rep pixelsHigh], step = bytes != NULL ? [rep bitsPerPixel] / 8 : 0;
++    if (bytes == NULL || step < 1 || width < 1 || height < 1 || ![rep hasAlpha])
++        return 1;
++    int alpha = ([rep bitmapFormat] & NSAlphaFirstBitmapFormat) != 0 ? 0 : (int) step - 1;
++    double sum = 0;
++    for (NSInteger y = 0; y < height; y++)
++        for (NSInteger x = 0; x < width; x++)
++            sum += bytes[y * [rep bytesPerRow] + x * step + alpha];
++    return sum / 255 / width / height;
++}
++
++// The largest alpha of a bitmap (0 to 255).
++static int LBBitmapPeak(NSBitmapImageRep *rep) {
++    const unsigned char *bytes = [rep bitmapData];
++    NSInteger step = [rep bitsPerPixel] / 8;
++    int alpha = ([rep bitmapFormat] & NSAlphaFirstBitmapFormat) != 0 ? 0 : (int) step - 1, peak = 0;
++    for (NSInteger y = 0; bytes != NULL && step > 0 && y < [rep pixelsHigh]; y++)
++        for (NSInteger x = 0; x < [rep pixelsWide]; x++)
++            peak = MAX(peak, bytes[y * [rep bytesPerRow] + x * step + alpha]);
++    return peak;
++}
++
++// A symbol's picture is a template: only its coverage counts. The document's own colours (its preview or multicolour
++// ones) must not be taken for a coloured picture by what draws it, so the picture is black.
++static void LBMakeBlack(NSBitmapImageRep *rep) {
++    unsigned char *bytes = [rep bitmapData];
++    NSInteger step = [rep bitsPerPixel] / 8;
++    if (bytes == NULL || step < 2 || [rep bitsPerSample] != 8 || ![rep hasAlpha])
++        return;
++    int alpha = ([rep bitmapFormat] & NSAlphaFirstBitmapFormat) != 0 ? 0 : (int) step - 1;
++    for (NSInteger y = 0; y < [rep pixelsHigh]; y++)
++        for (NSInteger x = 0; x < [rep pixelsWide]; x++)
++            for (int i = 0; i < step; i++)
++                if (i != alpha)
++                    bytes[y * [rep bytesPerRow] + x * step + i] = 0;
++}
++
++// LB_TRACE_SYMBOLS=1: how each catalog symbol was drawn.
++static void LBTraceSymbol(NSString *name, NSData *svg, NSBitmapImageRep *content, double ink, double expected, int weight, int size, int wanted,
++                          NSSize nominal) {
++    fprintf(stderr, "LB_SYMBOLS %s weight %d size %d wanted %d nominal %.1fx%.1f ink %.3f bitmap ink %.3f bytes %lu peak %d\n", [name UTF8String], weight,
++            size, wanted, nominal.width, nominal.height, ink, expected, (unsigned long) [svg length], LBBitmapPeak(content));
++}
++
+ - (NSImage *) symbolImageNamed: (NSString *) name pointSize: (CGFloat) pointSize weight: (CGFloat) weight
+                          scale: (NSInteger) symbolScale {
+     static const double weights[9] = { -0.8, -0.6, -0.4, 0, 0.23, 0.3, 0.4, 0.56, 0.62 };
+@@ -1071,6 +1211,7 @@
+         return nil;
+ 
+     NSAssetCatalogRendition *glyphs[10][4] = { { nil } };
++    NSAssetCatalogRendition *drawn[4] = { nil }; // the catalog's own bitmaps of the regular weight, by glyph size
+     unsigned ranks[10][4];
+     @synchronized(self) {
+         [self _indexImages];
+@@ -1078,6 +1219,10 @@
+         for (NSAssetCatalogRendition *rendition in identifier ? [_renditions objectForKey: identifier] : nil) {
+             unsigned glyphWeight = keyAttribute(&format, rendition->key, AttributeGlyphWeight);
+             unsigned glyphSize = keyAttribute(&format, rendition->key, AttributeGlyphSize);
++            if (bytesPerPixel(le32(rendition->value.bytes + 24)) != 0 && glyphWeight == 4 && glyphSize >= 1 && glyphSize <= 3 &&
++                keyAttribute(&format, rendition->key, 9) == 0 &&
++                (drawn[glyphSize] == nil || le32(rendition->value.bytes + 20) > le32(drawn[glyphSize]->value.bytes + 20)))
++                drawn[glyphSize] = rendition;
+             if (le32(rendition->value.bytes + 24) != PixelFormatSVG || glyphWeight < 1 || glyphWeight > 9 ||
+                 glyphSize < 1 || glyphSize > 3)
+                 continue;
+@@ -1123,15 +1268,60 @@
+     if (svg == nil || !svgViewBoxSize(svg, &nominal))
+         return nil;
+ 
++    // LogicBridge: a set drawn for one glyph size only (small, as the templates' "-S" variants) is scaled for the others.
++    // The catalog's bitmap of the wanted size at 13 points says by how much; its larger side is exact to half a pixel.
++    NSAssetCatalogRendition *reference = drawn[wanted];
++    if (reference != nil && chosenSize != wanted) {
++        double pixels = le32(reference->value.bytes + 20) / 100.0;
++        double side = MAX(le32(reference->value.bytes + 12), le32(reference->value.bytes + 16)) / (pixels > 0 ? pixels : 1);
++        double factor = side / MAX(nominal.width, nominal.height);
++        if (factor > 0.5 && factor < 2.5)
++            nominal = NSMakeSize(nominal.width * factor, nominal.height * factor);
++    }
++
+     CGFloat points = isfinite(pointSize) && pointSize > 0 ? pointSize : 13;
+     CGFloat contentWidth = nominal.width * points / 13, contentHeight = nominal.height * points / 13;
+     CGFloat padding = 2 * floor(points / 14.61 + 0.5);
+     NSSize size = NSMakeSize(ceil(contentWidth - 1e-6) + padding, ceil(contentHeight - 1e-6) + padding);
+     if (size.width > MaxImageSide || size.height > MaxImageSide)
+         return nil;
+-    NSBitmapImageRep *content = NSRenderSVGData(svg, NSMakeSize(contentWidth, contentHeight), 2.0);
++    // LogicBridge: the drawn picture is kept. A program asks for the same symbols again and again (Logic for those of every button of
++    // its control bar at every step of a drag in the ruler), and reading and drawing the document each time took most of the step.
++    static char drawnKey;
++    NSString *drawing = [NSString stringWithFormat: @"%@/%d/%d/%d/%.17g", name, chosenWeight, chosenSize, wanted, (double) points];
++    NSBitmapImageRep *content = nil;
++    @synchronized(self) {
++        content = [[[(NSDictionary *) objc_getAssociatedObject(self, &drawnKey) objectForKey: drawing] retain] autorelease];
++    }
++    if (content == nil) {
++    content = NSRenderSVGData(svg, NSMakeSize(contentWidth, contentHeight), 2.0);
++    // What the SVG renderer cannot draw (far from the coverage of the catalog's own bitmap of the symbol) is taken from
++    // that bitmap.
++    NSBitmapImageRep *bitmap = reference != nil ? (NSBitmapImageRep *) [self _representation: reference format: &format] : nil;
++    double ink = content != nil ? LBBitmapInk(content) : 0, expected = bitmap != nil ? LBBitmapInk(bitmap) : ink;
++    if (getenv("LB_TRACE_SYMBOLS") != NULL)
++        LBTraceSymbol(name, svg, content, ink, bitmap != nil ? expected : -1, chosenWeight, chosenSize, wanted, nominal);
++    if (bitmap != nil && (ink < 0.6 * expected || ink > 1.7 * expected))
++        content = bitmap;
++    else if (content != nil) {
++        LBMakeBlack(content);
++        keepDocument(content, svg, YES);
++    }
++    if (getenv("LB_TRACE_SYMBOLS") != NULL && content == bitmap && bitmap != nil)
++        fprintf(stderr, "LB_SYMBOLS   %s from the bitmap, peak %d, class %s\n", [name UTF8String], LBBitmapPeak(bitmap), object_getClassName(bitmap));
+     if (content == nil)
+         return nil;
++    @synchronized(self) {
++        NSMutableDictionary *pictures = objc_getAssociatedObject(self, &drawnKey);
++        if (pictures == nil) {
++            pictures = [NSMutableDictionary dictionary];
++            objc_setAssociatedObject(self, &drawnKey, pictures, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        }
++        if ([pictures count] > 1000)
++            [pictures removeAllObjects];
++        [pictures setObject: content forKey: drawing];
++    }
++    }
+ 
+     NSRect inside = NSMakeRect((size.width - contentWidth) / 2, (size.height - contentHeight) / 2, contentWidth, contentHeight);
+ #if __BLOCKS__
+@@ -1168,7 +1358,23 @@
+     return image;
+ }
+ 
++// LogicBridge R540: an image that was made is kept, and the caller gets a copy (its representations are shared). Views that ask by name every
++// time they come into a window had the PDF or the bitmap of the image read again each time.
+ - (NSImage *) imageNamed: (NSString *) name {
++    if (name == nil)
++        return nil;
++    NSString *key = [(applicationDrawsDark() ? @"image dark " : @"image ") stringByAppendingString: name];
++    @synchronized(self) {
++        id known = [_packedImages objectForKey: key];
++        if (known == nil) {
++            known = [self _imageMadeNamed: name];
++            [_packedImages setObject: known != nil ? known : (id) [NSNull null] forKey: key];
++        }
++        return known == (id) [NSNull null] ? nil : [[known copy] autorelease];
++    }
++}
++
++- (NSImage *) _imageMadeNamed: (NSString *) name {
+     KeyFormat format;
+     if (name == nil || ![self _keyFormat: &format])
+         return nil;
+@@ -1226,10 +1432,29 @@
+             [image addRepresentation: rep];
+             uint32_t pixelFormat = le32(rendition->value.bytes + 24);
+             if ((bytesPerPixel(pixelFormat) != 0 || pixelFormat == PixelFormatSVG) &&
+-                ((le32(rendition->value.bytes + 8) >> 3) & 3) == 1)
++                (((le32(rendition->value.bytes + 8) >> 3) & 3) == 1 ||
++                 keyAttribute(&format, rendition->key, AttributeGlyphSize) != 0)) // (a symbol is always a template)
+                 template = YES;
+         }
+         [image setTemplate: template];
++        // Artwork whose vector data is preserved: beside its bitmaps the document they were made from, without a size of its own.
++        NSData *document = nil;
++        unsigned best = 0;
++        for (NSAssetCatalogRendition *rendition in image != nil ? renditions : nil) {
++            Span data, payload;
++            unsigned rank = imageRank(&format, rendition->key, darkAppearances, wantDark);
++
++            if (le32(rendition->value.bytes + 24) != PixelFormatSVG || le32(rendition->value.bytes + 12) != 0 || (document != nil && rank >= best) ||
++                !renditionData(rendition->value, &data) || data.length < 12 || memcmp(data.bytes, "DWAR", 4) != 0 ||
++                !spanWithin(data, 12, le32(data.bytes + 8), &payload))
++                continue;
++            document = svgDocument(payload);
++            best = rank;
++        }
++        if (document != nil)
++            for (NSImageRep *rep in [image representations])
++                if ([rep isKindOfClass: [NSBitmapImageRep class]])
++                    keepDocument((NSBitmapImageRep *) rep, document, template);
+         return image;
+     }
+ }
+@@ -1410,11 +1635,26 @@
+ 
+ + (NSAssetCatalog *) catalogForBundle: (NSBundle *) bundle {
+     static NSMutableDictionary *catalogs = nil;
+-    NSString *path = [(bundle ? bundle : [NSBundle mainBundle]) pathForResource: @"Assets" ofType: @"car"];
+-    if (path == nil)
+-        return nil;
+-
++    static NSMutableDictionary *ofBundle = nil;   // bundle (they are never freed) -> its catalog, or NSNull; asked for with every named colour and image
++
++    if (bundle == nil)
++        bundle = [NSBundle mainBundle];
++    if (bundle == nil)
++        return nil;
+     @synchronized([NSAssetCatalog class]) {
++        id known = [ofBundle objectForKey: [NSNumber numberWithUnsignedLong: (unsigned long) bundle]];
++        if (known != nil)
++            return known == [NSNull null] ? nil : known;
++    }
++    NSString *path = [bundle pathForResource: @"Assets" ofType: @"car"];
++
++    @synchronized([NSAssetCatalog class]) {
++        if (ofBundle == nil)
++            ofBundle = [[NSMutableDictionary alloc] init];
++        if (path == nil) {
++            [ofBundle setObject: [NSNull null] forKey: [NSNumber numberWithUnsignedLong: (unsigned long) [bundle retain]]];
++            return nil;
++        }
+         if (catalogs == nil)
+             catalogs = [[NSMutableDictionary alloc] init];
+         NSAssetCatalog *catalog = [catalogs objectForKey: path];
+@@ -1423,6 +1663,7 @@
+             catalog = [[[self alloc] initWithData: data ? data : [NSData data]] autorelease];
+             [catalogs setObject: catalog forKey: path];
+         }
++        [ofBundle setObject: catalog forKey: [NSNumber numberWithUnsignedLong: (unsigned long) [bundle retain]]];
+         return catalog;
+     }
+ }

@@ -1,0 +1,36 @@
+33c33
+< typedef struct { MIDIObjectRef ref; int kind; int32_t uniqueID; CFMutableDictionaryRef props; } LBObject;
+---
+> typedef struct { MIDIObjectRef ref; int kind; int32_t uniqueID; CFMutableDictionaryRef props; CFRunLoopSourceRef notify; } LBObject;
+43a44
+>     o->notify = NULL;
+53a55,60
+> // A client's notifications (MIDI setup changes) are delivered on the run loop of the thread that created it, as by
+> // macOS: the client gets a source in that run loop's common modes. Without it a thread that only runs its run loop for
+> // those notifications (Logic's MIDI thread: -runUntilDate: in a loop) would find nothing to wait for and spin.
+> static void LBMIDINotifyPerform(void *info) {
+>     // No setup changes happen yet (stage 1 has no devices): nothing to deliver.
+> }
+56c63,73
+<     *client = newObject(kClient, name)->ref; return 0;
+---
+>     LBObject *o = newObject(kClient, name);
+>     CFRunLoopSourceContext context = {0};
+>     context.info = (void *) (uintptr_t) o->ref;
+>     context.perform = LBMIDINotifyPerform;
+>     o->notify = CFRunLoopSourceCreate(NULL, 0, &context);
+>     CFRunLoopRef loop = CFRunLoopGetCurrent();
+>     if (o->notify != NULL && loop != NULL) {
+>         CFRunLoopAddSource(loop, o->notify, kCFRunLoopCommonModes);
+>         CFRunLoopAddSource(loop, o->notify, kCFRunLoopDefaultMode);
+>     }
+>     *client = o->ref; return 0;
+59c76,81
+< EXPORT OSStatus MIDIClientDispose(MIDIObjectRef client) { return find(client) ? 0 : kMIDIInvalidClient; }
+---
+> EXPORT OSStatus MIDIClientDispose(MIDIObjectRef client) {
+>     LBObject *o = find(client);
+>     if (!o) return kMIDIInvalidClient;
+>     if (o->notify) { CFRunLoopSourceInvalidate(o->notify); CFRelease(o->notify); o->notify = NULL; }
+>     return 0;
+> }

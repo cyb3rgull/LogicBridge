@@ -1,0 +1,120 @@
+--- a/NSSVGRenderer.m
++++ b/NSSVGRenderer.m
+@@ -1,6 +1,7 @@
+ /*
+  * Copyright (C) 2026 Darling Developers
+  */
++#import <objc/runtime.h>
+ #import "NSSVGRenderer.h"
+ #import <AppKit/NSAffineTransform.h>
+ #import <AppKit/NSBezierPath.h>
+@@ -475,6 +476,92 @@
+     else if ([join isEqualToString: @"miter"]) state->_lineJoin = NSMiterLineJoinStyle;
+ }
+ 
++// LogicBridge: CSS. A document's <style> has rules for classes (".a, .b { fill: #000; opacity: 0.3 }"), which its elements
++// name in their class attribute, and an element may have a style attribute of its own; both win over the presentation
++// attributes, the style attribute over the rules. Only simple class selectors are known, which is what custom symbols
++// use. A symbol template names its layers' roles for each rendering mode as classes ("monochrome-0", "multicolor-1:tintColor",
++// "hierarchical-0:secondary"); a symbol is drawn here in one colour, so the rules of the other modes do not apply.
++static char rulesKey;
++
++static NSDictionary *cssDeclarations(NSString *text) {
++    NSMutableDictionary *result = [objc_getClass("NSMutableDictionary") dictionary];
++    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
++    for (NSString *declaration in [text componentsSeparatedByString: @";"]) {
++        NSRange colon = [declaration rangeOfString: @":"];
++        if (colon.location == NSNotFound)
++            continue;
++        NSString *name = [[declaration substringToIndex: colon.location] stringByTrimmingCharactersInSet: space];
++        NSString *value = [[declaration substringFromIndex: colon.location + 1] stringByTrimmingCharactersInSet: space];
++        if ([name length] != 0 && [value length] != 0)
++            [result setObject: value forKey: [name lowercaseString]];
++    }
++    return result;
++}
++
++static void addCSSRules(NSMutableDictionary *rules, NSString *text) {
++    NSRange open;
++    // comments first
++    while ((open = [text rangeOfString: @"/*"]).location != NSNotFound) {
++        NSRange close = [text rangeOfString: @"*/" options: 0 range: NSMakeRange(open.location, [text length] - open.location)];
++        NSUInteger end = close.location == NSNotFound ? [text length] : NSMaxRange(close);
++        text = [[text substringToIndex: open.location] stringByAppendingString: [text substringFromIndex: end]];
++    }
++    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
++    for (NSString *rule in [text componentsSeparatedByString: @"}"]) {
++        NSRange brace = [rule rangeOfString: @"{"];
++        if (brace.location == NSNotFound)
++            continue;
++        NSDictionary *declarations = cssDeclarations([rule substringFromIndex: brace.location + 1]);
++        for (NSString *part in [[rule substringToIndex: brace.location] componentsSeparatedByString: @","]) {
++            NSString *selector = [part stringByTrimmingCharactersInSet: space];
++            if (![selector hasPrefix: @"."])
++                continue;
++            selector = [[[selector substringFromIndex: 1] componentsSeparatedByString: @"\\"] componentsJoinedByString: @""];
++            NSMutableDictionary *merged = [rules objectForKey: selector];
++            if (merged == nil)
++                [rules setObject: merged = [objc_getClass("NSMutableDictionary") dictionary] forKey: selector];
++            [merged addEntriesFromDictionary: declarations];
++        }
++    }
++}
++
++// The rules of the document's <style> elements.
++static NSDictionary *documentCSSRules(NSData *svg) {
++    NSMutableDictionary *rules = [objc_getClass("NSMutableDictionary") dictionary];
++    const char *at = [svg bytes], *end = at + [svg length];
++    while (at < end && (at = memmem(at, end - at, "<style", 6)) != NULL) {
++        const char *text = memchr(at, '>', end - at), *close = text != NULL ? memmem(text, end - text, "</style>", 8) : NULL;
++        if (close == NULL)
++            break;
++        NSString *string = [[[objc_getClass("NSString") alloc] initWithBytes: text + 1 length: close - text - 1 encoding: NSUTF8StringEncoding] autorelease];
++        string = [string stringByReplacingOccurrencesOfString: @"<![CDATA[" withString: @""];
++        string = [string stringByReplacingOccurrencesOfString: @"]]>" withString: @""];
++        if (string != nil)
++            addCSSRules(rules, string);
++        at = close + 8;
++    }
++    return rules;
++}
++
++// The element's attributes with those its classes and its style attribute give it.
++static NSDictionary *styledAttributes(id delegate, NSDictionary *attrs) {
++    NSString *classes = [attrs objectForKey: @"class"], *style = [attrs objectForKey: @"style"];
++    NSDictionary *rules = objc_getAssociatedObject(delegate, &rulesKey);
++    if (style == nil && (classes == nil || [rules count] == 0))
++        return attrs;
++    NSMutableDictionary *result = [objc_getClass("NSMutableDictionary") dictionaryWithDictionary: attrs];
++    for (NSString *name in [classes componentsSeparatedByString: @" "]) {
++        if ([name hasPrefix: @"multicolor-"] || [name hasPrefix: @"hierarchical-"])
++            continue;
++        NSDictionary *declarations = [rules objectForKey: name];
++        if (declarations != nil)
++            [result addEntriesFromDictionary: declarations];
++    }
++    if (style != nil)
++        [result addEntriesFromDictionary: cssDeclarations(style)];
++    return result;
++}
++
+ @implementation _NSSVGParserDelegate
+ 
+ - (instancetype) initWithPointSize: (NSSize) pointSize scale: (CGFloat) scale {
+@@ -563,6 +650,8 @@
+     if (!_contextActive)
+         return;
+ 
++    attrs = styledAttributes(self, attrs);
++
+     [NSGraphicsContext saveGraphicsState];
+     _NSSVGState *state = [[_stateStack lastObject] copy];
+     [_stateStack addObject: state];
+@@ -667,6 +756,7 @@
+     _NSSVGParserDelegate *delegate = [[_NSSVGParserDelegate alloc] initWithPointSize: pointSize scale: scale];
+     NSXMLParser *parser = [[NSXMLParser alloc] initWithData: svgData];
+     [parser setDelegate: delegate];
++    objc_setAssociatedObject(delegate, &rulesKey, documentCSSRules(svgData), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+     BOOL ok = [parser parse];
+     NSBitmapImageRep *rep = ok ? [[delegate->_rep retain] autorelease] : nil;
+     [parser release];

@@ -1,0 +1,53 @@
+--- /tmp/NSControl.m.orig
++++ NSControl.m
+@@ -84,11 +84,39 @@
+ }
+ 
+ + (Class) cellClass {
+-    return [cellClassDictionary objectForKey: [[self class] description]];
++    // LogicBridge: a class without a registration of its own uses its nearest ancestor's.
++    for (Class cls = self; cls != Nil; cls = class_getSuperclass(cls)) {
++        Class registered = [cellClassDictionary objectForKey: NSStringFromClass(cls)];
++        if (registered != Nil)
++            return registered;
++    }
++    return Nil;
++}
++
++// LogicBridge: the cell class a new control of the given class gets. +setCellClass: on a class holds for that class
++// and its subclasses until a subclass says otherwise, either with +setCellClass: or with its own +cellClass. The
++// controls of this framework give their default with a +cellClass override, which must not hide a registration made
++// further down (Logic's MASegmentedControl registers MASegmentedCell in +initialize and expects its subclasses and
++// itself to get that cell although NSSegmentedControl overrides +cellClass).
++static Class NSControlCellClassForClass(Class controlClass) {
++    for (Class cls = controlClass; cls != Nil; cls = class_getSuperclass(cls)) {
++        Class registered = [cellClassDictionary objectForKey: NSStringFromClass(cls)];
++        if (registered != Nil)
++            return registered;
++        Method own = class_getClassMethod(cls, @selector(cellClass));
++        Class superclass = class_getSuperclass(cls);
++        Method inherited = superclass != Nil ? class_getClassMethod(superclass, @selector(cellClass)) : NULL;
++        if (own != NULL && own != inherited && cls != [NSControl class])
++            return [cls cellClass];
++    }
++    return Nil;
+ }
+ 
+ + (void) setCellClass: (Class) aClass {
+-    [cellClassDictionary setObject: aClass forKey: [[self class] description]];
++    if (aClass == Nil)
++        [cellClassDictionary removeObjectForKey: NSStringFromClass(self)];
++    else
++        [cellClassDictionary setObject: aClass forKey: NSStringFromClass(self)];
+ }
+ 
+ - (NSControlSize) controlSize {
+@@ -198,7 +226,7 @@
+     [super initWithFrame: frame];
+     // FIX, verify in subclasses
+     _aux = [[NSControlAuxiliary alloc] init];
+-    Class cellClass = [[self class] cellClass];
++    Class cellClass = NSControlCellClassForClass([self class]);
+     if (cellClass != nil) {
+         NSCell *cell = [[[cellClass alloc] init] autorelease];
+         [self setCell: cell];

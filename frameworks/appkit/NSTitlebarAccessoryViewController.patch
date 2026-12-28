@@ -1,0 +1,32 @@
+--- a/NSTitlebarAccessoryViewController.m
++++ b/NSTitlebarAccessoryViewController.m
+@@ -1,6 +1,12 @@
+ #import <AppKit/NSTitlebarAccessoryViewController.h>
+ #import <AppKit/NSScrollEdgeEffectStyle.h>
+ #import <AppKit/NSView.h>
++#import <AppKit/NSApplication.h>
++#import <AppKit/NSWindow.h>
++
++@interface NSWindow (LBAccessories)
++- (void) _lbLayoutTitlebarAccessories;
++@end
+ 
+ // Private AppKit titlebar container views queried by class name (e.g.
+ // NSClassFromString(@"NSTitlebarContainerView")).
+@@ -25,6 +31,16 @@
+ @synthesize hidden = _hidden;
+ @synthesize fullScreenMinHeight = _fullScreenMinHeight;
+ @synthesize layoutAttribute = _layoutAttribute;
++
++// LogicBridge (R562): the window makes room for a bar that is shown, and takes it back from one that is hidden (Logic's toolbar).
++- (void) setHidden: (BOOL) hidden {
++    if (_hidden == hidden)
++        return;
++    _hidden = hidden;
++    for (NSWindow *window in [NSApp windows])
++        if ([[window titlebarAccessoryViewControllers] containsObject: self])
++            [window _lbLayoutTitlebarAccessories];
++}
+ 
+ - (void) dealloc {
+     [_preferredScrollEdgeEffectStyle release];

@@ -1,0 +1,47 @@
+--- backup/darling_windows_mach.cpp.pre-realtime
++++ $LOGICBRIDGE/work/Wintosh/wintosh-windows/abi/darling_windows_mach.cpp
+@@ -7,6 +7,8 @@
+ #include "darling_windows_runtime.h"
+ #include "darling_windows_stdio.h"
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include <windows.h>
+ #include <tlhelp32.h>
+ #include <psapi.h>
+@@ -825,6 +827,35 @@
+ 			std::lock_guard lock(time_constraint_policies_mutex);
+ 			time_constraint_policies[thread] = *value;
+ 		}
++		// LogicBridge: a time-constraint thread is a real-time thread on Darwin (audio engines use this policy for
++		// their render and worker threads). The policy used to be recorded only, so such threads ran at normal
++		// priority and lost the CPU to ordinary work. Windows' real-time class for audio is the Multimedia Class
++		// Scheduler: the calling thread joins "Pro Audio" at high priority (the device IO thread of the audio layer is
++		// critical); another thread, which cannot be enrolled from outside, gets the highest ordinary priority.
++		static const bool realtime_off = std::getenv("LB_NO_REALTIME") != nullptr;   // diagnostic A/B switch
++		if (realtime_off) {
++		} else if (handle == GetCurrentThread()) {
++			thread_local HANDLE mmcss_task = nullptr;
++			if (mmcss_task == nullptr) {
++				using SetCharacteristics = HANDLE (WINAPI*)(const wchar_t*, DWORD*);
++				using SetPriority = BOOL (WINAPI*)(HANDLE, int);
++				static const HMODULE avrt = LoadLibraryW(L"avrt.dll");
++				static const auto set_characteristics = avrt == nullptr ? nullptr :
++					reinterpret_cast<SetCharacteristics>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"));
++				static const auto set_priority = avrt == nullptr ? nullptr :
++					reinterpret_cast<SetPriority>(GetProcAddress(avrt, "AvSetMmThreadPriority"));
++				DWORD index = 0;
++				if (set_characteristics != nullptr) mmcss_task = set_characteristics(L"Pro Audio", &index);
++				if (mmcss_task != nullptr) { if (set_priority != nullptr) set_priority(mmcss_task, 1 /* AVRT_PRIORITY_HIGH */); }
++				else if (GetLastError() != 1552 /* ERROR_THREAD_ALREADY_IN_TASK */)
++					SetThreadPriority(handle, THREAD_PRIORITY_TIME_CRITICAL);
++				if (std::getenv("LB_TRACE_HAL") != nullptr)
++					std::fprintf(stderr, "LB_REALTIME thread %lu time-constraint policy: mmcss=%d period=%u computation=%u constraint=%u\n",
++						GetCurrentThreadId(), mmcss_task != nullptr ? 1 : 0, value->period, value->computation, value->constraint);
++			}
++		} else {
++			SetThreadPriority(handle, THREAD_PRIORITY_TIME_CRITICAL);
++		}
+ 		if (handle != GetCurrentThread()) CloseHandle(handle);
+ 		return 0;
+ 	} else {

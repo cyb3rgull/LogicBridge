@@ -1,0 +1,16 @@
+--- a/NSArray.m
++++ b/darling-foundation/src/NSArray.m
+@@ -213,6 +213,13 @@
+ 
+ - (id)valueForKey:(id)key
+ {
++    // LogicBridge: a key beginning with "@" is not sent to the elements: the "@" is removed and the key is looked up
++    // on the array itself, as documented for -[NSArray valueForKey:] ("@count" gives the count; seen with
++    // SUBQUERY(...).@count in Logic's sound library filter).
++    if ([key isKindOfClass:[NSString class]] && [key hasPrefix:@"@"])
++    {
++        return [super valueForKey:[key substringFromIndex:1]];
++    }
+     NSMutableArray *resultArray = [NSMutableArray array];
+     NSEnumerator *enumerator = [self objectEnumerator];
+     id anObj = nil;

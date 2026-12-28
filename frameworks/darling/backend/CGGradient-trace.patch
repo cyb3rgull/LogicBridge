@@ -1,0 +1,39 @@
+--- a/CoreGraphics/CGGradient.m
++++ b/CoreGraphics/CGGradient.m
+@@ -7,6 +7,8 @@
+ #include <pthread.h>
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <dlfcn.h>
++#include <stdio.h>
+ #include <string.h>
+ #include "CGGradientPrivate.h"
+ #include <CoreGraphics/CoreGraphicsPrivate.h>
+@@ -236,6 +238,27 @@
+         }
+     }
+ 
++    // Preserve the optional gradient diagnostic in the Windows build.
++    if (getenv("LB_TRACE_GRADIENT")) {
++        Dl_info info = {0};
++        const void *caller = __builtin_return_address(0);
++        dladdr(caller, &info);
++        const char *image = info.dli_fname ? info.dli_fname : "?";
++        const char *base = strrchr(image, '/');
++        fprintf(stderr, "LB_GRADIENT from=%s+0x%llx stops=%ld:", base ? base + 1 : image,
++                (unsigned long long)((uintptr_t)caller - (uintptr_t)info.dli_fbase), (long)count);
++        for (i = 0; i < count; ++i) {
++            CGColorRef color = (CGColorRef)CFArrayGetValueAtIndex(colors, i);
++            const CGFloat *values = CGColorGetComponents(color);
++            size_t n = CGColorGetNumberOfComponents(color);
++            fprintf(stderr, " [in %zu:", n);
++            for (size_t j = 0; j < n; ++j)
++                fprintf(stderr, " %.3f", values[j]);
++            fprintf(stderr, " -> a=%.3f]", components[(i + 1) * numberOfComponents - 1]);
++        }
++        fputc('\n', stderr);
++    }
++
+     gradient = (CGGradientRef)CGGradientCreate(colorSpace, components, locations,
+                                                (size_t)count,
+                                                numberOfComponents);

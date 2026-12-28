@@ -1,0 +1,12 @@
+--- NSWindow.m
++++ NSWindow.m
+@@ -4615,6 +4615,9 @@
+     NSArray *appearance = [self _willChangeViewAppearanceForVisible: visible];
+     NS_EXTRA(NSWindow, self)->_isVisible = visible;
+     if (visible) {
++        // Showing a retained window starts a new close cycle, just as
++        // orderFront: does. The platform may deliver callbacks during show.
++        NS_EXTRA(NSWindow, self)->_isClosed = NO;
+         [[self platformWindow] showWindowWithoutActivation];
+     } else {
+         [[self platformWindow] hideWindow];

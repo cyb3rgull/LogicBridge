@@ -1,0 +1,83 @@
+--- a/CoreGraphics/CGPath.m
++++ b/CoreGraphics/CGPath.m
+@@ -129,6 +129,9 @@
+ }
+ 
+ CGMutablePathRef CGPathCreateMutableCopy(CGPathRef self) {
++    // Preserve an absent path, as in CGPathCreateCopyByTransformingPath.
++    if (self == NULL)
++        return NULL;
+     return (CGMutablePathRef)O2PathCreateMutableCopy((O2PathRef)self);
+ }
+ 
+@@ -139,6 +142,8 @@
+ bool CGPathContainsPoint(CGPathRef self, const CGAffineTransform *xform,
+                          CGPoint point, bool evenOdd)
+ {
++    if (self == NULL)
++        return false;
+     return O2PathContainsPoint((O2PathRef)self, O2AffineTransformPtrFromCG(xform), point,
+                                evenOdd);
+ }
+@@ -150,12 +155,16 @@
+ void CGPathMoveToPoint(CGMutablePathRef self, const CGAffineTransform *xform,
+                        CGFloat x, CGFloat y)
+ {
++    if (self == NULL)
++        return;
+     O2PathMoveToPoint((O2MutablePathRef)self, O2AffineTransformPtrFromCG(xform), x, y);
+ }
+ 
+ void CGPathAddLineToPoint(CGMutablePathRef self, const CGAffineTransform *xform,
+                           CGFloat x, CGFloat y)
+ {
++    if (self == NULL)
++        return;
+     O2PathAddLineToPoint((O2MutablePathRef)self, O2AffineTransformPtrFromCG(xform), x, y);
+ }
+ 
+@@ -164,6 +173,8 @@
+                            CGFloat cp1y, CGFloat cp2x, CGFloat cp2y, CGFloat x,
+                            CGFloat y)
+ {
++    if (self == NULL)
++        return;
+     O2PathAddCurveToPoint((O2MutablePathRef)self, O2AffineTransformPtrFromCG(xform), cp1x, cp1y,
+                           cp2x, cp2y, x, y);
+ }
+@@ -172,11 +183,15 @@
+                                const CGAffineTransform *xform, CGFloat cpx,
+                                CGFloat cpy, CGFloat x, CGFloat y)
+ {
++    if (self == NULL)
++        return;
+     O2PathAddQuadCurveToPoint((O2MutablePathRef)self, O2AffineTransformPtrFromCG(xform), cpx, cpy,
+                               x, y);
+ }
+ 
+ void CGPathCloseSubpath(CGMutablePathRef self) {
++    if (self == NULL)
++        return;
+     O2PathCloseSubpath((O2MutablePathRef)self);
+ }
+ 
+@@ -347,6 +362,8 @@
+ void CGPathAddPath(CGMutablePathRef self, const CGAffineTransform *xform,
+                    CGPathRef other)
+ {
++    if (self == NULL || other == NULL)
++        return;
+     O2PathAddPath((O2MutablePathRef)self, O2AffineTransformPtrFromCG(xform), (O2PathRef)other);
+ }
+ 
+--- a/CoreGraphics/CGContext.m
++++ b/CoreGraphics/CGContext.m
+@@ -153,6 +153,8 @@
+ }
+ 
+ void CGContextAddPath(CGContextRef context, CGPathRef path) {
++    if (path == NULL)
++        return;
+     O2ContextAddPath((O2ContextRef)context, (O2PathRef)path);
+ }
+ 

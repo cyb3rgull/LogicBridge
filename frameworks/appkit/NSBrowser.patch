@@ -1,0 +1,212 @@
+--- a/NSBrowser.m
++++ b/NSBrowser.m
+@@ -36,6 +36,9 @@
+ @interface NSBrowser (Private)
+ - (NSRect) frameOfScroller;
+ @end
++@interface NSMatrix (Private)
++- (void) _deselectAllCells;
++@end
+ 
+ NSString *const NSBrowserColumnConfigurationDidChangeNotification = @"NSBrowserColumnConfigurationDidChangeNotification";
+ 
+@@ -211,7 +214,22 @@
+     return _cellPrototype;
+ }
+ 
++// LogicBridge (R565): columns that are there have cells and a matrix of the kinds asked for before: they are made anew when they are shown.
++static void forgetColumns(NSBrowser *self) {
++    if ([NS_EXTRA(NSBrowser, self)->_matrices count] == 0)
++        return;
++    for (NSScrollView *each in NS_EXTRA(NSBrowser, self)->_scrollViews)
++        [each setDocumentView: nil];
++    [NS_EXTRA(NSBrowser, self)->_matrices removeAllObjects];
++    [self->_titles removeAllObjects];
++    [self->_cell release];
++    self->_cell = nil;
++    [self setNeedsDisplay: YES];
++}
++
+ - (void) setCellPrototype: (NSCell *) cell {
++    if (cell != _cellPrototype)
++        forgetColumns(self);
+     [cell retain];
+     [_cellPrototype release];
+     _cellPrototype = cell;
+@@ -300,7 +318,8 @@
+ }
+ 
+ - (NSInteger) lastVisibleColumn {
+-    return [self firstVisibleColumn] + (NS_EXTRA(NSBrowser, self)->_numberOfVisibleColumns - 1);
++    // LogicBridge (R565): as many as there is room for: with those asked for the columns never went on to the next one
++    return [self firstVisibleColumn] + ([self _effectiveVisibleColumns] - 1);
+ }
+ 
+ - (NSInteger) firstVisibleColumn {
+@@ -658,10 +677,14 @@
+ }
+ 
+ - (void) setMatrixClass: (Class) class {
++    if (class != _matrixClass)
++        forgetColumns(self);
+     _matrixClass = class;
+ }
+ 
+ - (void) setCellClass: (Class) class {
++    if (class != NS_EXTRA(NSBrowser, self)->_cellClass || _cellPrototype != nil)
++        forgetColumns(self);
+     NS_EXTRA(NSBrowser, self)->_cellClass = class;
+     [_cellPrototype release];
+     _cellPrototype = nil;
+@@ -682,8 +705,12 @@
+                     [[NSScroller alloc] initWithFrame: [self frameOfScroller]];
+             [NS_EXTRA(NSBrowser, self)->_horizontalScroller setTarget: self];
+             [NS_EXTRA(NSBrowser, self)->_horizontalScroller setAction: @selector(scrollViaScroller:)];
++            // LogicBridge (R565): (it was made, but never put into the browser)
++            [NS_EXTRA(NSBrowser, self)->_horizontalScroller setHidden: YES];
++            [self addSubview: NS_EXTRA(NSBrowser, self)->_horizontalScroller];
+         }
+     } else {
++        [NS_EXTRA(NSBrowser, self)->_horizontalScroller removeFromSuperview];
+         [NS_EXTRA(NSBrowser, self)->_horizontalScroller release];
+         NS_EXTRA(NSBrowser, self)->_horizontalScroller = nil;
+     }
+@@ -763,7 +790,7 @@
+     if ([selectedCells count] > 1)
+         [self _unloadAfterColumn: NS_EXTRA(NSBrowser, self)->_selectedColumn];
+     else if (_cell != nil && ![_cell isLeaf]) {
+-        [self reloadColumn: NS_EXTRA(NSBrowser, self)->_selectedColumn + 1];
++        [self _reloadColumn: NS_EXTRA(NSBrowser, self)->_selectedColumn + 1 preserveSelection: NO];
+         [self _unloadAfterColumn: NS_EXTRA(NSBrowser, self)->_selectedColumn + 1];
+ 
+         if (NS_EXTRA(NSBrowser, self)->_selectedColumn == [self lastVisibleColumn])
+@@ -934,6 +961,9 @@
+             [matrix setCellClass: [self cellClass]];
+         CGFloat rowHeight = NS_EXTRA(NSBrowser, self)->_rowHeight;
+         [matrix setCellSize: NSMakeSize(frame.size.width, rowHeight > 0 ? rowHeight : 16)];
++        // LogicBridge (R565): (a matrix may have a height of its own for its cells)
++        if ([matrix cellSize].height > 0)
++            [matrix setCellSize: NSMakeSize(frame.size.width, [matrix cellSize].height)];
+         [matrix setAutoresizingMask: NSViewWidthSizable];
+         [matrix setAutosizesCells: YES];
+         [matrix setAllowsEmptySelection: [self allowsEmptySelection]];
+@@ -1063,7 +1093,35 @@
+ }
+ 
+ - (void) reloadColumn: (NSInteger) column {
+-    [self _reloadColumn: column preserveSelection: NO];
++    // LogicBridge (R565): what was selected stays selected, and its columns stay open, as long as it is there. (Logic looks for changes in the folders
++    // it shows every few seconds: the folder just opened was closed again by that.)
++    NSMatrix *matrix = [self matrixInColumn: column];
++    NSMutableArray *names = [NSMutableArray array];
++    for (NSCell *each in [matrix selectedCells])
++        if ([[each stringValue] length] != 0)
++            [names addObject: [[[each stringValue] copy] autorelease]];
++    if ([matrix selectedRow] < 0 || [names count] == 0) {
++        [self _reloadColumn: column preserveSelection: NO];
++        return;
++    }
++    BOOL current = NS_EXTRA(NSBrowser, self)->_selectedColumn == column;
++    [self _reloadColumn: column preserveSelection: YES];
++    [matrix _deselectAllCells];
++    NSInteger found = 0;
++    for (NSInteger row = 0; row < [matrix numberOfRows]; row++)
++        if ([names containsObject: [[matrix cellAtRow: row column: 0] stringValue]]) {
++            if (found++ == 0)
++                [matrix selectCellAtRow: row column: 0];
++            else
++                [[matrix cellAtRow: row column: 0] setState: NSOnState];
++        }
++    if (found != (NSInteger) [names count])
++        [self _unloadAfterColumn: column];
++    if (current) {
++        [_cell autorelease];
++        _cell = [[matrix selectedCell] retain];
++    }
++    [matrix setNeedsDisplay: YES];
+ }
+ 
+ - (void) addColumn {
+@@ -1169,7 +1227,15 @@
+ 
+     case NSScrollerKnob:
+     case NSScrollerKnobSlot:
+-        [self scrollColumnToVisible: [sender floatValue] * [NS_EXTRA(NSBrowser, self)->_matrices count]];
++    {
++        NSInteger room = (NSInteger)[NS_EXTRA(NSBrowser, self)->_matrices count] - [self _effectiveVisibleColumns];
++        NSInteger by = (NSInteger)([sender floatValue] * MAX(room, 0) + 0.5) - NS_EXTRA(NSBrowser, self)->_firstVisibleColumn;
++
++        if (by > 0)
++            [self scrollColumnsRightBy: by];
++        else if (by < 0)
++            [self scrollColumnsLeftBy: -by];
++    }
+         break;
+ 
+     default:
+@@ -1180,23 +1246,30 @@
+ }
+ 
+ - (void) updateScroller {
+-    if (NS_EXTRA(NSBrowser, self)->_firstVisibleColumn + NS_EXTRA(NSBrowser, self)->_numberOfVisibleColumns > [NS_EXTRA(NSBrowser, self)->_matrices count])
++    NSInteger visible = [self _effectiveVisibleColumns];
++
++    if (NS_EXTRA(NSBrowser, self)->_firstVisibleColumn + visible > [NS_EXTRA(NSBrowser, self)->_matrices count])
+         [self scrollColumnsLeftBy: 1];
+ 
+     if ([NS_EXTRA(NSBrowser, self)->_matrices count] == 0 ||
+-        [NS_EXTRA(NSBrowser, self)->_matrices count] <= NS_EXTRA(NSBrowser, self)->_numberOfVisibleColumns) {
++        [NS_EXTRA(NSBrowser, self)->_matrices count] <= visible) {
+         [NS_EXTRA(NSBrowser, self)->_horizontalScroller setFloatValue: 0.0 knobProportion: 1.0];
+         [NS_EXTRA(NSBrowser, self)->_horizontalScroller setEnabled: NO];
+     } else {
+         CGFloat val = (CGFloat) NS_EXTRA(NSBrowser, self)->_firstVisibleColumn /
+-                      (CGFloat)([NS_EXTRA(NSBrowser, self)->_matrices count] - NS_EXTRA(NSBrowser, self)->_numberOfVisibleColumns);
++                      (CGFloat)([NS_EXTRA(NSBrowser, self)->_matrices count] - visible);
+         CGFloat knobP =
+-                (CGFloat) NS_EXTRA(NSBrowser, self)->_numberOfVisibleColumns / (CGFloat)[NS_EXTRA(NSBrowser, self)->_matrices count];
++                (CGFloat) visible / (CGFloat)[NS_EXTRA(NSBrowser, self)->_matrices count];
+ 
+         [NS_EXTRA(NSBrowser, self)->_horizontalScroller setFloatValue: val knobProportion: knobP];
+         [NS_EXTRA(NSBrowser, self)->_horizontalScroller setEnabled: YES];
+     }
+ 
++    BOOL idle = [NS_EXTRA(NSBrowser, self)->_matrices count] <= visible;
++    if ([NS_EXTRA(NSBrowser, self)->_horizontalScroller isHidden] != idle) {
++        [NS_EXTRA(NSBrowser, self)->_horizontalScroller setHidden: idle];
++        [self setNeedsDisplay: YES];
++    }
+     [NS_EXTRA(NSBrowser, self)->_horizontalScroller setNeedsDisplay: YES];
+ }
+ 
+@@ -1218,7 +1291,8 @@
+         [view setBorderType: NSBezelBorder];
+         [view setHasVerticalScroller: YES];
+         [view setHasHorizontalScroller: NO];
+-        [view setAutohidesScrollers: NS_EXTRA(NSBrowser, self)->_autohidesScroller];
++        // LogicBridge (R565): (a bar only where there is something to scroll, like everywhere else)
++        [view setAutohidesScrollers: YES];
+         [view setAutoresizesSubviews: YES];
+ 
+         [NS_EXTRA(NSBrowser, self)->_scrollViews addObject: view];
+@@ -1240,7 +1314,7 @@
+         [scrollView setFrame: frame];
+     }
+ 
+-    while ([NS_EXTRA(NSBrowser, self)->_scrollViews count] > NS_EXTRA(NSBrowser, self)->_firstVisibleColumn + i) {
++    while ([NS_EXTRA(NSBrowser, self)->_scrollViews count] > i) {
+         [[NS_EXTRA(NSBrowser, self)->_scrollViews lastObject] removeFromSuperview];
+         [NS_EXTRA(NSBrowser, self)->_scrollViews removeLastObject];
+     }
+@@ -1276,10 +1350,7 @@
+         }
+     }
+ 
+-    if ([self hasHorizontalScroller])
+-        [[self graphicsStyle] drawBrowserHorizontalScrollerWellInRect:
+-                                      [self frameOfScrollerBorder]
+-                                                             clipRect: rect];
++    // LogicBridge (R565): (no light groove from the old Windows look under the bar)
+ }
+ 
+ - (void) resizeSubviewsWithOldSize: (NSSize) oldSize {

@@ -1,0 +1,33 @@
+--- NSWindow.m
++++ NSWindow.m
+@@ -81,6 +81,8 @@
+ @interface NSGestureRecognizer (LBDeferredActions)
+ - (void) _lbBeginGestureEvent;
+ - (void) _lbEndGestureEvent;
++- (void) _lbPreparePrimaryPress: (NSEvent *) event;
++- (BOOL) _lbParticipatesInPrimary;
+ @end
+ #import "private-include/AppKit/NSEventTime.h"
+ #include <pthread.h>
+@@ -3988,7 +3990,7 @@
+ }
+ 
+ static BOOL LBPreventsRecognition(NSGestureRecognizer *winner, NSGestureRecognizer *other) {
+-    return winner != other && [other isEnabled] &&
++    return winner != other && [other isEnabled] && [other _lbParticipatesInPrimary] &&
+            [other state] == NSGestureRecognizerStatePossible &&
+            [winner canPreventGestureRecognizer: other] &&
+            [other canBePreventedByGestureRecognizer: winner] &&
+@@ -4012,6 +4014,12 @@
+     if (releasing && finished)
+         objc_setAssociatedObject(self, &lbPrimarySequenceFinished, nil, OBJC_ASSOCIATION_ASSIGN);
+ 
++    // Every member must be admitted before any winner can query the
++    // simultaneous-recognition delegate of a later member.
++    if (pressing) {
++        for (NSGestureRecognizer *recognizer in chain)
++            [recognizer _lbPreparePrimaryPress: event];
++    }
+     for (NSGestureRecognizer *recognizer in chain) {
+         if (finished && [finished indexOfObjectIdenticalTo: recognizer] != NSNotFound)
+             continue;

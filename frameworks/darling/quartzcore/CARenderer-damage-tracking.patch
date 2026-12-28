@@ -1,0 +1,596 @@
+--- a/QuartzCore/CARenderer.m
++++ b/QuartzCore/CARenderer.m
+@@ -1,14 +1,21 @@
+ #define GL_GLEXT_PROTOTYPES 1
+ #import <objc/message.h>
++#import <objc/runtime.h>
+ #import <CoreVideo/CoreVideo.h>
+ #import <IOSurface/IOSurface.h>
+ #import <Onyx2D/O2Color.h>
+ #import <Onyx2D/O2Surface.h>
++#import <Onyx2D/O2Image.h>
+ #import <OpenGL/OpenGL.h>
+ #import <OpenGL/gl.h>
+ #import <OpenGL/glext.h>
+ #import <QuartzCore/CAAnimation.h>
+ #import <QuartzCore/CAMediaTimingFunction.h>
++#import <QuartzCore/CALayer.h>
++@interface CALayer (LBContentsVersion)
++- (uintptr_t) _lbContentsVersion;
++- (CGRect) _lbTakeContentsDirtyRect;
++@end
+ #import <QuartzCore/CARenderer.h>
+ #import <QuartzCore/CATransformLayer.h>
+ #import <QuartzCore/CASpringAnimation.h>
+@@ -1911,6 +1918,293 @@
+     return CGAffineTransformMake(t.m11, t.m12, t.m21, t.m22, t.m41, t.m42);
+ }
+ 
++
++// LogicBridge: damage as a few rectangles. Two small changes far apart (a meter at the top, a button at the bottom)
++// would otherwise become one rectangle over almost all of the window.
++#define LB_DAMAGE_MAX 8
++typedef struct {
++    CGRect rects[LB_DAMAGE_MAX];
++    int count;
++} LBDamage;
++
++static CGFloat lbArea(CGRect r) {
++    return CGRectIsNull(r) ? 0 : r.size.width * r.size.height;
++}
++
++static void lbDamageAdd(LBDamage *d, CGRect r) {
++    if (CGRectIsNull(r) || CGRectIsEmpty(r))
++        return;
++    for (;;) {
++        // Merge with a rectangle it touches (16 pixels apart count as touching).
++        int merged = -1;
++        for (int i = 0; i < d->count; i++)
++            if (CGRectIntersectsRect(CGRectInset(d->rects[i], -16, -16), r)) {
++                merged = i;
++                break;
++            }
++        if (merged < 0)
++            break;
++        r = CGRectUnion(r, d->rects[merged]);
++        d->rects[merged] = d->rects[--d->count];
++    }
++    if (d->count == LB_DAMAGE_MAX) {
++        // Full: the new one joins the rectangle it adds the least area to.
++        int best = 0;
++        CGFloat bestGrowth = INFINITY;
++        for (int i = 0; i < d->count; i++) {
++            CGFloat growth = lbArea(CGRectUnion(d->rects[i], r)) - lbArea(d->rects[i]);
++            if (growth < bestGrowth) {
++                bestGrowth = growth;
++                best = i;
++            }
++        }
++        r = CGRectUnion(r, d->rects[best]);
++        d->rects[best] = d->rects[--d->count];
++        lbDamageAdd(d, r);
++        return;
++    }
++    d->rects[d->count++] = r;
++}
++
++static BOOL lbDamageIntersects(const LBDamage *d, CGRect r) {
++    for (int i = 0; i < d->count; i++)
++        if (CGRectIntersectsRect(d->rects[i], r))
++            return YES;
++    return NO;
++}
++
++// LogicBridge: the common case of the software compositor in plain memory - a layer's bitmap (an O2Surface:
++// premultiplied BGRA) put pixel for pixel over the target bitmap at a whole-pixel place, with a rectangular clip.
++// Onyx2D's general image drawing costs several times as much for this. `deviceRect` is where the whole bitmap goes
++// (device pixels, y up), `upright` whether its first row is at the top there; `clip` the part that may change.
++static int sLBRoundedClipDepth;
++
++static BOOL lbBlitSurface(CGContextRef context, id source, CGRect deviceRect, BOOL upright, CGRect clip, CGFloat opacity) {
++    static Class surfaceClass;
++    static int disabled = -1;
++    if (disabled < 0)
++        disabled = getenv("LB_NO_FAST_BLIT") != NULL;
++    if (disabled || sLBRoundedClipDepth > 0)
++        return NO;
++    if (surfaceClass == Nil)
++        surfaceClass = NSClassFromString(@"O2Surface");
++    if (surfaceClass == Nil || ![source isKindOfClass: surfaceClass] || ![(id) context respondsToSelector: @selector(surface)])
++        return NO;
++    O2Surface *target = [(id) context surface];
++    if (![target isKindOfClass: surfaceClass])
++        return NO;
++    O2BitmapInfo wanted = kO2ImageAlphaPremultipliedFirst | kO2BitmapByteOrder32Little;
++    if ((O2ImageGetBitmapInfo((O2ImageRef) source) & (kO2BitmapAlphaInfoMask | kO2BitmapByteOrderMask)) != wanted ||
++        (O2ImageGetBitmapInfo((O2ImageRef) target) & (kO2BitmapAlphaInfoMask | kO2BitmapByteOrderMask)) != wanted)
++        return NO;
++    size_t sw = O2SurfaceGetWidth((O2Surface *) source), sh = O2SurfaceGetHeight((O2Surface *) source);
++    size_t tw = O2SurfaceGetWidth(target), th = O2SurfaceGetHeight(target);
++    const uint8_t *sp = O2SurfaceGetPixelBytes((O2Surface *) source);
++    uint8_t *tp = O2SurfaceGetPixelBytes(target);
++    size_t sbpr = O2SurfaceGetBytesPerRow((O2Surface *) source), tbpr = O2SurfaceGetBytesPerRow(target);
++    if (sp == NULL || tp == NULL || deviceRect.size.width != sw || deviceRect.size.height != sh)
++        return NO;
++    CGRect area = CGRectIntersection(CGRectIntersection(deviceRect, CGRectIntegral(clip)), CGRectMake(0, 0, tw, th));
++    if (CGRectIsNull(area) || CGRectIsEmpty(area))
++        return YES;
++    long x0 = (long) area.origin.x, x1 = (long) CGRectGetMaxX(area), y0 = (long) area.origin.y, y1 = (long) CGRectGetMaxY(area);
++    long dx = (long) deviceRect.origin.x, dy = (long) deviceRect.origin.y;
++    unsigned alpha = opacity >= 1 ? 256 : (unsigned) (opacity * 256 + 0.5);
++    for (long y = y0; y < y1; y++) {
++        long srcRow = upright ? (long) sh - 1 - (y - dy) : (y - dy);
++        const uint32_t *s = (const uint32_t *) (sp + (size_t) srcRow * sbpr) + (x0 - dx);
++        uint32_t *d = (uint32_t *) (tp + (size_t) ((long) th - 1 - y) * tbpr) + x0;
++        for (long n = x1 - x0; n > 0; n--, s++, d++) {
++            uint32_t c = *s;
++            if (c == 0)
++                continue;
++            if (alpha != 256) {
++                uint32_t rb = ((c & 0x00FF00FF) * alpha >> 8) & 0x00FF00FF, ag = (((c >> 8) & 0x00FF00FF) * alpha) & 0xFF00FF00;
++                c = rb | ag;
++            }
++            uint32_t a = c >> 24;
++            if (a == 255) {
++                *d = c;
++                continue;
++            }
++            uint32_t inv = 255 - a, t = *d;
++            uint32_t rb = (t & 0x00FF00FF) * inv, ag = ((t >> 8) & 0x00FF00FF) * inv;
++            rb = ((rb + 0x00800080 + ((rb >> 8) & 0x00FF00FF)) >> 8) & 0x00FF00FF;
++            ag = (ag + 0x00800080 + ((ag >> 8) & 0x00FF00FF)) & 0xFF00FF00;
++            *d = c + (rb | ag);
++        }
++    }
++    return YES;
++}
++
++// The parts of the target (device pixels) being composited again; NULL = all of it.
++static const LBDamage *sLBSoftDamage;
++
++
++// What the previous frame drew of one layer: where (device pixels, already clipped by masking ancestors) and a
++// signature of everything else that decides its pixels. The key is the layer's address, not retained: a layer that
++// is gone is found missing at the next frame, and its old place is damaged.
++typedef struct {
++    CGRect rect;
++    NSUInteger signature;
++    NSUInteger sublayersSignature;
++    uintptr_t contentsVersion;
++    CGRect subtree;   // the layer and all its sublayers (device pixels)
++    unsigned frame;
++} LBSoftRecord;
++
++static inline NSUInteger lbMix(NSUInteger h, NSUInteger v) {
++    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
++    return h;
++}
++
++static inline NSUInteger lbMixFloat(NSUInteger h, CGFloat f) {
++    union { double d; NSUInteger u; } bits = {.d = f};
++    return lbMix(h, bits.u);
++}
++
++static NSUInteger lbColorSignature(CGColorRef color) {
++    if (color == NULL)
++        return 0;
++    NSUInteger h = 0x51ed27;
++    size_t count = CGColorGetNumberOfComponents(color);
++    const CGFloat *components = CGColorGetComponents(color);
++    for (size_t i = 0; components != NULL && i < count; i++)
++        h = lbMixFloat(h, components[i]);
++    return h;
++}
++
++// The records of the frame being composited (for skipping subtrees outside the damage), or nil.
++static NSMapTable *sLBSoftRecords;
++static char LBSoftRecordsKey;
++static unsigned sLBVisited;
++
++// Returns the device rectangle the layer and its sublayers cover (CGRectNull: nothing).
++static CGRect lbSoftMeasure(CALayer *layer, CFTimeInterval currentTime, CGFloat parentOpacity, CGAffineTransform m,
++                            CGRect clip, NSMapTable *records, unsigned frame, LBDamage *damage, BOOL forced, int depth) {
++    if (layer.hidden || depth > 512)
++        return CGRectNull;
++    CGPoint anchorPoint = interpolatePointInLayerKey(layer, @"anchorPoint", currentTime);
++    CGPoint position = interpolatePointInLayerKey(layer, @"position", currentTime);
++    CGRect bounds = interpolateRectInLayerKey(layer, @"bounds", currentTime);
++    CGFloat opacity = interpolateFloatInLayerKey(layer, @"opacity", currentTime) * parentOpacity;
++    if (opacity <= 0)
++        return CGRectNull;
++
++    m = CGAffineTransformTranslate(m, position.x, position.y);
++    CATransform3D transform = layer.transform;
++    if (!CATransform3DIsIdentity(transform))
++        m = CGAffineTransformConcat(softAffine(transform), m);
++    m = CGAffineTransformTranslate(m, -bounds.size.width * anchorPoint.x, -bounds.size.height * anchorPoint.y);
++    if (layer.geometryFlipped) {
++        m = CGAffineTransformTranslate(m, 0, bounds.size.height);
++        m = CGAffineTransformScale(m, 1, -1);
++    }
++    CGRect local = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
++    CGRect device = CGRectIntersection(CGRectApplyAffineTransform(local, m), clip);
++    BOOL masks = layer.masksToBounds && ![layer isKindOfClass: [CATransformLayer class]];
++
++    NSArray *sublayers = layer.sublayers;
++    NSUInteger h = 0x7a1d;
++    h = lbMix(h, (NSUInteger) [layer contents]);
++    h = lbMixFloat(h, opacity);
++    h = lbMix(h, lbColorSignature(layer.backgroundColor));
++    h = lbMix(h, lbColorSignature(layer.borderColor));
++    h = lbMixFloat(h, layer.borderWidth);
++    h = lbMixFloat(h, layer.cornerRadius);
++    h = lbMix(h, layer.maskedCorners);
++    h = lbMix(h, masks);
++    h = lbMix(h, (NSUInteger) layer.contentsGravity);
++    h = lbMixFloat(h, layer.contentsScale);
++    CGRect part = layer.contentsRect;
++    h = lbMixFloat(lbMixFloat(lbMixFloat(lbMixFloat(h, part.origin.x), part.origin.y), part.size.width), part.size.height);
++    h = lbMixFloat(lbMixFloat(lbMixFloat(lbMixFloat(h, m.a), m.b), m.c), m.d);
++    NSUInteger order = [sublayers count];
++    for (CALayer *child in sublayers)
++        order = lbMix(order, (NSUInteger) child);
++    // A layer with running animations changes every frame.
++    BOOL animating = [[layer animationKeys] count] > 0;
++    if (animating)
++        h = lbMixFloat(h, currentTime);
++
++    NSValue *old = [records objectForKey: (id) layer];
++    uintptr_t version = [layer respondsToSelector: @selector(_lbContentsVersion)] ? [layer _lbContentsVersion] : 0;
++    // The part of the contents that was drawn again (bounds coordinates; infinite: all), taken in any case so that
++    // it does not add up over frames.
++    CGRect contentsDirty = [layer respondsToSelector: @selector(_lbTakeContentsDirtyRect)] ? [layer _lbTakeContentsDirtyRect]
++                                                                                       : CGRectInfinite;
++    LBSoftRecord record = {.rect = device, .signature = h, .sublayersSignature = order, .contentsVersion = version,
++                           .frame = frame};
++    BOOL changed = forced, reordered = NO;
++    if (old == nil) {
++        changed = YES;
++    } else {
++        LBSoftRecord previous;
++        [old getValue: &previous];
++        reordered = previous.sublayersSignature != order;
++        if (previous.signature == h && CGRectEqualToRect(previous.rect, device) && previous.contentsVersion != version &&
++            !CGRectIsInfinite(contentsDirty) && !CGRectIsNull(contentsDirty)) {
++            if (getenv("LB_TRACE_DAMAGE") != NULL)
++                fprintf(stderr, "LB_DAMAGE part %s (%s) dirty %.0f,%.0f %.0fx%.0f\n", object_getClassName(layer),
++                        [layer delegate] != nil ? object_getClassName([layer delegate]) : "-", contentsDirty.origin.x,
++                        contentsDirty.origin.y, contentsDirty.size.width, contentsDirty.size.height);
++            // Only part of the contents was drawn again: that part, in device pixels. The rect is taken both ways up
++            // (a view's coordinates may run the other way than its layer's).
++            CGRect mirrored = CGRectMake(contentsDirty.origin.x, 2 * bounds.origin.y + bounds.size.height - CGRectGetMaxY(contentsDirty),
++                                         contentsDirty.size.width, contentsDirty.size.height);
++            CGRect both = CGRectUnion(contentsDirty, mirrored);
++            CGRect part = CGRectIntersection(CGRectApplyAffineTransform(CGRectOffset(both, -bounds.origin.x, -bounds.origin.y), m), device);
++            lbDamageAdd(damage, part);
++        } else if (previous.signature != h || !CGRectEqualToRect(previous.rect, device) || previous.contentsVersion != version) {
++            changed = YES;
++            lbDamageAdd(damage, previous.rect);
++        }
++    }
++    if (changed)
++        lbDamageAdd(damage, device);
++    static int traceDamage = -1;
++    if (traceDamage < 0)
++        traceDamage = getenv("LB_TRACE_DAMAGE") != NULL;
++    if (traceDamage && changed && !forced && !CGRectIsNull(device)) {
++        LBSoftRecord previous = {.signature = 0};
++        if (old != nil)
++            [old getValue: &previous];
++        id delegate = [layer delegate];
++        fprintf(stderr, "LB_DAMAGE %s (%s) %.0fx%.0f at %.0f,%.0f: %s%s%s\n", object_getClassName(layer),
++                delegate != nil ? object_getClassName(delegate) : "-", device.size.width, device.size.height, device.origin.x,
++                device.origin.y, old == nil ? "new " : "", old != nil && previous.signature != h ? "signature " : "",
++                old != nil && !CGRectEqualToRect(previous.rect, device) ? "moved " : "");
++        if (old != nil && previous.signature != h)
++            fprintf(stderr, "LB_DAMAGE   contents=%p version=%lu animating=%d opacity=%.3f\n", [layer contents],
++                    (unsigned long) ([layer respondsToSelector: @selector(_lbContentsVersion)] ? [layer _lbContentsVersion] : 0),
++                    (int) animating, opacity);
++    }
++
++    // A change of the order of the sublayers changes how they cover each other.
++    BOOL childrenForced = forced || reordered;
++    CGAffineTransform sub = m;
++    CATransform3D sublayerTransform = layer.sublayerTransform;
++    if (!CATransform3DIsIdentity(sublayerTransform)) {
++        CGFloat ax = bounds.size.width * anchorPoint.x, ay = bounds.size.height * anchorPoint.y;
++        sub = CGAffineTransformTranslate(sub, ax, ay);
++        sub = CGAffineTransformConcat(softAffine(sublayerTransform), sub);
++        sub = CGAffineTransformTranslate(sub, -ax, -ay);
++    }
++    sub = CGAffineTransformTranslate(sub, -bounds.origin.x, -bounds.origin.y);
++    CGRect childClip = masks ? device : clip;
++    CGRect subtree = device;
++    if (!(masks && (CGRectIsNull(device) || CGRectIsEmpty(device))))
++        for (CALayer *child in sublayers) {
++            CGRect covered = lbSoftMeasure(child, currentTime, opacity, sub, childClip, records, frame, damage, childrenForced,
++                                           depth + 1);
++            if (!CGRectIsNull(covered))
++                subtree = CGRectIsNull(subtree) ? covered : CGRectUnion(subtree, covered);
++        }
++    record.subtree = subtree;
++    [records setObject: [NSValue valueWithBytes: &record objCType: @encode(LBSoftRecord)] forKey: (id) layer];
++    return subtree;
++}
++
+ static void softAddRoundedRect(CGContextRef context, CGRect r, CGFloat radius) {
+     radius = MIN(radius, MIN(r.size.width, r.size.height) / 2);
+     if (!(radius > 0)) {
+@@ -1935,7 +2229,18 @@
+ {
+     if (layer.hidden || depth > 512)
+         return;
++    // A subtree that covers nothing of the damage is left out without looking at it (measured this frame).
++    if (sLBSoftDamage != NULL && sLBSoftRecords != nil) {
++        NSValue *known = [sLBSoftRecords objectForKey: (id) layer];
++        if (known != nil) {
++            LBSoftRecord record;
++            [known getValue: &record];
++            if (CGRectIsNull(record.subtree) || !lbDamageIntersects(sLBSoftDamage, CGRectInset(record.subtree, -2, -2)))
++                return;
++        }
++    }
+ 
++    sLBVisited++;
+     CGPoint anchorPoint = interpolatePointInLayerKey(layer, @"anchorPoint", currentTime);
+     CGPoint position = interpolatePointInLayerKey(layer, @"position", currentTime);
+     CGRect bounds = interpolateRectInLayerKey(layer, @"bounds", currentTime);
+@@ -1965,6 +2270,19 @@
+     CGRect local = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
+     CGFloat radius = layer.maskedCorners != 0 ? layer.cornerRadius : 0;
+ 
++    // LogicBridge: only the damaged part of the picture is composited again (see -_softDamageForScale:...). A layer
++    // that lies outside it draws nothing; one that clips its sublayers to itself skips them too.
++    BOOL outside = NO;
++    if (sLBSoftDamage != NULL) {
++        CGRect device = CGRectApplyAffineTransform(local, CGContextGetCTM(context));
++        outside = !lbDamageIntersects(sLBSoftDamage, CGRectInset(device, -1, -1));
++        if (outside && masks) {
++            CGContextRestoreGState(context);
++            return;
++        }
++    }
++
++    BOOL roundedClip = NO;
+     if (masks) {
+         if (!(bounds.size.width > 0 && bounds.size.height > 0)) {
+             CGContextRestoreGState(context);
+@@ -1973,9 +2291,16 @@
+         CGContextBeginPath(context);
+         softAddRoundedRect(context, local, radius);
+         CGContextClip(context);
++        roundedClip = radius > 0 || CGContextGetCTM(context).b != 0 || CGContextGetCTM(context).c != 0;
++        if (roundedClip)
++            sLBRoundedClipDepth++;
+     }
+ 
+-    if (!isTransformLayer) {
++    static int perfLayers = -1;
++    if (perfLayers < 0)
++        perfLayers = getenv("LB_PERF_LAYERS") != NULL;
++    CFAbsoluteTime ownStarted = perfLayers ? CFAbsoluteTimeGetCurrent() : 0;
++    if (!isTransformLayer && !outside) {
+         CGColorRef background = layer.backgroundColor;
+         if (background != NULL && CGColorGetAlpha(background) > 0) {
+             CGContextSetAlpha(context, opacity);
+@@ -1990,11 +2315,22 @@
+         // LogicBridge: an NSImage is valid layer contents on macOS. It is drawn as the bitmap AppKit makes of it for
+         // the layer's rectangle (asked by selector: QuartzCore does not link AppKit).
+         if (contents != nil && !isCGImage(contents) && [contents respondsToSelector: @selector(CGImageForProposedRect:context:hints:)]) {
+-            CGRect proposed = rect;
+-            CGImageRef made = ((CGImageRef (*)(id, SEL, CGRect *, id, id)) objc_msgSend)(
+-                contents, @selector(CGImageForProposedRect:context:hints:), &proposed, nil, nil);
+-            if (made != NULL)
+-                contents = (id) made;
++            // The bitmap is made once per size and kept with the image (making it is a drawing of the whole image).
++            static char madeKey;
++            NSArray *kept = objc_getAssociatedObject(contents, &madeKey);
++            NSValue *size = [NSValue valueWithBytes: &rect.size objCType: @encode(CGSize)];
++            if (kept != nil && [[kept objectAtIndex: 0] isEqual: size]) {
++                contents = [kept objectAtIndex: 1];
++            } else {
++                CGRect proposed = rect;
++                CGImageRef made = ((CGImageRef (*)(id, SEL, CGRect *, id, id)) objc_msgSend)(
++                    contents, @selector(CGImageForProposedRect:context:hints:), &proposed, nil, nil);
++                if (made != NULL) {
++                    objc_setAssociatedObject(contents, &madeKey, [NSArray arrayWithObjects: size, (id) made, nil],
++                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++                    contents = (id) made;
++                }
++            }
+         }
+         if (contents != nil && isCGImage(contents)) {
+             CGImageRef image = (CGImageRef) contents;
+@@ -2042,13 +2378,77 @@
+                     CGPoint p0 = CGPointApplyAffineTransform(rect.origin, matrix);
+                     CGPoint p1 = CGPointApplyAffineTransform(CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect)), matrix);
+                     CGFloat x = round(MIN(p0.x, p1.x)), y = round(MIN(p0.y, p1.y));
++                    CGRect clipBox = CGRectApplyAffineTransform(CGContextGetClipBoundingBox(context), matrix);
++                    if (sLBSoftDamage != NULL && sLBSoftDamage->count == 1)
++                        clipBox = CGRectIntersection(clipBox, sLBSoftDamage->rects[0]);
++                    if (drawn == image && lbBlitSurface(context, (id) drawn, CGRectMake(x, y, drawnWide, drawnHigh), matrix.d > 0,
++                                                        clipBox, opacity)) {
++                        CGContextRestoreGState(context);
++                        goto contentsDone;
++                    }
++                    // Only the part inside the damage being composited is copied (drawing all of a large picture
++                    // into a small clip costs as much as drawing it whole).
++                    CGImageRef cropped = NULL;
++                    if (sLBSoftDamage != NULL && sLBSoftDamage->count == 1) {
++                        CGRect visible = CGRectIntersection(CGRectMake(x, y, drawnWide, drawnHigh), CGRectIntegral(sLBSoftDamage->rects[0]));
++                        if (CGRectIsNull(visible) || CGRectIsEmpty(visible)) {
++                            CGContextRestoreGState(context);
++                            if (drawn != image)
++                                CGImageRelease(drawn);
++                            goto contentsDone;
++                        }
++                        if (visible.size.width < drawnWide || visible.size.height < drawnHigh) {
++                            CGFloat top = matrix.d > 0 ? (y + drawnHigh) - CGRectGetMaxY(visible) : visible.origin.y - y;
++                            cropped = CGImageCreateWithImageInRect(drawn, CGRectMake(visible.origin.x - x, top, visible.size.width,
++                                                                                     visible.size.height));
++                            if (cropped != NULL) {
++                                x = visible.origin.x;
++                                y = visible.origin.y;
++                                drawnWide = (size_t) visible.size.width;
++                                drawnHigh = (size_t) visible.size.height;
++                            }
++                        }
++                    }
+                     CGAffineTransform unit = matrix.d > 0 ? CGAffineTransformMake(1, 0, 0, 1, x, y)
+                                                           : CGAffineTransformMake(1, 0, 0, -1, x, y + drawnHigh);
+                     CGContextConcatCTM(context, CGAffineTransformConcat(unit, CGAffineTransformInvert(matrix)));
+                     CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+-                    CGContextDrawImage(context, CGRectMake(0, 0, drawnWide, drawnHigh), drawn);
++                    CGContextDrawImage(context, CGRectMake(0, 0, drawnWide, drawnHigh), cropped != NULL ? cropped : drawn);
++                    if (cropped != NULL)
++                        CGImageRelease(cropped);
+                 } else {
+-                    CGContextDrawImage(context, rect, drawn);
++                    // Scaled: only the part of the picture that lands in the damage, with two pixels around it for
++                    // the interpolation at its edges.
++                    CGImageRef cropped = NULL;
++                    CGRect target = rect;
++                    if (sLBSoftDamage != NULL && sLBSoftDamage->count == 1 && matrix.b == 0 && matrix.c == 0 &&
++                        rect.size.width > 0 && rect.size.height > 0 && drawnWide > 0 && drawnHigh > 0) {
++                        CGRect device = CGRectApplyAffineTransform(rect, matrix);
++                        CGRect visible = CGRectIntersection(device, sLBSoftDamage->rects[0]);
++                        if (CGRectIsNull(visible) || CGRectIsEmpty(visible)) {
++                            CGContextRestoreGState(context);
++                            if (drawn != image)
++                                CGImageRelease(drawn);
++                            goto contentsDone;
++                        }
++                        if (visible.size.width * visible.size.height < 0.8 * device.size.width * device.size.height) {
++                            CGRect user = CGRectApplyAffineTransform(visible, CGAffineTransformInvert(matrix));
++                            CGFloat sx = drawnWide / rect.size.width, sy = drawnHigh / rect.size.height;
++                            CGFloat px0 = MAX(0, floor((CGRectGetMinX(user) - CGRectGetMinX(rect)) * sx) - 2);
++                            CGFloat px1 = MIN(drawnWide, ceil((CGRectGetMaxX(user) - CGRectGetMinX(rect)) * sx) + 2);
++                            CGFloat py0 = MAX(0, floor((CGRectGetMaxY(rect) - CGRectGetMaxY(user)) * sy) - 2);
++                            CGFloat py1 = MIN(drawnHigh, ceil((CGRectGetMaxY(rect) - CGRectGetMinY(user)) * sy) + 2);
++                            if (px1 > px0 && py1 > py0) {
++                                cropped = CGImageCreateWithImageInRect(drawn, CGRectMake(px0, py0, px1 - px0, py1 - py0));
++                                if (cropped != NULL)
++                                    target = CGRectMake(CGRectGetMinX(rect) + px0 / sx, CGRectGetMaxY(rect) - py1 / sy,
++                                                        (px1 - px0) / sx, (py1 - py0) / sy);
++                            }
++                        }
++                    }
++                    CGContextDrawImage(context, target, cropped != NULL ? cropped : drawn);
++                    if (cropped != NULL)
++                        CGImageRelease(cropped);
+                 }
+                 CGContextRestoreGState(context);
+             }
+@@ -2057,8 +2457,20 @@
+         } else if (contents != nil) {
+             logSkippedContents(contents, "-[CARenderer _softRenderLayer:]");
+         }
++    contentsDone:;
+     }
+ 
++    if (perfLayers) {
++        double ms = (CFAbsoluteTimeGetCurrent() - ownStarted) * 1000.0;
++        if (ms > 0.3) {
++            id delegate = [layer delegate];
++            CGRect device = CGRectApplyAffineTransform(local, CGContextGetCTM(context));
++            fprintf(stderr, "LB_PERF_LAYER %.1fms %s (%s) %.0fx%.0f masks=%d radius=%.1f contents=%s bg=%d\n", ms,
++                    object_getClassName(layer), delegate != nil ? object_getClassName(delegate) : "-", device.size.width,
++                    device.size.height, (int) masks, radius, [layer contents] != nil ? object_getClassName([layer contents]) : "-",
++                    layer.backgroundColor != NULL);
++        }
++    }
+     CGContextSaveGState(context);
+     CATransform3D sublayerTransform = layer.sublayerTransform;
+     if (!CATransform3DIsIdentity(sublayerTransform)) {
+@@ -2080,7 +2492,7 @@
+     // The border covers the sublayers.
+     CGFloat borderWidth = layer.borderWidth;
+     CGColorRef borderColor = layer.borderColor;
+-    if (!isTransformLayer && borderWidth > 0 && borderColor != NULL && CGColorGetAlpha(borderColor) > 0) {
++    if (!isTransformLayer && !outside && borderWidth > 0 && borderColor != NULL && CGColorGetAlpha(borderColor) > 0) {
+         CGRect inner = CGRectInset(local, borderWidth / 2, borderWidth / 2);
+         if (inner.size.width > 0 && inner.size.height > 0) {
+             CGContextSetAlpha(context, opacity);
+@@ -2092,11 +2504,82 @@
+         }
+     }
+ 
++    if (roundedClip)
++        sLBRoundedClipDepth--;
+     CGContextRestoreGState(context);
+ }
+ 
+ // Draws the tree into a bitmap context whose coordinates are those of the root layer's superlayer (y up), cleared to
+ // transparent first: the caller blends the result over whatever is beneath the layers.
++// LogicBridge: the part of a `size` pixel target (scaled by `scale` pixels per point, y up) whose pixels the next
++// software frame changes, found by comparing every layer with what it was at the previous frame (place, contents
++// and their version, colours, opacity, transform, sublayers). Also lays out and displays the tree. `full` damages
++// everything (first frame, new size). CGRectNull: nothing changed. LB_FULL_DAMAGE=1 always damages everything.
++- (BOOL) _softDamage: (LBDamage *) result scale: (CGFloat) scale size: (CGSize) size full: (BOOL) full {
++    static char frameKey;
++    static int always = -1;
++    if (always < 0)
++        always = getenv("LB_FULL_DAMAGE") != NULL;
++    CALayer *root = NS_EXTRA(CARenderer, self)->_rootLayer;
++    [root layoutIfNeeded];
++    displayLayerTreeIfNeeded(root);
++
++    NSMapTable *records = objc_getAssociatedObject(self, &LBSoftRecordsKey);
++    if (records == nil) {
++        records = [NSMapTable mapTableWithKeyOptions: NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
++                                        valueOptions: NSPointerFunctionsStrongMemory];
++        objc_setAssociatedObject(self, &LBSoftRecordsKey, records, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    unsigned frame = (unsigned) (uintptr_t) objc_getAssociatedObject(self, &frameKey) + 1;
++    objc_setAssociatedObject(self, &frameKey, (id) (uintptr_t) frame, OBJC_ASSOCIATION_ASSIGN);
++
++    CGRect target = CGRectMake(0, 0, size.width, size.height);
++    LBDamage damage = {.count = 0};
++    lbSoftMeasure(root, CACurrentMediaTime(), 1.0, CGAffineTransformMakeScale(scale, scale), target, records, frame,
++                  &damage, NO, 0);
++    // Layers that were drawn last time and are gone (removed, hidden, transparent).
++    NSMutableArray *gone = [NSMutableArray array];
++    for (id key in records) {
++        LBSoftRecord previous;
++        [[records objectForKey: key] getValue: &previous];
++        if (previous.frame != frame) {
++            lbDamageAdd(&damage, previous.rect);
++            [gone addObject: [NSValue valueWithPointer: key]];
++        }
++    }
++    for (NSValue *key in gone)
++        [records removeObjectForKey: (id) [key pointerValue]];
++    result->count = 0;
++    if (full || always) {
++        result->rects[result->count++] = target;
++        return YES;
++    }
++    // Whole pixels, with one pixel more for antialiased edges.
++    for (int i = 0; i < damage.count; i++) {
++        CGRect r = CGRectIntersection(CGRectInset(CGRectIntegral(damage.rects[i]), -1, -1), target);
++        if (!CGRectIsNull(r) && !CGRectIsEmpty(r))
++            result->rects[result->count++] = r;
++    }
++    return result->count > 0;
++}
++
++// Draws the tree as -_renderInSoftwareContext: does, leaving out layers outside the damage (device pixels of the
++// context, y up). The caller clips to the damage and clears it first.
++- (void) _renderInSoftwareContext: (CGContextRef) context damage: (const LBDamage *) damage {
++    const LBDamage *previous = sLBSoftDamage;
++    NSMapTable *previousRecords = sLBSoftRecords;
++    sLBSoftDamage = damage;
++    sLBSoftRecords = objc_getAssociatedObject(self, &LBSoftRecordsKey);
++    sLBVisited = 0;
++    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++    [self _renderInSoftwareContext: context];
++    if (getenv("LB_PERF_LAYERS") != NULL)
++        fprintf(stderr, "LB_PERF_PASS %.0f,%.0f %.0fx%.0f: %u layers, %.1fms\n", damage->rects[0].origin.x, damage->rects[0].origin.y,
++                damage->rects[0].size.width, damage->rects[0].size.height, sLBVisited, (CFAbsoluteTimeGetCurrent() - started) * 1000.0);
++    sLBSoftDamage = previous;
++    sLBSoftRecords = previousRecords;
++}
++
+ - (void) _renderInSoftwareContext: (CGContextRef) context {
+     CALayer *root = NS_EXTRA(CARenderer, self)->_rootLayer;
+     [root layoutIfNeeded];

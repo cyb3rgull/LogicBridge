@@ -1,0 +1,25 @@
+--- a/AppKit/NSTextField.m
++++ b/AppKit/NSTextField.m
+@@ -606,9 +606,21 @@
+ 
+     [super textDidEndEditing: note];
+ 
++    BOOL sent = NO;
+     if (movement == NSReturnTextMovement ||
+         [[self selectedCell] sendsActionOnEndEditing])
+-        [self sendAction: [self action] to: [self target]];
++        sent = [self action] != NULL && [self sendAction: [self action] to: [self target]];
++
++    // Return that no action took is the window's key equivalent: the default button ("Create", "OK") clicks, as
++    // in AppKit (and GNUstep). Otherwise the text stays selected for the next edit.
++    if (movement == NSReturnTextMovement && !sent) {
++        NSEvent *event = [NSApp currentEvent];
++        if ([event type] == NSEventTypeKeyDown &&
++            ([self performKeyEquivalent: event] || [[self window] performKeyEquivalent: event]))
++            return;
++        if ([[self window] firstResponder] == self || [[self window] firstResponder] == [self currentEditor])
++            [self selectText: self];
++    }
+ 
+     if (movement == NSTabTextMovement)
+         [[self window] selectKeyViewFollowingView: self];

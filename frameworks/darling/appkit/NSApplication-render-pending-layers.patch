@@ -1,0 +1,106 @@
+diff --git a/AppKit/NSApplication.m b/AppKit/NSApplication.m
+index 7adddc7..773242a 100644
+--- a/AppKit/NSApplication.m
++++ b/AppKit/NSApplication.m
+@@ -1,3 +1,5 @@
++#include <math.h>
++#include <dlfcn.h>
+ /* Copyright (c) 2006-2007 Christopher J. W. Lloyd
+ 
+ Permission is hereby granted, free of charge, to any person obtaining a copy of
+@@ -2216,6 +2218,29 @@ static BOOL terminateAfterLastWindowClosedSetting(void) {
+ }
+ 
+ - (void) sendEvent: (NSEvent *) event {
++    if (([event type] == NSEventTypeKeyDown || [event type] == NSEventTypeKeyUp) && getenv("LB_TRACE_EVENTS") != NULL) {
++        NSString *keys = [event characters];
++        fprintf(stderr, "LB_EVENT state active=%d keyWin=%d mainWin=%s firstResponder=%s\n", [self isActive], [[event window] isKeyWindow],
++                class_getName([[self mainWindow] class]), class_getName([[[event window] firstResponder] class]));
++        fprintf(stderr, "LB_EVENT key%s code=%u chars=%s0x%x window=%s key=%s modal=%s\n", [event type] == NSEventTypeKeyDown ? "Down" : "Up",
++                (unsigned) [event keyCode], [keys length] ? "" : "(none) ", [keys length] ? [keys characterAtIndex: 0] : 0,
++                class_getName([[event window] class]), class_getName([[self keyWindow] class]), class_getName([[self modalWindow] class]));
++    }
++    if ([event type] == NSEventTypeKeyDown && getenv("LB_DUMP_VIEWS") != NULL) {
++        // LogicBridge diagnostic: F12 prints every window's view tree (darling/backend/Win32Display.m).
++        NSString *keys = [event charactersIgnoringModifiers];
++        if ([keys length] == 1 && [keys characterAtIndex: 0] == NSF11FunctionKey) {
++            extern void LBPerformMenuPath(void);
++            LBPerformMenuPath();
++            return;
++        }
++        if ([keys length] == 1 && [keys characterAtIndex: 0] == NSF12FunctionKey) {
++            extern void LBDumpWindowsNow(void);
++            LBDumpWindowsNow();
++            return;
++        }
++    }
++
+     // Local monitors see every event dispatched here, and may replace it or
+     // swallow it by returning nil.
+     event = NSEventApplyLocalMonitors(event);
+@@ -2276,6 +2301,30 @@ static BOOL terminateAfterLastWindowClosedSetting(void) {
+ {
+     NSEvent *nextEvent = nil;
+ 
++    if (getenv("LB_TRACE_NEXTEVENT") != NULL) {
++        // LogicBridge diagnostic: a request for the next event whenever mask, mode or dequeue differ from the last one.
++        static unsigned long long lastMask; static NSString *lastMode; static BOOL lastDequeue;
++        if (mask != lastMask || dequeue != lastDequeue || ![mode isEqualToString: lastMode]) {
++            Dl_info a = {0}; void *c1 = __builtin_return_address(0); dladdr(c1, &a);
++            const char *img = a.dli_fname ? (strrchr(a.dli_fname, '\\') ? strrchr(a.dli_fname, '\\') + 1 : a.dli_fname) : "?";
++            fprintf(stderr, "LB_NEXTEVENT mask=0x%llx mode=%s until=%.3f dequeue=%d from %s+0x%lx\n", (unsigned long long) mask, [mode UTF8String],
++                    untilDate ? [untilDate timeIntervalSinceNow] : -1.0, dequeue, img, (unsigned long) ((char *) c1 - (char *) a.dli_fbase));
++            lastMask = mask; lastDequeue = dequeue; [lastMode release]; lastMode = [mode copy];
++        }
++    }
++    if (getenv("LB_TRACE_MODES") != NULL) {
++        // LogicBridge diagnostic: each run loop mode events are waited for in, once, and whether it is a common mode.
++        static NSMutableSet *seen;
++        if (seen == nil) seen = [NSMutableSet new];
++        if (mode != nil && ![seen containsObject: mode]) {
++            [seen addObject: mode];
++            CFArrayRef all = CFRunLoopCopyAllModes(CFRunLoopGetMain());
++            fprintf(stderr, "LB_MODE nextEvent mode=\"%s\" modes=%s\n", [mode UTF8String],
++                    [[(NSArray *) all description] UTF8String]);
++            if (all) CFRelease(all);
++        }
++    }
++
+     do {
+         NSAutoreleasePool *pool = [NSAutoreleasePool new];
+ 
+@@ -2290,10 +2339,18 @@ static BOOL terminateAfterLastWindowClosedSetting(void) {
+         [self _checkForAppActivation];
+         [self _updateWindowsIfNeededInMode: mode];
+         [self _displayAllWindowsIfNeeded];
++        // LogicBridge: layer trees drawn since are composited and shown before the wait, as on macOS.
++        static Class layerContextClass;
++        if (layerContextClass == Nil)
++            layerContextClass = NSClassFromString(@"CALayerContext");
++        if ([layerContextClass respondsToSelector: @selector(_lbRenderAllPending)])
++            [layerContextClass performSelector: @selector(_lbRenderAllPending)];
+ 
+         // One wait in HIToolbox's event queue, which holds AppKit's events
+         [NS_EXTRA(NSApplication, self)->_display willWaitForEvents];
+         nextEvent = [_NSEventQueueNextEvent(mask, untilDate, mode, dequeue) retain];
++        if (nextEvent != nil && getenv("LB_TRACE_NEXTEVENT") != NULL && [nextEvent type] != NSEventTypeMouseMoved && [nextEvent type] <= 12)
++            fprintf(stderr, "LB_NEXTEVENT t=%.3f got type %ld in %s\n", fmod(CFAbsoluteTimeGetCurrent(), 1000.0), (long) [nextEvent type], [mode UTF8String]);
+ 
+         NS_HANDLER [self reportException: localException];
+         NS_ENDHANDLER
+@@ -2760,6 +2817,15 @@ static BOOL isModalWindowOrItsSheet(NSWindow *window, NSWindow *modalWindow) {
+ 
+         NSWindow *window = [event window];
+ 
++        // LogicBridge diagnostic (LB_TRACE_EVENTS): what the modal loop receives and whether it dispatches it.
++        static int traceEvents = -1;
++        if (traceEvents < 0)
++            traceEvents = getenv("LB_TRACE_EVENTS") != NULL;
++        if (traceEvents && [event type] != NSMouseMoved && [event type] != NSPeriodic)
++            fprintf(stderr, "LB_EVENT modal type=%d window=%s modalWindow=%s dispatch=%d\n", (int) [event type],
++                    [[window title] UTF8String] ?: "(none)", [[[session modalWindow] title] UTF8String] ?: "(none)",
++                    isModalWindowOrItsSheet(window, [session modalWindow]) || [window worksWhenModal]);
++
+         // In theory this could get weird, but all we want is the ESC-cancel
+         // keybinding, afaik NSApp doesn't respond to any other
+         // doCommandBySelectors...

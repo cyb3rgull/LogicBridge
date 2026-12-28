@@ -1,0 +1,39 @@
+--- a/NSColor.m
++++ b/NSColor.m
+@@ -930,6 +930,12 @@
+     registerDynamicSystemColor(@"unemphasizedSelectedTextBackgroundColor", [NSColor colorWithSRGBRed: 0.863f green: 0.863f blue: 0.863f alpha: 1.0f],
+                                                                           [NSColor colorWithSRGBRed: 0.275f green: 0.275f blue: 0.275f alpha: 1.0f]);
+ 
++    // The fill colours are a veil of black in the light and of white in the dark appearance. (The chosen category in Logic's icon picker.)
++    static const struct { const char *name; float white; } fills[] = {{"systemFillColor", 0.098f}, {"secondarySystemFillColor", 0.078f},
++        {"tertiarySystemFillColor", 0.047f}, {"quaternarySystemFillColor", 0.027f}, {"quinarySystemFillColor", 0.008f}, {"quinaryLabelColor", 0.047f}};
++    for (int i = 0; i < 6; i++)
++        registerDynamicSystemColor([NSString stringWithUTF8String: fills[i].name], constantWhite(0.0, fills[i].white), constantWhite(1.0, fills[i].white));
++
+     // Dark values read on macOS 10.14.4 (tier 2, black-box reads of the colours in the DarkAqua appearance);
+     // the light values are those DarlingDisplay returns.
+     registerDynamicSystemColor(@"gridColor", [NSColor colorWithGenericGamma22White: 0.80f alpha: 1.0f], constantWhite(1.0, 0.098));
+@@ -1237,11 +1243,18 @@
+                           blue: (CGFloat) blue
+                          alpha: (CGFloat) alpha
+ {
+-    return [NSColor_CGColor colorWithRed: red
+-                                   green: green
+-                                    blue: blue
+-                                   alpha: alpha
+-                               spaceName: NSNamedColorSpace];
++    // Keep the legacy name while giving the underlying CGColor an sRGB profile.
++    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    if (space == NULL)
++        return nil;
++    NSColor *result = [NSColor_CGColor colorWithRed: red
++                                             green: green
++                                              blue: blue
++                                             alpha: alpha
++                                         spaceName: NSNamedColorSpace
++                                        colorSpace: space];
++    CGColorSpaceRelease(space);
++    return result;
+ }
+ 
+ + (NSColor *) colorWithDisplayP3Red: (CGFloat) red

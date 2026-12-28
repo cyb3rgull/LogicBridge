@@ -1,0 +1,60 @@
+--- a/NSManagedObjectContext.m
++++ b/NSManagedObjectContext.m
+@@ -1080,8 +1080,29 @@
+         }
+     }
+     BOOL supported = requestedEntity && [[[[self _coordinator] managedObjectModel] entities] containsObject:requestedEntity] &&
+-        [fetchRequest resultType] == NSManagedObjectResultType &&
+-        [fetchRequest includesPendingChanges] && ![fetchRequest returnsDistinctResults] && ![[fetchRequest propertiesToFetch] count] && ![[fetchRequest relationshipKeyPathsForPrefetching] count];
++        ([fetchRequest resultType] == NSManagedObjectResultType ||
++         [fetchRequest resultType] == NSDictionaryResultType) &&
++        [fetchRequest includesPendingChanges] && ![fetchRequest returnsDistinctResults];
++    // Managed objects preserve identity when Core Data is asked to fetch a
++    // subset of properties. The atomic store already has full cache nodes.
++    for (id property in [fetchRequest propertiesToFetch]) {
++        NSString *name = [property isKindOfClass:[NSString class]] ? property :
++            ([property isKindOfClass:[NSPropertyDescription class]] ? [property name] : nil);
++        if (!name) { supported = NO; break; }
++        NSRelationshipDescription *toOne = [[requestedEntity relationshipsByName] objectForKey:name];
++        if (![[requestedEntity attributesByName] objectForKey:name] && (!toOne || [toOne isToMany])) {
++            supported = NO;
++            break;
++        }
++    }
++    for (id path in [fetchRequest relationshipKeyPathsForPrefetching]) {
++        if (![path isKindOfClass:[NSString class]] || ![path length]) { supported = NO; break; }
++        NSEntityDescription *target = requestedEntity;
++        for (NSString *part in [path componentsSeparatedByString:@"."]) {
++            target = [[[target relationshipsByName] objectForKey:part] destinationEntity];
++            if (!target) { supported = NO; break; }
++        }
++    }
+     for (NSSortDescriptor *descriptor in [fetchRequest sortDescriptors]) {
+         NSAttributeDescription *attribute = [[requestedEntity attributesByName] objectForKey:[descriptor key]];
+         NSAttributeType type = [attribute attributeType];
+@@ -1089,6 +1110,11 @@
+             type == NSInteger16AttributeType || type == NSInteger32AttributeType || type == NSInteger64AttributeType ||
+             type == NSFloatAttributeType || type == NSDoubleAttributeType || type == NSBooleanAttributeType;
+         supported = supported && attribute && comparable && [descriptor selector] == @selector(compare:);
++    }
++    if (!supported && getenv("LB_TRACE_COREDATA")) {
++        fprintf(stderr, "LB_COREDATA rejected request pending=%d fields=%s prefetch=%s\n",
++            [fetchRequest includesPendingChanges], [[[fetchRequest propertiesToFetch] description] UTF8String] ?: "-",
++            [[[fetchRequest relationshipKeyPathsForPrefetching] description] UTF8String] ?: "-");
+     }
+     // LogicBridge diagnostic (LB_TRACE_COREDATA): every fetch, and the ones refused as unsupported.
+     if (getenv("LB_TRACE_COREDATA"))
+@@ -1212,7 +1238,12 @@
+         [result removeObjectsInRange: NSMakeRange(fetchLimit, [result count] - fetchLimit)];
+     }
+ 
+-    return result;
++    for (NSString *path in [fetchRequest relationshipKeyPathsForPrefetching]) {
++        for (NSManagedObject *object in result) {
++            (void)[object valueForKeyPath:path];
++        }
++    }
++    return [self _lbResults: result forRequest: fetchRequest error: error];
+ }
+ 
+ - (NSUInteger) countForFetchRequest: (NSFetchRequest *) request

@@ -1,0 +1,1678 @@
+--- a/NSWindow.m
++++ b/NSWindow.m
+@@ -78,8 +78,20 @@
+ #import <objc/runtime.h>
+ #import <objc/objc-internal.h>
+ #import "NSGestureRecognizer-Private.h"
++@interface NSObject (LBFailureContextInvalidation)
++- (void) invalidate;
++- (BOOL) hasUnresolvedRecognizers;
++@end
++@interface NSGestureRecognizer (LBDeferredActions)
+++ (id) _lbFailureContextForRecognizers: (NSArray *) recognizers;
++- (void) _lbBeginGestureEvent;
++- (void) _lbEndGestureEvent;
++- (void) _lbPreparePrimaryPress: (NSEvent *) event;
++- (BOOL) _lbParticipatesInPrimary;
++@end
+ #import "private-include/AppKit/NSEventTime.h"
+ #include <pthread.h>
++static char lbPrimaryFailureContext;
+ 
+ const NSNotificationName NSWindowDidBecomeKeyNotification =
+         @"NSWindowDidBecomeKeyNotification";
+@@ -351,6 +363,9 @@
+ - (void) _close: (id) sender;
+ @end
+ 
++@interface NSView (LBResizesLive)
+++ (BOOL) _lbResizesLive;
++@end
+ @implementation NSWindowSheetCompletion
+ 
+ - initWithHandler: (void (^)(NSInteger returnCode)) handler {
+@@ -377,6 +392,27 @@
+ 
+ @end
+ #endif /* __BLOCKS__ */
++
++// Every drag has a number of its own: destinations tell a new drag from the last one by it (R552). There is one drag at a time.
++static NSInteger LBDragNumber;
++// Every destination a drag was over hears of its end, wherever that is: Logic closes the panel its track headers open that way.
++static NSMutableArray *LBDragVisited;
++
++static void LBDragVisits(id destination) {
++    if (LBDragVisited == nil)
++        LBDragVisited = [[NSMutableArray alloc] init];
++    if (destination != nil && [LBDragVisited indexOfObjectIdenticalTo: destination] == NSNotFound)
++        [LBDragVisited addObject: destination];
++}
++
++static void LBDragEnded(id info) {
++    NSArray *visited = LBDragVisited;
++    LBDragVisited = nil;
++    for (id destination in visited)
++        if ([destination respondsToSelector: @selector(draggingEnded:)])
++            [destination draggingEnded: info];
++    [visited release];
++}
+ 
+ // The dragging information handed to destinations by an in-process drag
+ // (see -_dragImageInProcess:...).
+@@ -394,6 +430,9 @@
+ }
+ @end
+ 
++@protocol LBPlacedDrag
++- (BOOL) _lbTakesDrag: (id) info;
++@end
+ @implementation NSWindowLocalDraggingInfo
+ 
+ - (void) dealloc {
+@@ -482,7 +521,7 @@
+ }
+ 
+ - (NSInteger) draggingSequenceNumber {
+-    return 0;
++    return LBDragNumber;
+ }
+ 
+ - (NSArray *) namesOfPromisedFilesDroppedAtDestination: (NSURL *) destination {
+@@ -594,6 +633,16 @@
+ @protocol NSWindowShapedCorners
+ - (CGFloat) _shapedCornerRadius;
+ @end
++
++// Views (not kept; a view that goes takes itself out) that were placed anew and whose cursor rectangles are to be asked for again.
++static CFMutableSetRef lbCursorRectsMoved;
++static pthread_mutex_t lbCursorRectsLock = PTHREAD_MUTEX_INITIALIZER; // (layout may run on another thread)
++__attribute__((visibility("hidden"))) void LBForgetMovedView(const void *view) {
++    pthread_mutex_lock(&lbCursorRectsLock);
++    if (lbCursorRectsMoved != NULL)
++        CFSetRemoveValue(lbCursorRectsMoved, view);
++    pthread_mutex_unlock(&lbCursorRectsLock);
++}
+ 
+ @implementation NSWindow
+ 
+@@ -665,6 +714,14 @@
+     NSDelegateNotificationsAdd(newDelegate, window, notes);
+ }
+ 
++// LogicBridge (R562): the height of the bars below the title bar and the toolbar (NSTitlebarAccessoryViewController at the bottom) that are laid out
++// now. Logic's own toolbar, View > Show Toolbar, is one: they were kept in a list and never shown.
++static const char LBAccessoryHeightKey;
++static CGFloat LBAccessoryHeight(NSWindow *window) {
++    NSNumber *height = objc_getAssociatedObject(window, &LBAccessoryHeightKey);
++    return height != nil ? [height doubleValue] : 0;
++}
++
+ // -contentRectForFrameRect:, without sending it to a subclass.
+ static NSRect contentRectInFrame(NSWindow *window, NSRect frameRect) {
+     NSRect result = [[NSDisplay currentDisplay] insetRect: frameRect
+@@ -678,6 +735,7 @@
+     if ([toolbar _view] != nil && ![[toolbar _view] isHidden]) {
+         result.size.height -= [[toolbar _view] frame].size.height;
+     }
++    result.size.height -= LBAccessoryHeight(window);
+ 
+     return result;
+ }
+@@ -1103,6 +1161,9 @@
+     }
+ 
+     [self setContentView: contentView];
++    // A subclass may put a view of its own around the first content view (Logic's utility windows: the colour palette was empty): it fills the window as well.
++    if (_contentView != nil && _contentView != contentView)
++        [_contentView setFrame: contentViewFrame];
+     [contentView release];
+     [_backgroundView setNeedsDisplay: YES];
+ 
+@@ -1131,7 +1192,10 @@
+ 
+ - (instancetype) animator {
+     // Property changes are applied immediately, so the window is its own
+-    // animator rather than a proxy that animates them.
++    // animator rather than a proxy that animates them. LogicBridge: animations the application gave the window
++    // have delegates to tell (NSAnimatorProxy).
++    if ([NS_EXTRA(NSWindow, self)->_animations count] > 0)
++        return [objc_getClass("NSAnimatorProxy") animatorProxyForTarget: self];
+     return self;
+ }
+ 
+@@ -1178,15 +1242,28 @@
+     [delegate release];
+     objc_storeWeak((id *) &NS_EXTRA(NSWindow, self)->_windowController, nil);
+     objc_storeWeak(&NS_EXTRA(NSWindow, self)->_appearanceSource, nil);
++    [objc_getAssociatedObject(self, &lbPrimaryFailureContext) invalidate];
++    objc_setAssociatedObject(self, &lbPrimaryFailureContext, nil, OBJC_ASSOCIATION_ASSIGN);
+     [_backgroundView setNextResponder: nil];
+     [_backgroundView _setWindow: nil];
+     [_backgroundView release];
++    // -[platformWindow invalidate] below calls back: whoever asks this window for its views then must not get
++    // released ones (a panel that is still visible when it goes, like the one that asks to save).
++    if ([NSApp mainWindow] == self)
++        [NSApp _setMainWindow: nil];
++    if ([NSApp keyWindow] == self)
++        [NSApp _setKeyWindow: nil];
++    _backgroundView = nil;
+     [NS_EXTRA(NSWindow, self)->_menu release];
+     [NS_EXTRA(NSWindow, self)->_menuView release];
+     [_contentView release];
++    _contentView = nil;
+     [NS_EXTRA(NSWindow, self)->_contentViewController release];
++    NS_EXTRA(NSWindow, self)->_contentViewController = nil;
+     [_backgroundColor release];
++    _backgroundColor = nil;
+     [_sharedFieldEditor release];
++    _sharedFieldEditor = nil;
+     [NS_EXTRA(NSWindow, self)->_draggedTypes release];
+     [NS_EXTRA(NSWindow, self)->_trackingAreas release];
+     [NS_EXTRA(NSWindow, self)->_mouseDownViews release];
+@@ -1200,6 +1277,7 @@
+     [NS_EXTRA(NSWindow, self)->_colorSpace release];
+     [NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers release];
+     // A weak slot has to be unregistered before the memory holding it goes.
++    objc_storeWeak((id *) &_initialFirstResponder, nil);
+     objc_storeWeak((id *) &_firstResponder, nil);
+     NS_EXTRA_FREE(NSWindow, self);
+     [super dealloc];
+@@ -1212,11 +1290,29 @@
+         title = [self miniwindowTitle];
+     else
+         title = [self title];
+-
+-    if (NS_EXTRA(NSWindow, self)->_isDocumentEdited)
++    if (title == nil)
++        title = @"";
++
++    if (NS_EXTRA(NSWindow, self)->_isDocumentEdited && [title length] > 0) // (a plug-in window without a title was named "*")
+         title = [@"* " stringByAppendingString: title];
+ 
+     [_platformWindow setTitle: title];
++}
++
++// A window that keeps its title itself (-setTitle: and -title overridden, for a title bar of its own) does not say when it
++// changes: looked at when the window is drawn.
++- (void) _followOwnTitle {
++    static IMP standard;
++    static char shown;
++    if (standard == NULL)
++        standard = class_getMethodImplementation([NSWindow class], @selector(title));
++    if (class_getMethodImplementation(object_getClass(self), @selector(title)) == standard)
++        return;
++    NSString *title = [self title], *last = objc_getAssociatedObject(self, &shown);
++    if (title == last || [title isEqualToString: last])
++        return;
++    objc_setAssociatedObject(self, &shown, title, OBJC_ASSOCIATION_COPY_NONATOMIC);
++    [self _updatePlatformWindowTitle];
+ }
+ 
+ /*
+@@ -1561,7 +1657,7 @@
+ }
+ 
+ - (NSView *) initialFirstResponder {
+-    return _initialFirstResponder;
++    return objc_loadWeak((id *) &_initialFirstResponder);
+ }
+ 
+ - (void) setDelegate: (id<NSWindowDelegate>) delegate {
+@@ -1720,10 +1816,30 @@
+     return NS_EXTRA(NSWindow, self)->_animationContext;
+ }
+ 
++// LB_TRACE_FRAMES=1: every change of a window's frame with its callers.
++static void LBTraceFrame(NSWindow *window, NSRect from, NSRect to) {
++    static int on = -1;
++    if (on < 0) on = getenv("LB_TRACE_FRAMES") != NULL;
++    if (!on || NSEqualRects(from, to)) return;
++    fprintf(stderr, "LB_FRAME_SET %s w=%ld visible=%d %.0f,%.0f %.0fx%.0f -> %.0f,%.0f %.0fx%.0f", object_getClassName(window), (long) [window windowNumber], [window isVisible],
++            from.origin.x, from.origin.y, from.size.width, from.size.height, to.origin.x, to.origin.y, to.size.width, to.size.height);
++    void **fp = __builtin_frame_address(0);
++    for (int i = 0; i < 14 && fp != NULL && ((uintptr_t) fp & 7) == 0 && fp[1] != NULL; i++) {
++        Dl_info info = {0};
++        if (dladdr(fp[1], &info) == 0 || info.dli_fname == NULL) break;
++        const char *slash = strrchr(info.dli_fname, '/');
++        fprintf(stderr, " < %s+0x%lx %s", slash ? slash + 1 : info.dli_fname, (unsigned long) ((char *) fp[1] - (char *) info.dli_fbase), info.dli_sname ? info.dli_sname : "");
++        if ((void **) fp[0] <= fp) break;
++        fp = (void **) fp[0];
++    }
++    fprintf(stderr, "\n");
++}
++
+ - (void) setFrame: (NSRect) newFrame
+           display: (BOOL) display
+           animate: (BOOL) animate
+ {
++    LBTraceFrame(self, _frame, newFrame);
+     BOOL didSize = !NSEqualSizes(newFrame.size, _frame.size);
+     BOOL didMove = !NSEqualPoints(newFrame.origin, _frame.origin);
+     NSSize moved = NSMakeSize(newFrame.origin.x - _frame.origin.x, newFrame.origin.y - _frame.origin.y);
+@@ -1747,6 +1863,8 @@
+         [self _moveChildWindowsBy: moved];
+         [self postNotificationName: NSWindowDidMoveNotification];
+     }
++    if ((didSize || didMove) && NS_EXTRA(NSWindow, self)->_sheetContext != nil && [[NS_EXTRA(NSWindow, self)->_sheetContext sheet] isVisible])
++        [self _setSheetOrigin]; // LogicBridge (R566): a sheet stays at its window, whoever moves that
+ 
+     // If you setFrame:display:YES before rearranging views with only setFrame:
+     // calls (which do not mark the view for display) Cocoa will properly
+@@ -1777,19 +1895,24 @@
+     [self setFrame: frame display: YES];
+ }
+ 
++// Moving a window sends no -setFrame:display: a subclass overrides: Logic's plug-in window overrides it to keep the top edge
++// where it is whatever is asked for (-[CLgPluginWindow setFrame:display:]), and moves itself with the methods below. Sent on to the
++// override, its windows all stayed at the lower left corner of the screen, where they were made.
++static void moveWindowTo(NSWindow *self, NSPoint origin) {
++    static void (*setFrame)(id, SEL, NSRect, BOOL, BOOL);
++    if (setFrame == NULL)
++        setFrame = (void (*)(id, SEL, NSRect, BOOL, BOOL)) [NSWindow instanceMethodForSelector: @selector(setFrame:display:animate:)];
++    NSRect frame = [self frame];
++    frame.origin = origin;
++    setFrame(self, @selector(setFrame:display:animate:), frame, NO, NO);
++}
++
+ - (void) setFrameOrigin: (NSPoint) point {
+-    NSRect frame = [self frame];
+-    frame.origin = point;
+-    [self setFrame: frame display: NO];
++    moveWindowTo(self, point);
+ }
+ 
+ - (void) setFrameTopLeftPoint: (NSPoint) point {
+-    NSRect frame = [self frame];
+-
+-    frame.origin.x = point.x;
+-    frame.origin.y = point.y - frame.size.height;
+-
+-    [self setFrame: frame display: NO];
++    moveWindowTo(self, NSMakePoint(point.x, point.y - [self frame].size.height));
+ }
+ 
+ // The window system limits user resizing to the sizes below, which a platform window reads when
+@@ -1963,6 +2086,8 @@
+     NSSize size = [controller preferredContentSize];
+     if (NSEqualSizes(size, NSZeroSize))
+         size = [[controller view] frame].size;
++    if (size.width <= 0 || size.height <= 0) // LogicBridge: a view that has no frame yet is as large as its constraints or its content say
++        size = [[controller view] fittingSize];
+     NSWindow *window = [[[self alloc]
+             initWithContentRect: NSMakeRect(0, 0, size.width, size.height)
+                       styleMask: NSTitledWindowMask | NSClosableWindowMask |
+@@ -1993,6 +2118,13 @@
+     if (_contentView != nil)
+         [view setFrame: [_contentView frame]];
+ 
++    // LogicBridge: the window gives its content view its frame, always: the view fills the content rectangle. One from a nib that
++    // does not translate its autoresizing mask (Logic's splash) has no constraint to its superview, and the layout of the frame view
++    // gave it a height of 0 somewhere else. Its own constraints still size the window (-_fitContentSizeToConstraints).
++    if (view != nil && ![view translatesAutoresizingMaskIntoConstraints]) {
++        [view setTranslatesAutoresizingMaskIntoConstraints: YES];
++        [view setAutoresizingMask: NSViewWidthSizable | NSViewHeightSizable];
++    }
+     [_contentView removeFromSuperview];
+     [_contentView release];
+ 
+@@ -2002,7 +2134,8 @@
+ }
+ 
+ - (void) setInitialFirstResponder: (NSView *) view {
+-    _initialFirstResponder = view;
++    // This view can be removed and released before the window is first shown.
++    objc_storeWeakOrNil((id *) &_initialFirstResponder, view);
+ }
+ 
+ - (void) setMiniwindowImage: (NSImage *) image {
+@@ -2049,13 +2182,30 @@
+     NSRect backgroundBounds = [self _backgroundView].bounds;
+     NSPoint toolbarOrigin;
+     toolbarOrigin.x = backgroundBounds.origin.x;
+-    toolbarOrigin.y = NSMaxY([[self contentView] frame]) - contentHeightDelta;
++    toolbarOrigin.y = NSMaxY([[self contentView] frame]) + LBAccessoryHeight(self) - contentHeightDelta;
+     [toolbarView setFrameOrigin: toolbarOrigin];
+ 
++    NSRect before = [self frame];
++    // LogicBridge (R565): a window that keeps its height whatever it is asked for (Logic's floating transport: -setFrame:display: puts the old one back)
++    // does not grow for its toolbar on macOS either. Its height has room for the title bar there, which lies outside of the frame here: when no more than
++    // that is left below the toolbar, it is taken away, else an empty strip would show.
++    static const CGFloat kTitleBar = 28;
++    if (contentHeightDelta > 0 && oldHeight == 0 && before.size.height - newHeight <= kTitleBar && before.size.height >= newHeight) {
++        [[self contentView] setAutoresizingMask: NSViewNotSizable];
++        [self setFrame: frame display: NO];
++        if ([self frame].size.height == before.size.height) {
++            frame.size.height = newHeight;
++            frame.origin.y = NSMaxY(before) - newHeight;
++            [[self contentView] setFrameSize: NSMakeSize(NSWidth([[self contentView] frame]), 0)];
++            [toolbarView setFrameOrigin: NSMakePoint(toolbarOrigin.x, 0)];
++        }
++    }
+     [[self contentView] setAutoresizingMask: NSViewNotSizable];
+     [self setFrame: frame display: NO animate: NO];
+ 
+     [[self contentView] setAutoresizingMask: mask];
++    if (getenv("LB_TRACE_TOOLBAR") != NULL)
++        fprintf(stderr, "LB_TOOLBAR window %s height %g wanted %g now %g toolbar %g -> %g content %g min %g\n", object_getClassName(self), before.size.height, frame.size.height, [self frame].size.height, oldHeight, newHeight, [[self contentView] frame].size.height, [self minSize].height);
+ }
+ 
+ - (void) setToolbar: (NSToolbar *) toolbar {
+@@ -2525,11 +2675,15 @@
+     return NSWindowOcclusionStateVisible;
+ }
+ 
++// (Counted: a view that asks while it draws is drawn again when the answer changes, NSView.m.)
++extern unsigned LBKeyWindowAsked __attribute__((visibility("hidden")));
+ - (BOOL) isKeyWindow {
++    LBKeyWindowAsked++;
+     return ([NSApp keyWindow] == self) ? YES : NO;
+ }
+ 
+ - (BOOL) isMainWindow {
++    LBKeyWindowAsked++;
+     return ([NSApp mainWindow] == self) ? YES : NO;
+ }
+ 
+@@ -2690,8 +2844,8 @@
+ // title bar, the title's visibility and the standard buttons.
+ - (void) _titlebarVisibilityChanged {
+     [self _updatePlatformTitlebarKindForStyleMask: NS_EXTRA(NSWindow, self)->_styleMask];
+-    if ([_backgroundView isKindOfClass: [NSThemeFrame class]])
+-        [(NSThemeFrame *) _backgroundView _updateStandardWindowButtons];
++    // LogicBridge: a titled window has Windows' title bar with its buttons in every case (see lb_updateHostChrome in Win32Display.m): the frame view does not show
++    // the three of macOS as well (a red dot in the corner of Logic's colour palette).
+ }
+ 
+ - (BOOL) titlebarAppearsTransparent {
+@@ -2751,6 +2905,7 @@
+     if ([_toolbar _view] != nil && ![[_toolbar _view] isHidden]) {
+         result.size.height += [[_toolbar _view] frame].size.height;
+     }
++    result.size.height += LBAccessoryHeight(self);
+ 
+     return result;
+ }
+@@ -2765,6 +2920,15 @@
+ - (NSRect) constrainFrameRect: (NSRect) rect toScreen: (NSScreen *) screen {
+     if (!(NS_EXTRA(NSWindow, self)->_styleMask & NSWindowStyleMaskTitled)) {
+         return rect;
++    }
++    // As documented: a resizable window taller than the screen is made as tall as what is free there. (Logic's Controller Assignments reached below the screen.)
++    if (screen != nil && (NS_EXTRA(NSWindow, self)->_styleMask & NSWindowStyleMaskResizable)) {
++        NSRect visible = [screen visibleFrame];
++        CGFloat height = MAX(visible.size.height, [self minSize].height);
++        if (rect.size.height > height) {
++            rect.origin.y = NSMaxY(visible) - height;
++            rect.size.height = height;
++        }
+     }
+     return constrainRectToScreen(rect, screen);
+ }
+@@ -2982,7 +3146,9 @@
+ }
+ 
+ - (void) makeMainWindow {
+-    [self becomeMainWindow];
++    if ([self canBecomeMainWindow]) {
++        [self becomeMainWindow];
++    }
+ }
+ 
+ - (void) becomeKeyWindow {
+@@ -3258,6 +3424,38 @@
+     return NS_EXTRA(NSWindow, self)->_viewsNeedDisplay;
+ }
+ 
++// The whole pass of the event loop (-[NSApplication nextEventMatchingMask:...]), for a program that only runs the run loop: what the
++// views draw in it is shown at its end, together with the layer trees. (A class method: the run loop keeps its target, and a window may
++// be on its way out when one of its views asks for this.)
+++ (void) _lbDisplayAndShowAll {
++    static signed char (*made)(void);
++    static BOOL looked;
++    if (!looked) {
++        looked = YES;
++        made = (signed char (*)(void)) dlsym(RTLD_DEFAULT, "LBDragPassMade");
++    }
++    if (made != NULL && made())
++        return;
++    [NSApp performSelector: @selector(_displayAllWindowsIfNeeded)];
++    [self _lbShowTrees];
++}
++
+++ (void) _lbShowTrees {
++    static void (*show)(void);
++    static BOOL looked;
++    Class layers = NSClassFromString(@"CALayerContext");
++
++    if (!looked) {
++        looked = YES;
++        show = (void (*)(void)) dlsym(RTLD_DEFAULT, "LBGpuFlushPendingWindows");
++    }
++    if (show == NULL)
++        return;
++    if ([layers respondsToSelector: @selector(_lbRenderAllPending)])
++        [layers performSelector: @selector(_lbRenderAllPending)];
++    show();
++}
++
+ - (void) setViewsNeedDisplay: (BOOL) viewsNeedDisplay {
+     if (viewsNeedDisplay == NS_EXTRA(NSWindow, self)->_viewsNeedDisplay) {
+         // the desired state is already the active one; do nothing
+@@ -3277,11 +3475,11 @@
+ 
+     // Be sure we don't accumulate unneeded perform operations.
+     NSRunLoop *runLoop = [NSRunLoop currentRunLoop];
+-    [runLoop cancelPerformSelector: @selector(_displayAllWindowsIfNeeded)
+-                            target: NSApp
++    [runLoop cancelPerformSelector: @selector(_lbDisplayAndShowAll)
++                            target: [NSWindow class]
+                           argument: nil];
+-    [runLoop performSelector: @selector(_displayAllWindowsIfNeeded)
+-                      target: NSApp
++    [runLoop performSelector: @selector(_lbDisplayAndShowAll)
++                      target: [NSWindow class]
+                     argument: nil
+                        order: 0
+                        modes: [NSArray arrayWithObjects:
+@@ -3323,7 +3521,22 @@
+         doFlush = NO;
+     }
+     if (doFlush) {
+-        [[self platformWindow] flushBuffer];
++        CGWindow *platform = [self platformWindow];
++        BOOL flushCompleted = NO;
++        @try {
++            [platform flushBuffer];
++            flushCompleted = YES;
++        } @finally {
++            if (!flushCompleted) {
++                // A failed native flush can already have consumed its damage.
++                // Keep the flush pending and restore backing damage without
++                // invalidating the views which have completed their drawing.
++                NS_EXTRA(NSWindow, self)->_flushNeeded = YES;
++                [self setViewsNeedDisplay: YES];
++                [platform dirtyRect: NSRectToCGRect([_backgroundView convertRect:
++                                          [_backgroundView bounds] toView: nil])];
++            }
++        }
+     }
+ }
+ 
+@@ -3341,35 +3554,66 @@
+ 
+     {
+         NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+-        if ([NSGraphicsContext quartzDebuggingIsEnabled]) {
+-            // Show all the views getting redrawn.
+-            [NSGraphicsContext setQuartzDebugMode: YES];
++        [self _followOwnTitle];
++        // Consume this display request before invoking view and flush callbacks.
++        // A callback may invalidate a view already visited by the traversal.
++        // Its new request must stay pending for the next display pass.
++        [self setViewsNeedDisplay: NO];
++        BOOL displayCompleted = NO;
++        BOOL quartzDebugging = [NSGraphicsContext quartzDebuggingIsEnabled];
++        BOOL previousQuartzDebugMode = [NSGraphicsContext inQuartzDebugMode];
++        @try {
++            if (quartzDebugging) {
++                // Show all the views getting redrawn.
++                [NSGraphicsContext setQuartzDebugMode: YES];
++                [self disableFlushWindow];
++                @try {
++                    [_backgroundView displayIfNeeded];
++                } @finally {
++                    [self enableFlushWindow];
++                }
++                [self flushWindowIfNeeded];
++                [NSGraphicsContext setQuartzDebugMode: NO];
++            }
++
++            // LogicBridge diagnostic (LB_PERF=1): time of each display pass of a window, split into drawing the views
++            // (including the layer tree) and handing the pixels to the host window.
++            static int perf = -1;
++            if (perf < 0)
++                perf = getenv("LB_PERF") != NULL;
++            CFAbsoluteTime t0 = perf ? CFAbsoluteTimeGetCurrent() : 0;
+             [self disableFlushWindow];
+-            [_backgroundView displayIfNeeded];
+-            [self enableFlushWindow];
++            @try {
++                [_backgroundView displayIfNeeded];
++            } @finally {
++                [self enableFlushWindow];
++            }
++            CFAbsoluteTime t1 = perf ? CFAbsoluteTimeGetCurrent() : 0;
++            extern void LBBackingDrawn(id, NSSize); // (Win32Display.m)
++            LBBackingDrawn(_platformWindow, [_backgroundView frame].size);
++            extern BOOL LBNextDrawBudget(void); // (NSView.m)
++            if (LBNextDrawBudget())
++                [self setViewsNeedDisplay: YES];
+             [self flushWindowIfNeeded];
++            extern BOOL LBTreesAsked; // (NSView.m)
++            if (LBTreesAsked) {
++                LBTreesAsked = NO;
++                [NSWindow _lbShowTrees];
++            }
++            if (perf) {
++                CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
++                fprintf(stderr, "LB_PERF display \"%s\" %.0fx%.0f draw=%.1fms flush=%.1fms\n", [[self title] UTF8String] ?: "",
++                        [self frame].size.width, [self frame].size.height, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0);
++                LBPerfReport(getenv("LB_PERF_TOP") ? atoi(getenv("LB_PERF_TOP")) : (t1 - t0) > 0.1 ? 14 : 5);
++            }
++            displayCompleted = YES;
++        } @finally {
++            if (quartzDebugging)
++                [NSGraphicsContext setQuartzDebugMode: previousQuartzDebugMode];
++            if (!displayCompleted)
++                [self setViewsNeedDisplay: YES];
++            [pool drain];
+         }
+-
+-        [NSGraphicsContext setQuartzDebugMode: NO];
+-        // LogicBridge diagnostic (LB_PERF=1): time of each display pass of a window, split into drawing the views
+-        // (including the layer tree) and handing the pixels to the host window.
+-        static int perf = -1;
+-        if (perf < 0)
+-            perf = getenv("LB_PERF") != NULL;
+-        CFAbsoluteTime t0 = perf ? CFAbsoluteTimeGetCurrent() : 0;
+-        [self disableFlushWindow];
+-        [_backgroundView displayIfNeeded];
+-        [self enableFlushWindow];
+-        CFAbsoluteTime t1 = perf ? CFAbsoluteTimeGetCurrent() : 0;
+-        [self flushWindowIfNeeded];
+-        if (perf) {
+-            CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
+-            fprintf(stderr, "LB_PERF display \"%s\" %.0fx%.0f draw=%.1fms flush=%.1fms\n", [[self title] UTF8String] ?: "",
+-                    [self frame].size.width, [self frame].size.height, (t1 - t0) * 1000.0, (t2 - t1) * 1000.0);
+-            LBPerfReport((t1 - t0) > 0.1 ? 14 : 5);
+-        }
+-        [self setViewsNeedDisplay: NO];
+-        [pool drain];
+     }
+ }
+ 
+@@ -3400,8 +3644,10 @@
+     // gets 301 and one that needs 300.25 gets 300 (macOS 26.7.3), with no further fitting. A
+     // fractional size would not survive the window system's whole pixels and would ask for the
+     // same fit again after every resize.
+-    size.width = round(size.width);
+-    size.height = round(size.height);
++    // LogicBridge: a size the constraints leave as it is stays, also when it is not of whole points: the user gives a window one of whole
++    // pixels, which are 0.8 points at 125 %. Rounded, every step of dragging its edge was followed by a second resize.
++    size.width = fabs(size.width - content.size.width) < 0.01 ? content.size.width : round(size.width);
++    size.height = fabs(size.height - content.size.height) < 0.01 ? content.size.height : round(size.height);
+ 
+     if (size.width < 0 || size.height < 0 || NSEqualSizes(size, content.size)) {
+         DarlingLayoutSetLastGeneration(_contentView, DarlingLayoutKindWindowFit, generation);
+@@ -3425,7 +3671,18 @@
+ - (void) _layoutAndDisplayIfNeeded {
+     if ([self isVisible] && ![self isMiniaturized]) {
+         [self _fitContentSizeToConstraints];
+-        [_backgroundView layoutSubtreeIfNeeded];
++        extern BOOL LBLayoutMayWait, LBLayoutTurnTaken;
++        LBLayoutTurnTaken = NO;
++        static int turns = -1;
++        if (turns < 0)
++            turns = getenv("LB_NO_LAYOUT_TURNS") == NULL;
++        extern int LBExact(void); // (NSView.m)
++        LBLayoutMayWait = turns && !LBExact() && [NSThread isMainThread] && [NSView _lbResizesLive];
++        @try {
++            [_backgroundView layoutSubtreeIfNeeded];
++        } @finally {
++            LBLayoutMayWait = NO;
++        }
+     }
+     [self displayIfNeeded];
+ }
+@@ -3521,10 +3778,104 @@
+     [self _invalidateTrackingAreas];
+ }
+ 
++// A view was placed anew: its cursor rectangles and those below it are asked for again when the pointer needs them, not at every step.
++- (void) _lbCursorRectsMovedInView: (NSView *) view {
++    pthread_mutex_lock(&lbCursorRectsLock);
++    if (lbCursorRectsMoved == NULL)
++        lbCursorRectsMoved = CFSetCreateMutable(NULL, 0, NULL);
++    CFSetAddValue(lbCursorRectsMoved, view);
++    pthread_mutex_unlock(&lbCursorRectsLock);
++    [self _invalidateTrackingAreas];
++}
++- (void) _lbAskForMovedCursorRects {
++    NSMutableArray *views = nil;
++    pthread_mutex_lock(&lbCursorRectsLock);
++    CFIndex count = lbCursorRectsMoved != NULL ? CFSetGetCount(lbCursorRectsMoved) : 0;
++    if (count > 0) {
++        CFMutableSetRef moved = lbCursorRectsMoved, rest = CFSetCreateMutable(NULL, 0, NULL);
++        const void **all = malloc(count * sizeof(*all));
++        CFSetGetValues(moved, all);
++        views = [NSMutableArray array];
++        for (CFIndex i = 0; i < count; i++) {
++            NSView *view = (NSView *) all[i];
++            NSWindow *window = [view window];
++            if (window == self) {
++                NSView *above = [view superview];
++                while (above != nil && !CFSetContainsValue(moved, above))
++                    above = [above superview];
++                if (above == nil) // (else it is asked with that one)
++                    [views addObject: view];
++            } else if (window != nil) // (one without a window is marked again when it gets one)
++                CFSetAddValue(rest, view);
++        }
++        free(all);
++        CFRelease(moved);
++        lbCursorRectsMoved = rest;
++    }
++    pthread_mutex_unlock(&lbCursorRectsLock);
++    for (NSView *view in views)
++        if ([view window] == self) {
++            [view discardCursorRects];
++            [self _resetCursorRectsInView: view];
++        }
++}
++
++static NSWindow *lbPointerWindow; // the one the pointer moved in last (compared only)
+ - (void) invalidateCursorRectsForView: (NSView *) view {
++    if ([NSThread isMainThread] && [NSView _lbResizesLive]) { // R556: asked when the pointer moves over the window again, not at every step of a drag
++        [self _lbCursorRectsMovedInView: view];
++        return;
++    }
+     [view discardCursorRects];
+     [self _resetCursorRectsInView: view];
+     [self _invalidateTrackingAreas];
++    // The view under the pointer says again what shape it wants (applications ask for that with this call: Logic when the tool changes).
++    if (lbPointerWindow == self && [self isVisible]) {
++        NSView *hit = [_backgroundView hitTest: [self mouseLocationOutsideOfEventStream]];
++
++        if (hit != nil && [hit isDescendantOf: view])
++            [self _askForCursor: hit];
++    }
++}
++
++// -cursorUpdate: also comes to a view without a tracking area for it, when the pointer gets over it. A view that does not
++// implement it leaves the question to its superviews; where nobody has an answer the pointer is the arrow.
++- (void) _askForCursor: (NSView *) hit {
++    static IMP standard;
++    static BOOL asking, answered;
++    NSView *view = hit;
++
++    if (asking || [self areCursorRectsEnabled] == NO)
++        return;
++    if (standard == NULL)
++        standard = class_getMethodImplementation([NSView class], @selector(cursorUpdate:));
++    for (NSTrackingArea *area in NS_EXTRA(NSWindow, self)->_trackingAreas)
++        if (([area options] & NSTrackingCursorUpdate) != 0 && [area _mouseInside])
++            return; // (the area decides)
++    while (view != nil && class_getMethodImplementation(object_getClass(view), @selector(cursorUpdate:)) == standard)
++        view = [view superview];
++    if (view == nil) {
++        if (answered)
++            [[NSCursor arrowCursor] set];
++        answered = NO;
++        return;
++    }
++    asking = YES;
++    answered = YES;
++    @try {
++        [[view retain] autorelease];
++        [view cursorUpdate: [NSEvent enterExitEventWithType: NSCursorUpdate
++                                                   location: [self mouseLocationOutsideOfEventStream]
++                                              modifierFlags: [NSEvent modifierFlags]
++                                                  timestamp: NSEventCurrentTime()
++                                               windowNumber: [self windowNumber]
++                                                    context: [self graphicsContext]
++                                                eventNumber: 0
++                                             trackingNumber: 0
++                                                   userData: NULL]];
++    } @finally {
++        asking = NO;
++    }
+ }
+ 
+ // This shall be received in case of
+@@ -3544,6 +3895,7 @@
+     if (NS_EXTRA(NSWindow, self)->_trackingAreas != nil) {
+         return;
+     }
++    [self _lbAskForMovedCursorRects];
+     NSInteger count;
+     BOOL toolTipsAllowed =
+             [NSApp isActive] || [self allowsToolTipsWhenApplicationIsInactive];
+@@ -3602,25 +3954,24 @@
+         return;
+     NS_EXTRA(NSWindow, self)->_isClosed = YES;
+     NSTouchCancelAll(self);
+-    /*
+-      I am not sure if orderOut comes before the notification or not. If we
+-      order out after the notification, Windows sends the window a bunch of
+-      messages from the HIDE, and we end up potentially drawing, updating a
+-      window when it is not supposed to be, especially if the delegate has
+-      already released objects that will be messaged during a draw/update.
+-
+-      We either orderOut: before the notification, or have an _isClosed flag
+-      which causes some platformWindow messages to be ignored. Ones that would
+-      crash the app.
+-    */
++    // As on macOS the window is still there, and visible, when it says that it is about to close: what the delegate takes
++    // down (Logic: the views of a project's window, then the project) is still whole then. It leaves the screen after that.
++    [[self retain] autorelease];
++    [objc_getAssociatedObject(self, &lbPrimaryFailureContext) invalidate];
++    objc_setAssociatedObject(self, &lbPrimaryFailureContext, nil, OBJC_ASSOCIATION_ASSIGN);
++    [self postNotificationName: NSWindowWillCloseNotification];
++
+     [self orderOut: nil];
++
++    // Only now the controller closes the document that was open in the window alone: the window's delegate was told first.
++    NSWindowController *controller = [[[self windowController] retain] autorelease];
++    if ([controller window] == self)
++        [(id) controller _windowWillClose: nil];
+ 
+     [NS_EXTRA(NSWindow, self)->_childWindows makeObjectsPerformSelector: @selector(_parentWindowDidClose:)
+                                    withObject: self];
+     [NS_EXTRA(NSWindow, self)->_drawers makeObjectsPerformSelector: @selector(parentWindowDidClose:)
+                               withObject: self];
+-
+-    [self postNotificationName: NSWindowWillCloseNotification];
+ 
+     if (NS_EXTRA(NSWindow, self)->_releaseWhenClosed)
+         [self autorelease];
+@@ -3648,13 +3999,8 @@
+     BOOL wasVisible = NS_EXTRA(NSWindow, self)->_isVisible;
+     NSArray *appearance = nil;
+ 
+-    // The move notifications are sent under unknown conditions around
+-    // orderFront: in the Apple AppKit, we do them all the time here until it's
+-    // figured out. I suspect it is a side effect of off-screen windows being at
+-    // off-screen coordinates (as opposed to just being hidden).
+-
+-    [self postNotificationName: NSWindowWillMoveNotification];
+-
++    // Ordering changes screen-list membership or relative stacking. Real moves
++    // are reported by setFrame:display:animate: and the platform callbacks.
+     switch (place) {
+     case NSWindowAbove:
+         [self _willOrderOnScreen: YES];
+@@ -3673,8 +4019,11 @@
+            a window front, the window is not displayed right (black,
+            incomplete). This may be the right place to do this, maybe not,
+            further investigation is required.
++           LogicBridge: a window that is on screen already is displayed with all others at the end of the event, as on macOS.
++           (Opening Logic's mixer brings its window to the front before the strips are complete: they were all drawn twice.)
+         */
+-        [self _layoutAndDisplayIfNeeded];
++        if (!wasVisible || [self isMiniaturized])
++            [self _layoutAndDisplayIfNeeded];
+         // This is here since it would seem that doing this any earlier will not
+         // work.
+         if (![self isKindOfClass: [NSPanel class]] &&
+@@ -3700,8 +4049,11 @@
+            a window front, the window is not displayed right (black,
+            incomplete). This may be the right place to do this, maybe not,
+            further investigation is required.
++           LogicBridge: a window that is on screen already is displayed with all others at the end of the event, as on macOS.
++           (Opening Logic's mixer brings its window to the front before the strips are complete: they were all drawn twice.)
+         */
+-        [self _layoutAndDisplayIfNeeded];
++        if (!wasVisible || [self isMiniaturized])
++            [self _layoutAndDisplayIfNeeded];
+         // This is here since it would seem that doing this any earlier will not
+         // work.
+         if (![self isKindOfClass: [NSPanel class]] &&
+@@ -3735,12 +4087,26 @@
+         }
+         if ([self isKeyWindow])
+             [self _passKeyToFrontmostWindow];
++        // The same for the main window: the application must not go on with one that is gone.
++        if ([self isMainWindow]) {
++            NSWindow *next = nil;
++            for (NSWindow *window in [NSApp orderedWindows])
++                if (window != self && [window isVisible] && [window canBecomeMainWindow]) {
++                    next = window;
++                    break;
++                }
++            if (next != nil) {
++                [next becomeMainWindow];
++            } else {
++                [NSApp _setMainWindow: nil];
++                [self resignMainWindow];
++            }
++        }
+         break;
+     }
+ 
+     [self _updateOcclusionState];
+     [NSViewController _didPerformAppearanceTransitions: appearance];
+-    [self postNotificationName: NSWindowDidMoveNotification];
+ }
+ 
+ // Like macOS, ordering out the key window makes the frontmost remaining
+@@ -3791,7 +4157,7 @@
+                                    untilDate: untilDate
+                                       inMode: mode
+                                      dequeue: dequeue];
+-    } while (!(mask & NSEventMaskFromType([event type])));
++    } while (event != nil && !(mask & NSEventMaskFromType([event type])));
+ 
+     return event;
+ }
+@@ -3902,6 +4268,18 @@
+ // A mouse click in a window that is not key makes it key (a click does not wait for the window
+ // system's focus, which on its own does not always hand out the key status). A panel that becomes key
+ // only if needed takes it only for a click on a view that needs the panel to be key.
++// A panel that leaves the keyboard in the document does not use this
++// click for activation. Its target needs the complete down/drag/up sequence.
++- (BOOL) _lbPanelKeepsKeyboardFocusForClickInView: (NSView *) view {
++    if (![self isKindOfClass: [NSPanel class]] || [view needsPanelToBecomeKey])
++        return NO;
++    if ([(NSPanel *) self becomesKeyOnlyIfNeeded])
++        return YES;
++    // A nonactivating panel takes key focus only when the hit view needs
++    // keyboard input. Other panels follow the ordinary click-to-key path.
++    return (NS_EXTRA(NSWindow, self)->_styleMask & NSWindowStyleMaskNonactivatingPanel) != 0;
++}
++
+ // The left click that finds a window not key (the click that activates it) is
+ // delivered only to a view that accepts first mouse; for any other view it only
+ // makes the window key (if it is not already), and the matching release and
+@@ -3916,7 +4294,7 @@
+     BOOL wasKey = [self isKeyWindow];
+     if ([event isKindOfClass: [NSEvent_mouse class]] && [(NSEvent_mouse *) event _hasWindowKeyStateOnArrival])
+         wasKey = [(NSEvent_mouse *) event _windowWasKeyOnArrival];
+-    if (wasKey)
++    if (wasKey || [self _lbPanelKeepsKeyboardFocusForClickInView: view])
+         return NO;
+     return ![view acceptsFirstMouse: event];
+ }
+@@ -3924,8 +4302,7 @@
+ - (void) _makeKeyForMouseDownInView: (NSView *) view {
+     if ([self isKeyWindow] || ![self canBecomeKeyWindow])
+         return;
+-    if ([self isKindOfClass: [NSPanel class]] && [(NSPanel *) self becomesKeyOnlyIfNeeded] &&
+-        ![view needsPanelToBecomeKey])
++    if ([self _lbPanelKeepsKeyboardFocusForClickInView: view])
+         return;
+     [self makeKeyWindow];
+ }
+@@ -3960,6 +4337,148 @@
+     }
+ }
+ 
++// Recognizers on the same view compete too. Either delegate can grant
++// simultaneous recognition, including across child/ancestor boundaries.
++static char lbPrimarySequenceFinished;
++static BOOL LBAllowsBoth(NSGestureRecognizer *first, NSGestureRecognizer *second) {
++    id<NSGestureRecognizerDelegate> delegate = [first delegate];
++    return [delegate respondsToSelector: @selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:)] &&
++           [delegate gestureRecognizer: first shouldRecognizeSimultaneouslyWithGestureRecognizer: second];
++}
++
++static BOOL LBPreventsRecognition(NSGestureRecognizer *winner, NSGestureRecognizer *other) {
++    return winner != other && [other isEnabled] && [other _lbParticipatesInPrimary] &&
++           [other state] == NSGestureRecognizerStatePossible &&
++           [winner canPreventGestureRecognizer: other] &&
++           [other canBePreventedByGestureRecognizer: winner] &&
++           !LBAllowsBoth(winner, other) && !LBAllowsBoth(other, winner);
++}
++
++// AppKit resets terminal state after dispatch. A recognizer that finished
++// or lost this press must nevertheless stay out until the next press.
++// Keep this bookkeeping local to a window and only allocate on demand.
++- (void) _lbSendPrimaryEvent: (NSEvent *) event toRecognizers: (NSArray *) chain {
++    BOOL pressing = [event type] == NSLeftMouseDown;
++    BOOL releasing = [event type] == NSLeftMouseUp;
++    if (pressing) {
++        [objc_getAssociatedObject(self, &lbPrimaryFailureContext) invalidate];
++        objc_setAssociatedObject(self, &lbPrimaryFailureContext, nil, OBJC_ASSOCIATION_ASSIGN);
++    }
++    NSMutableArray *finished = objc_getAssociatedObject(self, &lbPrimarySequenceFinished);
++    if (pressing && finished) {
++        objc_setAssociatedObject(self, &lbPrimarySequenceFinished, nil, OBJC_ASSOCIATION_ASSIGN);
++        finished = nil;
++    }
++    if (!finished && ![chain count])
++        return;
++    [[finished retain] autorelease];
++    if (releasing && finished)
++        objc_setAssociatedObject(self, &lbPrimarySequenceFinished, nil, OBJC_ASSOCIATION_ASSIGN);
++
++    // Every member must be admitted before any winner can query the
++    // simultaneous-recognition delegate of a later member.
++    if (pressing) {
++        for (NSGestureRecognizer *recognizer in chain)
++            [recognizer _lbPreparePrimaryPress: event];
++        id context = [NSGestureRecognizer _lbFailureContextForRecognizers: chain];
++        if (context)
++            objc_setAssociatedObject(self, &lbPrimaryFailureContext, context, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    BOOL hasFailureContext = objc_getAssociatedObject(self, &lbPrimaryFailureContext) != nil;
++    for (NSGestureRecognizer *recognizer in chain) {
++        if (finished && [finished indexOfObjectIdenticalTo: recognizer] != NSNotFound)
++            continue;
++        NSGestureRecognizerState before = [recognizer state];
++        [recognizer _receiveEvent: event];
++        NSGestureRecognizerState state = [recognizer state];
++        // A handler can begin and report its first change in the same event.
++        if (!hasFailureContext && before == NSGestureRecognizerStatePossible &&
++            (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged ||
++             state == NSGestureRecognizerStateEnded)) {
++            // A pan may still be waiting for motion when a later recognizer
++            // wins. Check both earlier and later candidates in the chain.
++            for (NSGestureRecognizer *other in chain) {
++                if ((finished && [finished indexOfObjectIdenticalTo: other] != NSNotFound) ||
++                    !LBPreventsRecognition(recognizer, other))
++                    continue;
++                [other setState: NSGestureRecognizerStateFailed];
++            }
++        }
++    }
++    if (releasing) {
++        id context = objc_getAssociatedObject(self, &lbPrimaryFailureContext);
++        if (context && ![context hasUnresolvedRecognizers]) {
++            [context invalidate];
++            objc_setAssociatedObject(self, &lbPrimaryFailureContext, nil, OBJC_ASSOCIATION_ASSIGN);
++        }
++        return;
++    }
++    for (NSGestureRecognizer *recognizer in chain) {
++        NSGestureRecognizerState state = [recognizer state];
++        if (state != NSGestureRecognizerStateEnded && state != NSGestureRecognizerStateFailed &&
++            state != NSGestureRecognizerStateCancelled)
++            continue;
++        if (!finished) {
++            finished = [NSMutableArray array];
++            objc_setAssociatedObject(self, &lbPrimarySequenceFinished, finished,
++                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        }
++        if ([finished indexOfObjectIdenticalTo: recognizer] == NSNotFound)
++            [finished addObject: recognizer];
++    }
++}
++
++// LogicBridge (R563): "delaysPrimaryMouseButtonEvents". A recognizer that asks for it (pans, presses and clicks do unless told otherwise)
++// keeps a press from its view until it is known whose it is: when the gesture is recognized, the view never hears of the press; when it
++// is not, the view gets the press and the release as soon as that is clear, for a click at the release. Without it both acted on one
++// click: a mouse that slipped by a pixel opened Logic's instrument window with the press and closed it with the end of the pan. Only
++// recognizers of the very view that is pressed delay here; controls inside a view with gestures act at once, as before.
++// LB_NO_PRESS_DELAY=1: off. LB_TRACE_PRESS=1: one line for each such press.
++static char lbHeldPress, lbReleaseAgain;
++static int LBPressTrace(void) { static int on = -1; if (on < 0) on = getenv("LB_TRACE_PRESS") != NULL; return on; }
++static NSArray *LBRecognizersDelayingPress(NSArray *chain, NSView *view) {
++    static int off = -1;
++    if (off < 0) off = getenv("LB_NO_PRESS_DELAY") != NULL;
++    NSMutableArray *waiting = nil;
++    if (off || view == nil) return nil;
++    for (NSGestureRecognizer *recognizer in chain) {
++        if (LBPressTrace()) fprintf(stderr, "LB_PRESS? %s of %s, view %s: enabled %d delays %d state %ld takes part %d\n", object_getClassName(recognizer),
++            object_getClassName([recognizer view]), object_getClassName(view), [recognizer isEnabled], [recognizer delaysPrimaryMouseButtonEvents], (long) [recognizer state], [recognizer _lbParticipatesInPrimary]);
++        if ([recognizer view] != view || ![recognizer isEnabled] || ![recognizer delaysPrimaryMouseButtonEvents] ||
++            [recognizer state] != NSGestureRecognizerStatePossible || ![recognizer _lbParticipatesInPrimary])
++            continue;
++        if (!waiting) waiting = [NSMutableArray array];
++        [waiting addObject: recognizer];
++    }
++    return waiting;
++}
++// 1: one of them has recognized its gesture, 0: still open, -1: none will
++static int LBPressDecision(NSArray *waiting) {
++    int open = 0;
++    for (NSGestureRecognizer *recognizer in waiting) {
++        NSGestureRecognizerState state = [recognizer state];
++        if (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged || state == NSGestureRecognizerStateEnded)
++            return 1;
++        if (state == NSGestureRecognizerStatePossible) open = 1;
++    }
++    return open ? 0 : -1;
++}
++
++// This Windows runtime implements mach_absolute_time in QPC nanoseconds,
++// the same clock that timestamps the original event in CGSWin32.
++extern uint64_t mach_absolute_time(void);
++static BOOL pressEscapeButton(NSView *view, NSEvent *event) {
++    if (view == nil || [view isHidden])
++        return NO;
++    if ([view respondsToSelector: @selector(keyEquivalent)] && [view isKindOfClass: [NSControl class]] &&
++        [[(id) view keyEquivalent] isEqual: @"\033"] && [view performKeyEquivalent: event])
++        return YES;
++    for (NSView *child in [[[view subviews] copy] autorelease])
++        if (pressEscapeButton(child, event))
++            return YES;
++    return NO;
++}
++
+ - (void) sendEvent: (NSEvent *) event {
+     if (([event type] == NSEventTypeKeyDown || [event type] == NSEventTypeKeyUp) && getenv("LB_TRACE_EVENTS") != NULL)
+         fprintf(stderr, "LB_EVENT window %s got key%s code=%u firstResponder=%s\n", class_getName([self class]),
+@@ -3968,6 +4487,23 @@
+     // Some events can cause our window to be destroyed
+     // So make sure self lives at least through this current run loop...
+     [[self retain] autorelease];
++
++    // LogicBridge (R563): a click, a turn of the wheel or a key ends a tool tip, shown or waiting to show, as on macOS and Windows. It comes back
++    // when the pointer enters its area again. It lay over the menu, the list or the text that the click had opened.
++    switch ([event type]) {
++    case NSEventTypeLeftMouseDown:
++    case NSEventTypeRightMouseDown:
++    case NSEventTypeOtherMouseDown:
++    case NSEventTypeScrollWheel:
++    case NSEventTypeKeyDown: {
++        NSToolTipWindow *toolTip = [NSToolTipWindow _existingSharedToolTipWindow];
++        if (toolTip != nil && [toolTip _trackingArea] != nil)
++            [toolTip _dismiss];
++        break;
++    }
++    default:
++        break;
++    }
+ 
+     if (NS_EXTRA(NSWindow, self)->_sheetContext != nil) {
+         NSView *view = [_backgroundView hitTest: [event locationInWindow]];
+@@ -3999,12 +4535,52 @@
+                     sendEvent: [(NSEvent_CoreGraphics *)
+                                                event coreGraphicsEvent]];
+             return;
++        } else if (([event type] == NSLeftMouseDown || [event type] == NSRightMouseDown || [event type] == NSOtherMouseDown) &&
++                   ![[self toolbar] customizationPaletteIsRunning] && [[self attachedSheet] isVisible]) {
++            // LogicBridge: a window with a sheet takes no clicks. The sheet comes to the front instead.
++            [[self attachedSheet] makeKeyAndOrderFront: nil];
++            return;
+         }
+     }
+ 
++    // LogicBridge (R563): the release of a press that its view got only now. The recognizers have had it.
++    if ([event type] == NSLeftMouseUp && objc_getAssociatedObject(self, &lbReleaseAgain) == event) {
++        objc_setAssociatedObject(self, &lbReleaseAgain, nil, OBJC_ASSOCIATION_ASSIGN);
++        [[self _takeMouseDownViewForButton: 0] mouseUp: event];
++        return;
++    }
++    if ([event type] == NSLeftMouseDown) {
++        objc_setAssociatedObject(self, &lbReleaseAgain, nil, OBJC_ASSOCIATION_ASSIGN);
++        objc_setAssociatedObject(self, &lbHeldPress, nil, OBJC_ASSOCIATION_ASSIGN);
++    }
+     NSArray *recognizers = [self _gestureRecognizersForEvent: event];
++    BOOL pointerSequence = [event type] == NSLeftMouseDown ||
++                           [event type] == NSLeftMouseDragged || [event type] == NSLeftMouseUp;
++    static int lbTraceMouse = -1;
++    if (pointerSequence && lbTraceMouse < 0)
++        lbTraceMouse = getenv("LB_MANUAL_TRACE") != NULL;
++    uint64_t lbBegan = pointerSequence && lbTraceMouse ? mach_absolute_time() : 0;
++    const char *lbHit = "-";
++    BOOL lbWithheld = NO;
++    // Do not deliver target actions on a recognizer's event-handler stack.
++    // Open the next turn only after the whole chain has finished arbitration.
+     for (NSGestureRecognizer *recognizer in recognizers)
+-        [recognizer _receiveEvent: event];
++        [recognizer _lbBeginGestureEvent];
++    @try {
++        // A new primary press supersedes the previous route, even when its
++        // first mouse event is withheld. Prior pending actions have been
++        // delivered; the new recognizer may still explicitly latch its view.
++        if ([event type] == NSLeftMouseDown)
++            [self _setMouseDownView: nil forButton: 0];
++        if (pointerSequence && ([recognizers count] || [event type] != NSLeftMouseDragged))
++            [self _lbSendPrimaryEvent: event toRecognizers: recognizers];
++        else
++            for (NSGestureRecognizer *recognizer in recognizers)
++                [recognizer _receiveEvent: event];
++    } @finally {
++        for (NSGestureRecognizer *recognizer in recognizers)
++            [recognizer _lbEndGestureEvent];
++    }
+ 
+     BOOL shouldValidateToolbarItems = YES;
+     // OK let's see if anyone else wants it.
+@@ -4013,7 +4589,9 @@
+     case NSLeftMouseDown: {
+         NSView *view = [_backgroundView hitTest: [event locationInWindow]];
+ 
++        if (lbBegan && view) lbHit = object_getClassName(view);
+         if ([self _withholdsFirstMouseEvent: event fromView: view]) {
++            lbWithheld = YES;
+             [self _makeKeyForMouseDownInView: view];
+             break;
+         }
+@@ -4026,13 +4604,46 @@
+ 
+         // Event goes to view, not first responder.
+         [self _setMouseDownView: view forButton: 0];
+-        [view mouseDown: event];
++        NSArray *waiting = LBRecognizersDelayingPress(recognizers, view);
++        if (waiting) {
++            if (LBPressTrace()) fprintf(stderr, "LB_PRESS held for %s by %s\n", object_getClassName(view), [[waiting description] UTF8String]);
++            objc_setAssociatedObject(self, &lbHeldPress, [NSArray arrayWithObjects: event, waiting, nil], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++            break;
++        }
++        // Tracking can consume the release and synchronously dispatch a new
++        // press. Keep this active callback's view alive if that press clears
++        // the route and the view has meanwhile left its superview.
++        [view retain];
++        @try {
++            [view mouseDown: event];
++        } @finally {
++            [view release];
++        }
+         break;
+     }
+ 
+-    case NSLeftMouseUp:
+-        [[self _takeMouseDownViewForButton: 0] mouseUp: event];
++    case NSLeftMouseUp: {
++        NSArray *held = [[objc_getAssociatedObject(self, &lbHeldPress) retain] autorelease];
++        if (held) {
++            objc_setAssociatedObject(self, &lbHeldPress, nil, OBJC_ASSOCIATION_ASSIGN);
++            int decision = LBPressDecision([held objectAtIndex: 1]);
++            NSView *pressed = [self _mouseDownViewForButton: 0];
++            if (LBPressTrace()) fprintf(stderr, "LB_PRESS release: %s\n", decision > 0 ? "a gesture" : "to the view");
++            if (decision > 0 || pressed == nil) {
++                [self _takeMouseDownViewForButton: 0];
++                break;
++            }
++            // The view may follow the mouse in a loop of its own until the release: that comes from the queue, as always.
++            objc_setAssociatedObject(self, &lbReleaseAgain, event, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++            [NSApp postEvent: event atStart: YES];
++            [pressed mouseDown: [held objectAtIndex: 0]];
++            break;
++        }
++        NSView *recipient = [self _takeMouseDownViewForButton: 0];
++        if (lbBegan && recipient) lbHit = object_getClassName(recipient);
++        [recipient mouseUp: event];
+         break;
++    }
+ 
+     case NSRightMouseDown: {
+         NSView *view = [_backgroundView hitTest: [event locationInWindow]];
+@@ -4080,17 +4691,33 @@
+     case NSMouseMoved: {
+         NSView *hit = [_backgroundView hitTest: [event locationInWindow]];
+ 
++        // LogicBridge: what the pointer entered and left, the pointer's shape and tool tips. The Win32 display tells of motion with
++        // its events only.
++        [[hit retain] autorelease]; // (a view that is left may take it away)
++        [self _followPointer];
+         if (hit == nil) {
+             [self mouseMoved: event];
+-        } else {
++        } else if (![self _areaTellsOfMotion: hit]) {
+             [hit mouseMoved: event];
+         }
+         break;
+     }
+ 
+-    case NSLeftMouseDragged:
+-        [[self _mouseDownViewForButton: 0] mouseDragged: event];
++    case NSLeftMouseDragged: {
++        NSView *recipient = [self _mouseDownViewForButton: 0];
++        NSArray *held = [[objc_getAssociatedObject(self, &lbHeldPress) retain] autorelease];
++        if (held) {
++            int decision = LBPressDecision([held objectAtIndex: 1]);
++            if (decision >= 0) break; // (a gesture keeps the press until the release)
++            if (LBPressTrace()) fprintf(stderr, "LB_PRESS dragged: to the view\n");
++            objc_setAssociatedObject(self, &lbHeldPress, nil, OBJC_ASSOCIATION_ASSIGN);
++            [recipient mouseDown: [held objectAtIndex: 0]];
++            recipient = [self _mouseDownViewForButton: 0];
++        }
++        if (lbBegan && recipient) lbHit = object_getClassName(recipient);
++        [recipient mouseDragged: event];
+         break;
++    }
+ 
+     case NSRightMouseDragged:
+         [[self _mouseDownViewForButton: 1] rightMouseDragged: event];
+@@ -4112,6 +4739,12 @@
+         break;
+ 
+     case NSKeyDown:
++        // "The key window first searches the view hierarchy for a view whose key equivalent is Escape" (NSResponder's -cancelOperation:);
++        // only then the first responder gets the key. Not while a text is being composed: there Escape belongs to the input method.
++        if ([[event characters] isEqual: @"\033"] && ([event modifierFlags] & (NSCommandKeyMask | NSAlternateKeyMask | NSControlKeyMask | NSShiftKeyMask)) == 0 &&
++            !([[self firstResponder] respondsToSelector: @selector(hasMarkedText)] && [(id) [self firstResponder] hasMarkedText]) &&
++            pressEscapeButton(_backgroundView, event))
++            break;
+         [[self _currentFirstResponder] keyDown: event];
+         break;
+ 
+@@ -4175,6 +4808,13 @@
+                    withObject: nil
+                    afterDelay: .5];
+     }
++    if (lbBegan) {
++        uint64_t done = mach_absolute_time();
++        fprintf(stderr, "LB_APP_MOUSE w=%ld type=%ld received=%.0f begin=%llu done=%llu hit=%s withheld=%d recognizers=%lu\n",
++                (long)[event windowNumber], (long)[event type], [event timestamp] * 1e9,
++                (unsigned long long)lbBegan, (unsigned long long)done, lbHit, (int)lbWithheld,
++                (unsigned long)[recognizers count]);
++    }
+ }
+ 
+ // The toolbar is validated after events only while the window is shown: an event can close the window, and its
+@@ -4261,16 +4901,48 @@
+     NS_EXTRA(NSWindow, self)->_draggedTypes = nil;
+ }
+ 
+-// The registered drag destination under screenPoint in this window, if any.
+-- (NSView *) _inProcessDragDestinationAt: (NSPoint) screenPoint
+-                                   types: (NSArray *) types
+-{
+-    NSView *view = [_backgroundView
+-            hitTest: [self convertScreenToBase: screenPoint]];
+-
+-    while (view != nil &&
+-           [[view registeredDraggedTypes] firstObjectCommonWithArray: types] ==
+-                   nil)
++// What a view registered for also names the types that are kinds of it: "public.url" takes the address of a file (Quick Sampler).
++extern BOOL NSPasteboardTypeConformsTo(NSPasteboardType type, NSPasteboardType conformsTo);
++static BOOL LBTakesOneOf(NSArray *wanted, NSArray *offered) {
++    if ([wanted count] == 0)
++        return NO;
++    if ([wanted firstObjectCommonWithArray: offered] != nil)
++        return YES;
++    for (NSString *type in offered)
++        for (NSString *kind in wanted)
++            if (NSPasteboardTypeConformsTo(type, kind))
++                return YES;
++    return NO;
++}
++
++// The view of the window that takes the drag where it is now, if any. A SwiftUI view is registered as a whole and says for the place whether
++// one of its parts wants it (-_lbTakesDrag:); where none does, the views behind it are asked, as if it was not there.
++static NSView *LBDragDestination(NSWindow *window, NSWindowLocalDraggingInfo *info) {
++    NSArray *types = [info->_pasteboard types];
++    NSView *view = [[window _backgroundView] hitTest: [window convertScreenToBase: info->_screenPoint]];
++    for (; view != nil; view = [view superview]) {
++        if (!LBTakesOneOf([view registeredDraggedTypes], types))
++            continue;
++        if (getenv("LB_TRACE_DROP") != NULL)
++            fprintf(stderr, "LB_DROP asks %s\n", object_getClassName(view));
++        if (![view respondsToSelector: @selector(_lbTakesDrag:)] || [(id<LBPlacedDrag>) view _lbTakesDrag: info])
++            break;
++    }
++    static int trace = -1;
++    if (trace < 0)
++        trace = getenv("LB_TRACE_DROP") != NULL;
++    if (trace && view == nil) {
++        fprintf(stderr, "LB_DROP nobody takes %s\n", [[types description] UTF8String]);
++        for (NSView *v = [[window _backgroundView] hitTest: [window convertScreenToBase: info->_screenPoint]]; v != nil; v = [v superview])
++            fprintf(stderr, "LB_DROP   %s wants %s\n", object_getClassName(v), [[[v registeredDraggedTypes] description] UTF8String] ?: "-");
++    } else if (trace)
++        fprintf(stderr, "LB_DROP taken by %s\n", object_getClassName(view));
++    return view;
++}
++
++- (NSView *) _inProcessDragDestinationAt: (NSPoint) screenPoint types: (NSArray *) types {
++    NSView *view = [_backgroundView hitTest: [self convertScreenToBase: screenPoint]];
++    while (view != nil && [[view registeredDraggedTypes] firstObjectCommonWithArray: types] == nil)
+         view = [view superview];
+     return view;
+ }
+@@ -4301,6 +4973,7 @@
+                       source: (id) source
+ {
+     NSWindowLocalDraggingInfo *info = [[NSWindowLocalDraggingInfo alloc] init];
++    LBDragNumber++;
+     info->_validItems = -1;
+     info->_pasteboard = pasteboard;
+     info->_image = image;
+@@ -4345,7 +5018,6 @@
+     if ([source respondsToSelector: @selector(draggedImage:beganAt:)])
+         [source draggedImage: image beganAt: imageOrigin];
+ 
+-    NSArray *types = [pasteboard types];
+     id destination = nil;
+     NSDragOperation operation = NSDragOperationNone;
+     BOOL dropped = NO;
+@@ -4360,14 +5032,14 @@
+                 [info->_destinationWindow release];
+                 info->_destinationWindow = [window retain];
+             }
+-            NSView *view = [window _inProcessDragDestinationAt: screenPoint
+-                                                         types: types];
++            NSView *view = LBDragDestination(window, info);
+ 
+             if (view != destination) {
+                 if ([destination respondsToSelector: @selector(draggingExited:)])
+                     [destination draggingExited: info];
+                 [destination release];
+                 destination = [view retain];
++                LBDragVisits(destination);
+                 operation = NSDragOperationNone;
+                 if ([destination respondsToSelector: @selector(draggingEntered:)])
+                     operation = [destination draggingEntered: info];
+@@ -4430,13 +5102,110 @@
+     }
+     if (!performed)
+         operation = NSDragOperationNone;
+-    if ([destination respondsToSelector: @selector(draggingEnded:)])
+-        [destination draggingEnded: info];
++    LBDragEnded(info);
+ 
+     if ([source respondsToSelector: @selector(draggedImage:endedAt:operation:)])
+         [source draggedImage: image endedAt: screenPoint operation: operation];
+     [destination release];
+     [info release];
++}
++
++// A drag of files that Windows has over one of this application's windows (R552; the steps come from the host's drop target, see
++// Win32Display.m). phase: 1 enters, 2 over, 3 leaves, 4 dropped, 5 ended
++// elsewhere. The files are put on the drag pasteboard as the Finder puts them, and the
++// views hear the same as from a drag of this application, without a source. A drag that goes on from one window to the next enters without
++// paths: it stays the same one (Logic opens a panel beside the pointer to drop on). Answers what a drop does at that place, or did.
+++ (NSDragOperation) _lbWindowsDrag: (NSInteger) phase of: (NSArray *) paths over: (NSWindow *) window at: (NSPoint) screenPoint {
++    static NSWindowLocalDraggingInfo *info;
++    static id destination;
++    static NSDragOperation operation;
++
++    if (phase == 1 && [paths count] > 0) {
++        if ([destination respondsToSelector: @selector(draggingExited:)]) // (the last drag ended without a word)
++            [destination draggingExited: info];
++        LBDragEnded(info);
++        [destination release];
++        destination = nil;
++        operation = NSDragOperationNone;
++        [info release];
++        NSPasteboard *pasteboard = [NSPasteboard pasteboardWithName: NSDragPboard];
++        NSMutableArray *urls = [NSMutableArray array];
++        for (NSString *path in paths)
++            [urls addObject: [NSURL fileURLWithPath: path]];
++        [pasteboard clearContents];
++        [pasteboard writeObjects: urls];
++        info = [[NSWindowLocalDraggingInfo alloc] init];
++        LBDragNumber++;
++        info->_validItems = -1;
++        info->_pasteboard = [pasteboard retain];
++        info->_sourceMask = NSDragOperationEvery;
++    }
++    if (info == nil)
++        return NSDragOperationNone;
++
++    if (phase != 3 && phase != 5) {
++        // A window behind a modal one or below its sheet takes nothing, as with clicks.
++        NSWindow *modal = [NSApp modalWindow];
++        if (![window isVisible] || (modal != nil && modal != window) || [window attachedSheet] != nil)
++            window = nil;
++        info->_screenPoint = screenPoint;
++        if (info->_destinationWindow != window) {
++            [info->_destinationWindow release];
++            info->_destinationWindow = [window retain];
++        }
++        NSView *view = LBDragDestination(window, info);
++        if (view != destination) {
++            id old = destination;
++            destination = [view retain];
++            LBDragVisits(destination);
++            operation = NSDragOperationNone;
++            if ([old respondsToSelector: @selector(draggingExited:)])
++                [old draggingExited: info];
++            [old release];
++            if ([destination respondsToSelector: @selector(draggingEntered:)])
++                operation = [destination draggingEntered: info];
++        } else if ([destination respondsToSelector: @selector(draggingUpdated:)]) {
++            operation = [destination draggingUpdated: info];
++        }
++        if (phase != 4)
++            return operation;
++    } else {
++        id old = destination;
++        destination = nil;
++        operation = NSDragOperationNone;
++        if ([old respondsToSelector: @selector(draggingExited:)])
++            [old draggingExited: info];
++        [old release];
++        if (phase == 3)
++            return NSDragOperationNone;
++    }
++
++    // The drag is over. What a drop starts can take long and handle events; the next drag does not find this one then.
++    NSWindowLocalDraggingInfo *last = info;
++    id target = destination;
++    NSDragOperation done = operation;
++    info = nil;
++    destination = nil;
++    operation = NSDragOperationNone;
++    @try {
++        BOOL performed = NO;
++        if (target != nil && done != NSDragOperationNone) {
++            performed = ![target respondsToSelector: @selector(prepareForDragOperation:)] || [target prepareForDragOperation: last];
++            performed = performed && [target respondsToSelector: @selector(performDragOperation:)] && [target performDragOperation: last];
++            if (performed && [target respondsToSelector: @selector(concludeDragOperation:)])
++                [target concludeDragOperation: last];
++        } else if ([target respondsToSelector: @selector(draggingExited:)]) {
++            [target draggingExited: last];
++        }
++        if (!performed)
++            done = NSDragOperationNone;
++        LBDragEnded(last);
++    } @finally {
++        [target release];
++        [last->_pasteboard release];
++        [last release];
++    }
++    return done;
+ }
+ 
+ - (void) dragImage: (NSImage *) image
+@@ -4503,6 +5272,9 @@
+     NSArray *appearance = [self _willChangeViewAppearanceForVisible: visible];
+     NS_EXTRA(NSWindow, self)->_isVisible = visible;
+     if (visible) {
++        // Showing a retained window starts a new close cycle, just as
++        // orderFront: does. The platform may deliver callbacks during show.
++        NS_EXTRA(NSWindow, self)->_isClosed = NO;
+         [[self platformWindow] showWindowWithoutActivation];
+     } else {
+         [[self platformWindow] hideWindow];
+@@ -5227,7 +5999,9 @@
+ - (void) _setSheetOriginAndFront {
+     if (NS_EXTRA(NSWindow, self)->_sheetContext != nil) {
+         [self _setSheetOrigin];
+-        [[NS_EXTRA(NSWindow, self)->_sheetContext sheet] orderFront: nil];
++        // LogicBridge (R566): it stands before its window all the time, put there anew at every step of a drag it flickered.
++        if (![[NS_EXTRA(NSWindow, self)->_sheetContext sheet] isVisible])
++            [[NS_EXTRA(NSWindow, self)->_sheetContext sheet] orderFront: nil];
+     }
+ }
+ 
+@@ -5258,6 +6032,10 @@
+     [[sheet platformWindow] sheetOrderFrontFromFrame: sheetFrame
+                                          aboveWindow: [self platformWindow]];
+     [sheet makeKeyWindow];
++    // LogicBridge: the sheet of the key window is the key window, also before (or without) the window system giving it the focus. (Logic's Stem
++    // Splitter ends the sheet it finds as the application's key window; it stayed open.)
++    if ([NSApp keyWindow] == self && [sheet canBecomeKeyWindow])
++        [sheet becomeKeyWindow];
+ }
+ 
+ - (void) _setSheetContext: (NSSheetContext *) sheetContext {
+@@ -5294,6 +6072,14 @@
+         [[self platformWindow] flashWindow];
+ }
+ 
++// LogicBridge: a window that gains or loses the focus is drawn with everything else at the end of the pass of the event loop, as on macOS (R548).
++// Opening a plug-in moves the focus four times; each time the window was drawn at once. LB_DISPLAY_ON_FOCUS=1: at once.
++static BOOL LBDisplaysOnFocus(void) {
++    static int on = -1;
++    if (on < 0)
++        on = getenv("LB_DISPLAY_ON_FOCUS") != NULL;
++    return on;
++}
+ - (void) platformWindowActivated: (CGWindow *) window
+                  displayIfNeeded: (BOOL) displayIfNeeded
+ {
+@@ -5330,7 +6116,7 @@
+     }
+ 
+     [NS_EXTRA(NSWindow, self)->_menuView setNeedsDisplay: YES];
+-    if (displayIfNeeded) {
++    if (displayIfNeeded && LBDisplaysOnFocus()) {
+         [self displayIfNeeded];
+     }
+ 
+@@ -5352,7 +6138,8 @@
+     NS_EXTRA(NSWindow, self)->_isActive = NO;
+ 
+     [NS_EXTRA(NSWindow, self)->_menuView setNeedsDisplay: YES];
+-    [self displayIfNeeded];
++    if (LBDisplaysOnFocus())
++        [self displayIfNeeded];
+ 
+     if (checkForAppDeactivation)
+         [NSApp performSelector: @selector(_checkForAppActivation)];
+@@ -5469,8 +6256,12 @@
+     if (didSize) {
+         // Don't redraw everything unless we really have to.
+         [_backgroundView setFrameSize: _frame.size];
+-        [_backgroundView setNeedsDisplay: YES];
+-        [self resetCursorRects];
++        extern BOOL LBKeepsPicture(NSView *); // (NSView.m)
++        extern BOOL LBBackingKept(id, NSSize *); // (Win32Display.m)
++        NSSize drawn;
++        if (!LBKeepsPicture(_backgroundView) && !([_backgroundView layer] == nil && LBBackingKept(_platformWindow, &drawn))) // (R556: else it has marked what is new)
++            [_backgroundView setNeedsDisplay: YES];
++        [self _lbCursorRectsMovedInView: _backgroundView];
+         [self saveFrameUsingName: _autosaveFrameName];
+         [self postNotificationName: NSWindowDidResizeNotification];
+         if (NS_EXTRA(NSWindow, self)->_fullScreenTransition != FullScreenIdle) {
+@@ -5586,6 +6377,34 @@
+     return [NSApp modalWindow] != self;
+ }
+ 
++// The pointer moved in this window, or left it: the window it was in before hears of it, too.
++- (void) _followPointer {
++    NSWindow *before = lbPointerWindow;
++
++    lbPointerWindow = self;
++    if (before != self && before != nil && [[NSApp windows] indexOfObjectIdenticalTo: before] != NSNotFound && [before isVisible])
++        [before platformWindowSetCursorEvent: nil];
++    [[self retain] autorelease];
++    NSCursor *shape = [NSCursor currentCursor];
++    [self platformWindowSetCursorEvent: nil];
++
++    static const void *over; // (compared only)
++    NSView *hit = [_backgroundView hitTest: [self mouseLocationOutsideOfEventStream]];
++    if (over != hit) {
++        over = hit;
++        if ([NSCursor currentCursor] == shape) // (else somebody chose one on being entered)
++            [self _askForCursor: hit];
++    }
++}
++
++- (BOOL) _areaTellsOfMotion: (NSView *) view {
++    if ([self acceptsMouseMovedEvents])
++        for (NSTrackingArea *area in NS_EXTRA(NSWindow, self)->_trackingAreas)
++            if ([area owner] == view && ([area options] & NSTrackingMouseMoved) != 0 && [area _mouseInside])
++                return YES;
++    return NO;
++}
++
+ - (BOOL) platformWindowSetCursorEvent: (CGWindow *) window {
+     NSMutableArray *exited = [NSMutableArray array];
+     NSMutableArray *entered = [NSMutableArray array];
+@@ -5603,9 +6422,14 @@
+     [self _resetTrackingAreas];
+     [self _dismissLostToolTip];
+ 
++    // The pointer is over another window that covers this one there: it is in none of the areas of this one. (The tool tip of a channel
++    // strip behind a plug-in's window came up over that window's menu.)
++    BOOL covered = lbPointerWindow != nil && lbPointerWindow != self && [[NSApp windows] indexOfObjectIdenticalTo: lbPointerWindow] != NSNotFound &&
++                   [lbPointerWindow isVisible] && NSPointInRect([NSEvent mouseLocation], [lbPointerWindow frame]);
++
+     for (NSTrackingArea *area in NS_EXTRA(NSWindow, self)->_trackingAreas) {
+         BOOL mouseWasInside = [area _mouseInside];
+-        BOOL mouseIsInside = NSPointInRect(mousePoint, [area _rectInWindow]);
++        BOOL mouseIsInside = !covered && NSPointInRect(mousePoint, [area _rectInWindow]);
+         id owner = [area owner];
+ 
+         if ([area _isToolTip]) {
+@@ -5695,7 +6519,7 @@
+                 mouseWasInside && !mouseIsInside) {
+                 [exited addObject: area];
+             }
+-            if (options & NSTrackingMouseMoved &&
++            if (options & NSTrackingMouseMoved && mouseIsInside &&
+                 [self acceptsMouseMovedEvents]) {
+                 [moved addObject: area];
+             }
+@@ -6131,6 +6955,7 @@
+         NSToolbar *toolbar = _toolbar;
+         if ([toolbar _view] != nil && ![[toolbar _view] isHidden])
+             result.size.height -= [[toolbar _view] frame].size.height;
++        result.size.height -= LBAccessoryHeight(self);
+     } else {
+         result = [self contentRectForFrameRect: frame];
+     }
+@@ -6303,6 +7128,58 @@
+     if (NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers == nil)
+         NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers = [[NSMutableArray alloc] init];
+     [NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers addObject: controller];
++    [self _lbLayoutTitlebarAccessories];
++}
++
++- (CGFloat) _lbTitlebarAccessoryHeight {
++    return LBAccessoryHeight(self);
++}
++
++// The bars that are shown stand below each other under the toolbar, as wide as the window and as high as their views.
++- (void) _lbPlaceTitlebarAccessories {
++    NSView *background = [self _backgroundView];
++    NSRect bounds = [background bounds];
++    BOOL full = (NS_EXTRA(NSWindow, self)->_styleMask & NSWindowStyleMaskFullSizeContentView) != 0;
++    CGFloat y = (full ? NSMaxY([self contentLayoutRect]) : NSMaxY([_contentView frame])) + LBAccessoryHeight(self);
++
++    for (NSTitlebarAccessoryViewController *controller in NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers) {
++        if ([controller layoutAttribute] != NSLayoutAttributeBottom || ![controller isViewLoaded] || [[controller view] superview] != background)
++            continue;
++        NSView *view = [controller view];
++        y -= NSHeight([view frame]);
++        [view setFrame: NSMakeRect(NSMinX(bounds), y, NSWidth(bounds), NSHeight([view frame]))];
++    }
++}
++
++// Bars that are shown are in the window, the others are not; the content has the rest. The window keeps its size.
++- (void) _lbLayoutTitlebarAccessories {
++    NSView *background = [self _backgroundView];
++    CGFloat before = LBAccessoryHeight(self), height = 0;
++
++    for (NSTitlebarAccessoryViewController *controller in NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers) {
++        if ([controller layoutAttribute] != NSLayoutAttributeBottom)
++            continue;
++        NSView *view = [controller view];
++        CGFloat own = NSHeight([view frame]);
++        if ([controller isHidden] || own <= 0) {
++            if ([view superview] == background)
++                [view removeFromSuperview];
++            continue;
++        }
++        [view setAutoresizingMask: NSViewWidthSizable | NSViewMinYMargin];
++        if ([view superview] != background)
++            [background addSubview: view];
++        height += own;
++    }
++    objc_setAssociatedObject(self, &LBAccessoryHeightKey, [NSNumber numberWithDouble: height], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if (height != before && (NS_EXTRA(NSWindow, self)->_styleMask & NSWindowStyleMaskFullSizeContentView) == 0) {
++        NSRect content = [_contentView frame];
++        content.size.height += before - height;
++        [_contentView setFrame: content];
++    }
++    [self _lbPlaceTitlebarAccessories];
++    if (height != before)
++        [background setNeedsDisplay: YES];
+ }
+ 
+ @end
+@@ -6326,6 +7203,7 @@
+     if (accessories == nil)
+         accessories = NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers = [[NSMutableArray alloc] init];
+     [accessories insertObject: controller atIndex: index];
++    [self _lbLayoutTitlebarAccessories];
+ }
+ 
+ - (void) removeTitlebarAccessoryViewControllerAtIndex: (NSInteger) index {
+@@ -6337,7 +7215,11 @@
+                     format: @"-[NSWindow removeTitlebarAccessoryViewControllerAtIndex:]: index %ld is out of range",
+                             (long) index];
+     }
++    NSTitlebarAccessoryViewController *removed = [accessories objectAtIndex: index];
++    if ([removed isViewLoaded] && [[removed view] superview] == [self _backgroundView])
++        [[removed view] removeFromSuperview];
+     [accessories removeObjectAtIndex: index];
++    [self _lbLayoutTitlebarAccessories];
+ }
+ 
+ @end

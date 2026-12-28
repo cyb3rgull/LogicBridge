@@ -1,0 +1,102 @@
+308a309
+>     BOOL fractional = NO;
+311d311
+< 
+313a314,330
+>             fractional = YES;
+>     }
+>     if (fractional) {
+>         // Rectangles with fractional edges (a scaled backing): the coverage of each pixel is the part of it inside
+>         // a rectangle (its x part times its y part, as the anti-aliasing rasterizer would give), and of the
+>         // rectangles together the largest - exact when they do not overlap, which is checked below for the cases
+>         // where overlap changes the result (even-odd, opposite directions).
+>         if (!sameDirection || evenOdd)
+>             for (i = 0; i < count; i++)
+>                 for (j = i + 1; j < count; j++)
+>                     if (rects[i].origin.x < rects[j].origin.x + rects[j].size.width &&
+>                         rects[j].origin.x < rects[i].origin.x + rects[i].size.width &&
+>                         rects[i].origin.y < rects[j].origin.y + rects[j].size.height &&
+>                         rects[j].origin.y < rects[i].origin.y + rects[i].size.height)
+>                         return NO;
+>         uint8_t *coverage = malloc(vw > 0 ? (size_t) vw : 1);
+>         if (coverage == NULL)
+314a332,379
+>         for (long y = vy; y < vy + vh; y++) {
+>             uint8_t *line = bytes + y * bytesPerRow + vx;
+>             memset(coverage, 0, (size_t) vw);
+>             BOOL any = NO;
+>             for (i = 0; i < count; i++) {
+>                 O2Rect r = rects[i];
+>                 double fx0 = r.origin.x, fx1 = r.origin.x + r.size.width, fy0 = r.origin.y, fy1 = r.origin.y + r.size.height;
+>                 if (fx1 < fx0) { double t = fx0; fx0 = fx1; fx1 = t; }
+>                 if (fy1 < fy0) { double t = fy0; fy0 = fy1; fy1 = t; }
+>                 double cy = MIN((double) y + 1, fy1) - MAX((double) y, fy0);
+>                 if (cy <= 0)
+>                     continue;
+>                 long px0 = MAX(vx, (long) floor(fx0)), px1 = MIN(vx + vw, (long) ceil(fx1));
+>                 if (px1 <= px0)
+>                     continue;
+>                 any = YES;
+>                 long in0 = MAX(px0, (long) ceil(fx0)), in1 = MIN(px1, (long) floor(fx1));
+>                 unsigned full = (unsigned) lround(cy * 255);
+>                 if (in1 > in0) {
+>                     for (long x = in0; x < in1; x++)
+>                         if (coverage[x - vx] < full) coverage[x - vx] = (uint8_t) full;
+>                 }
+>                 for (long x = px0; x < px1; x++) {
+>                     if (x >= in0 && x < in1)
+>                         continue;
+>                     double cx = MIN((double) x + 1, fx1) - MAX((double) x, fx0);
+>                     if (cx <= 0)
+>                         continue;
+>                     unsigned c = (unsigned) lround(cx * cy * 255);
+>                     if (coverage[x - vx] < c) coverage[x - vx] = (uint8_t) c;
+>                 }
+>             }
+>             if (!any) {
+>                 memset(line, 0, (size_t) vw);
+>                 continue;
+>             }
+>             for (long x = 0; x < vw; x++) {
+>                 unsigned c = coverage[x];
+>                 if (c == 255)
+>                     continue;
+>                 line[x] = c == 0 ? 0 : (uint8_t) ((line[x] * c + 127) / 255);
+>             }
+>         }
+>         free(coverage);
+>         return YES;
+>     }
+>     for (i = 0; i < count; i++) {
+>         O2Rect r = rects[i];
+402a468,487
+>     // Rectangles one of which holds all of the viewport (AppKit's list of the rectangles being redrawn, under a
+>     // smaller clip of the view): the clip keeps everything that is read, no mask is needed.
+>     {
+>         enum { Max = 64 };
+>         O2Rect rects[Max];
+>         BOOL sameDirection;
+>         NSUInteger count = O2PathGetRectangles(path, rects, Max, &sameDirection);
+>         O2Rect viewport = O2RectMake(self->_vpx, self->_vpy, self->_vpwidth, self->_vpheight);
+>         if (count > 0 && (sameDirection || count == 1) && !evenOdd)
+>             for (NSUInteger i = 0; i < count; i++) {
+>                 O2Rect r = rects[i];
+>                 if (r.size.width < 0) { r.origin.x += r.size.width; r.size.width = -r.size.width; }
+>                 if (r.size.height < 0) { r.origin.y += r.size.height; r.size.height = -r.size.height; }
+>                 if (r.origin.x <= viewport.origin.x && r.origin.y <= viewport.origin.y &&
+>                     r.origin.x + r.size.width >= viewport.origin.x + viewport.size.width &&
+>                     r.origin.y + r.size.height >= viewport.origin.y + viewport.size.height)
+>                     return;
+>             }
+>     }
+> 
+544a630,638
+>     }
+> 
+>     // The viewport all the paths leave first: only that part of the mask is read, so the masks below are made
+>     // for it alone (a large outer clip applied again for each part of a nine-part image cost most of the time).
+>     for (i = 0; i < count; i++) {
+>         O2ClipPhase *phase = [phases objectAtIndex: i];
+>         O2ClipPhaseType type = O2ClipPhasePhaseType(phase);
+>         if (type == O2ClipPhaseNonZeroPath || type == O2ClipPhaseEOPath)
+>             O2ContextClipViewportToPath(self, O2ClipPhaseObject(phase));

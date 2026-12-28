@@ -1,0 +1,86 @@
+--- a/AppKit/NSBrowser.m
++++ b/AppKit/NSBrowser.m
+@@ -16,6 +16,7 @@
+ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
++#include <objc/runtime.h>
+ #import "NSDelegateNotifications.h"
+ #import <AppKit/NSApplication.h>
+ #import <AppKit/NSBrowser.h>
+@@ -799,8 +800,73 @@
+     }
+ }
+ 
+-- (void) setPath: (NSString *) path {
+-    NSUnimplementedMethod();
++// The path separator (documented default "/"), kept with the browser.
++static char NSBrowserPathSeparatorKey;
++
++- (NSString *) pathSeparator {
++    NSString *separator = objc_getAssociatedObject(self, &NSBrowserPathSeparatorKey);
++    return separator != nil ? separator : @"/";
++}
++
++- (void) setPathSeparator: (NSString *) separator {
++    objc_setAssociatedObject(self, &NSBrowserPathSeparatorKey, separator, OBJC_ASSOCIATION_COPY_NONATOMIC);
++}
++
++// Documented: the titles of the selected cells of the columns up to `column`, each preceded by the separator.
++- (NSString *) pathToColumn: (NSInteger) column {
++    NSString *separator = [self pathSeparator];
++    NSMutableString *path = [NSMutableString string];
++    NSInteger count = [NS_EXTRA(NSBrowser, self)->_matrices count];
++    for (NSInteger i = 0; i < column && i < count; i++) {
++        id cell = [[self matrixInColumn: i] selectedCell];
++        if (cell == nil)
++            break;
++        [path appendString: separator];
++        [path appendString: [cell stringValue] ?: @""];
++    }
++    return [path length] > 0 ? path : separator;
++}
++
++- (NSString *) path {
++    return [self pathToColumn: [NS_EXTRA(NSBrowser, self)->_matrices count]];
++}
++
++// Documented: selects, column by column from the first, the cell whose title is the next component of the path,
++// loading the column after each selected branch; returns NO when a component is not found (the columns up to it stay
++// selected). A path that starts with the separator starts at column 0, otherwise after the last selected column.
++- (BOOL) _setPath: (NSString *) path {
++    NSString *separator = [self pathSeparator];
++    NSArray *components = [path componentsSeparatedByString: separator];
++    NSInteger column = 0;
++    if (![path hasPrefix: separator]) {
++        column = [self selectedColumn] + 1;
++        if (column < 0)
++            column = 0;
++    }
++    if (column == 0)
++        [self loadColumnZero];
++    for (NSString *component in components) {
++        if ([component length] == 0)
++            continue;
++        if (column >= (NSInteger) [NS_EXTRA(NSBrowser, self)->_matrices count])
++            [self reloadColumn: column];
++        NSMatrix *matrix = [self matrixInColumn: column];
++        NSInteger found = -1;
++        for (NSInteger row = 0; row < [matrix numberOfRows]; row++)
++            if ([[[matrix cellAtRow: row column: 0] stringValue] isEqualToString: component]) {
++                found = row;
++                break;
++            }
++        if (found < 0)
++            return NO;
++        [self selectRow: found inColumn: column];
++        column++;
++    }
++    return YES;
++}
++
++- (BOOL) setPath: (NSString *) path {
++    return [self _setPath: path];
+ }
+ 
+ - (BOOL) sendAction {

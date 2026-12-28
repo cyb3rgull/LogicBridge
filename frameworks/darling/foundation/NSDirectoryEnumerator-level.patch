@@ -1,0 +1,75 @@
+--- a/NSDirectoryEnumerator.h
++++ b/NSDirectoryEnumerator.h
+@@ -39,6 +39,8 @@
+     BOOL shouldContinue;
+     NSURL *_pendingErrorURL;
+     NSError *_pendingError;
++    NSUInteger _rootDepth;
++    NSURL *_currentURL;
+ }
+ 
+ @property (copy) BOOL (^errorHandler)(NSURL *url, NSError *error);
+--- a/NSDirectoryEnumerator.m
++++ b/NSDirectoryEnumerator.m
+@@ -252,7 +252,9 @@
+             @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"URL is nil" userInfo:nil];
+         }
+ 
+-        _enumerator = CFURLEnumeratorCreateForDirectoryURL(kCFAllocatorDefault, (CFURLRef)[url standardizedURL], CFURLEnumeratorOptionsFromNSDirectoryEnumeration(options), (CFArrayRef)properties);
++        NSURL *root = [url standardizedURL];
++        _rootDepth = [[[root absoluteURL] path] pathComponents].count;
++        _enumerator = CFURLEnumeratorCreateForDirectoryURL(kCFAllocatorDefault, (CFURLRef)root, CFURLEnumeratorOptionsFromNSDirectoryEnumeration(options), (CFArrayRef)properties);
+         self.errorHandler = handler;
+         shouldContinue = YES;
+         if (_enumerator == NULL)
+@@ -292,6 +294,7 @@
+ self.errorHandler = nil;
+ #endif /* __BLOCKS__ */
+ 
++    [_currentURL release];
+     [_pendingErrorURL release];
+     [_pendingError release];
+     [super dealloc];
+@@ -309,7 +312,12 @@
+ 
+ - (NSUInteger)level
+ {
+-    return (NSUInteger)CFURLEnumeratorGetDescendentLevel(_enumerator);
++    // A recursive CF enumerator pushes a directory before returning its URL.
++    // The traversal stack thus describes the next item, not the current one.
++    // Use the returned URL only when a caller asks for its level.
++    if (!_currentURL) return 0;
++    NSUInteger depth = [[[_currentURL absoluteURL] path] pathComponents].count;
++    return depth > _rootDepth ? depth - _rootDepth : 0;
+ }
+ 
+ - (void)skipDescendants
+@@ -338,6 +346,8 @@
+ 
+ - (id)nextObject
+ {
++    [_currentURL release];
++    _currentURL = nil;
+     while (shouldContinue)
+     {
+         if (_pendingError != nil)
+@@ -361,7 +371,8 @@
+         CFURLEnumeratorResult result = CFURLEnumeratorGetNextURL(_enumerator, &url, &error);
+         if (result == kCFURLEnumeratorSuccess || result == kCFURLEnumeratorDirectoryPostOrderSuccess)
+         {
+-            return [[(NSURL *)url retain] autorelease];
++            _currentURL = [(NSURL *)url retain];
++            return [[_currentURL retain] autorelease];
+         }
+         if (result == kCFURLEnumeratorError)
+         {
+@@ -377,7 +388,8 @@
+                 // error is reported on the next call, as macOS does.
+                 _pendingErrorURL = [errorURL retain];
+                 _pendingError = [nsError retain];
+-                return [[errorURL retain] autorelease];
++                _currentURL = [errorURL retain];
++                return [[_currentURL retain] autorelease];
+             }
+             [self _reportError:nsError forURL:nil];
+             continue;

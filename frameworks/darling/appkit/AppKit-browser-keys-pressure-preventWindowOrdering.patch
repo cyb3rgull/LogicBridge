@@ -1,0 +1,89 @@
+--- a/NSBrowser.m
++++ NSBrowser.m
+@@ -1290,9 +1290,20 @@
+     // do nothing, but override NSControl's implementation
+ }
+ 
++// The browser moves its selection with the arrow keys (when it accepts them); every other key goes on along the
++// responder chain, as in AppKit, so that the window and the application see the keys a browser has no use for
++// (Logic Pro's key commands, such as the space bar for play, while its library browser is the first responder).
+ - (void) keyDown: (NSEvent *) event {
+-    if (NS_EXTRA(NSBrowser, self)->_acceptsArrowKeys == YES)
+-        [self interpretKeyEvents: [NSArray arrayWithObject: event]];
++    NSString *characters = [event charactersIgnoringModifiers];
++    if (NS_EXTRA(NSBrowser, self)->_acceptsArrowKeys == YES && [characters length] == 1) {
++        unichar c = [characters characterAtIndex: 0];
++        if (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey || c == NSLeftArrowFunctionKey ||
++            c == NSRightArrowFunctionKey) {
++            [self interpretKeyEvents: [NSArray arrayWithObject: event]];
++            return;
++        }
++    }
++    [super keyDown: event];
+ }
+ 
+ //  up arrow
+--- a/NSView.m
++++ NSView.m
+@@ -3729,6 +3729,18 @@
+     //   NSUnimplementedMethod();
+ }
+ 
++// The view's Force Touch configuration. Kept as an associated object (no ivar, so the class layout of NSView is
++// unchanged); AppKit sets it as the system configuration while a press in the view is tracked, which needs pressure
++// input this platform does not have.
++static char NSViewPressureConfigurationKey;
++- (NSPressureConfiguration *) pressureConfiguration {
++    return objc_getAssociatedObject(self, &NSViewPressureConfigurationKey);
++}
++
++- (void) setPressureConfiguration: (NSPressureConfiguration *) configuration {
++    objc_setAssociatedObject(self, &NSViewPressureConfigurationKey, configuration, OBJC_ASSOCIATION_RETAIN);
++}
++
+ - (NSArray *) contentFilters {
+     return NS_EXTRA(NSView, self)->_contentFilters;
+ }
+--- a/NSView.h
++++ include/AppKit/NSView.h
+@@ -101,6 +101,8 @@
+ // Legacy ObjC ABI (i386): instance size must stay 0x50, Apple's; the ivars
+ // before the extras sit at Apple's offsets. Add new state to the extra
+ // struct, never as an ivar.
++@class NSPressureConfiguration;
++
+ @interface NSView : NSResponder <NSAnimatablePropertyContainer, NSUserInterfaceItemIdentification, NSAppearanceCustomization, NSDraggingDestination> {
+     NSRect _frame;
+     NSRect _bounds;
+@@ -459,6 +461,9 @@
+ 
+ @property(nonatomic, copy) NSArray<__kindof CIFilter *> *backgroundFilters;
+ @property(nonatomic, copy) NSArray<__kindof CIFilter *> *contentFilters;
++// Force Touch configuration for this view (macOS 10.11). There is no Force Touch input on Windows, so it is kept
++// for the application but no pressure stages are ever reported.
++@property(nullable, retain) NSPressureConfiguration *pressureConfiguration;
+ @property(nullable, nonatomic, retain) CIFilter *compositingFilter;
+ @property(nullable, nonatomic, retain) NSShadow *shadow;
+ 
+--- a/NSApplication.m
++++ NSApplication.m
+@@ -1499,8 +1499,18 @@
+ - (void) _addDebugMenuIfNeeded {
+ }
+ 
++// The left mouse-down whose window ordering the application suppressed (event number; -1: none).
++static NSInteger s_preventWindowOrderingEventNumber = -1;
++
++// Suppresses the ordering of the window that the current left mouse-down would bring forward (a drag source calls it
++// in -mouseDown: so that dragging out of an inactive window leaves it behind). On macOS the window server orders the
++// window at the mouse-up unless this was called. Here the host window system activates and raises a window when the
++// press arrives, before AppKit sees the event; what remains for AppKit is not to order the window itself for this
++// press, which -[NSWindow sendEvent:] never does. The request is recorded for the press it belongs to.
+ - (void) preventWindowOrdering {
+-    NSUnimplementedMethod();
++    NSEvent *event = [self currentEvent];
++    if ([event type] == NSLeftMouseDown)
++        s_preventWindowOrderingEventNumber = [event eventNumber];
+ }
+ 
+ // The delegate is an observer of the application's notifications for the methods it implements.

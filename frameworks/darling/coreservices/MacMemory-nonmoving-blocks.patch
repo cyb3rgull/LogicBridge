@@ -1,0 +1,90 @@
+--- a/CarbonCore/MacMemory.cpp
++++ b/CarbonCore/MacMemory.cpp
+@@ -214,7 +214,8 @@
+ 		setMemErr(memSCErr);
+ 		return nullptr;
+ 	}
+-	Ptr p = (Ptr) malloc(len ? len : 1);
++	// malloc_good_size: the room macOS's allocator would give the block, which SetPtrSize may grow into
++	Ptr p = (Ptr) malloc(malloc_good_size(len ? len : 1));
+ 	recordBlockSize(p, len);
+ 	setMemErr(p ? noErr : memFullErr);
+ 	return p;
+@@ -227,7 +228,7 @@
+ 		setMemErr(memSCErr);
+ 		return nullptr;
+ 	}
+-	Ptr p = (Ptr) calloc(1, len ? len : 1);
++	Ptr p = (Ptr) calloc(1, malloc_good_size(len ? len : 1));
+ 	recordBlockSize(p, len);
+ 	setMemErr(p ? noErr : memFullErr);
+ 	return p;
+@@ -431,19 +432,35 @@
+ 	return allocated;
+ }
+ 
++// A pointer block never moves (Inside Macintosh: Memory, "nonrelocatable blocks"): SetPtrSize changes only the size
++// recorded for it, within the room the allocator gave the block, and fails with memFullErr beyond that. The first
++// version shrank with realloc(), which on this platform may move the block; the caller's pointer then named freed
++// memory and GetPtrSize() said 0 (Logic Pro: "Invalid Sequence (1) size=0").
+ void SetPtrSize(Ptr ptr, long newSize)
+ {
+-	if (newSize < GetPtrSize(ptr))
++	if (!ptr)
+ 	{
+-		realloc(ptr, newSize); // Let's hope this never changes the ptr, but the whole SetPtrSize() call is idiotic
+-		recordBlockSize(ptr, newSize);
+-		setMemErr(noErr);
++		setMemErr(nilHandleErr);
++		return;
+ 	}
+-	else
++	if (newSize < 0)
++	{
++		setMemErr(memSCErr);
++		return;
++	}
++	const long room = (long) malloc_size(ptr);
++	if (room <= 0)
++	{
++		setMemErr(memWZErr);
++		return;
++	}
++	if (newSize > room)
+ 	{
+-		// This is not possible with a non-relocatable block
+ 		setMemErr(memFullErr);
++		return;
+ 	}
++	recordBlockSize(ptr, newSize);
++	setMemErr(noErr);
+ }
+ 
+ // QUIRK: SetHandleSize on an empty handle fails with nilHandleErr and leaves the handle empty
+@@ -463,6 +480,26 @@
+ 		return;
+ 	}
+ 	Ptr old = *h;
++	// A locked handle's block does not move (Inside Macintosh: Memory, HLock): its size changes within the room
++	// the block has, beyond that the call fails with memFullErr. realloc() could move it and leave the pointers the
++	// caller took after HLock naming freed memory.
++	bool locked = false;
++	{
++		std::lock_guard<std::mutex> guard(g_handlesMutex);
++		auto it = handleFlags().find(h);
++		locked = it != handleFlags().end() && (it->second & kHandleLockedBit);
++	}
++	if (locked)
++	{
++		if (newSize > (long) malloc_size(old))
++		{
++			setMemErr(memFullErr);
++			return;
++		}
++		recordBlockSize(old, newSize);
++		setMemErr(noErr);
++		return;
++	}
+ 	Ptr block = (Ptr) realloc(old, newSize ? newSize : 1);
+ 	if (!block)
+ 	{

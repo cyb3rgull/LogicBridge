@@ -1,0 +1,105 @@
+--- a/NSKeyedUnarchiver.m
++++ b/darling-foundation/src/NSKeyedUnarchiver.m
+@@ -605,6 +605,19 @@
+     return nil;
+ }
+ 
++// LogicBridge diagnostic (LB_TRACE_UNARCHIVE): why an archived object could not be read, with the object itself.
++static void _lbUnarchiveFailure(NSKeyedUnarchiver *unarchiver, const char *stage, uint64_t offset)
++{
++    if (getenv("LB_TRACE_UNARCHIVE") == NULL) return;
++    CFPropertyListRef object = NULL;
++    NSString *text = nil;
++    if (__CFBinaryPlistCreateObject((const uint8_t *)unarchiver->_bytes, unarchiver->_len, offset, &unarchiver->_offsetData->trailer, NULL, 0, unarchiver->_reservedDictionary, &object) && object != NULL)
++        text = [(id)object description];
++    if ([text length] > 400) text = [text substringToIndex:400];
++    fprintf(stderr, "LB_UNARCHIVE failed at %s: %s\n", stage, text ? [[text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String] : "(unreadable)");
++    if (object != NULL) CFRelease(object);
++}
++
+ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NSString *key) NS_RETURNS_RETAINED
+ {
+     uint64_t voffset = unarchiver->_offsetData->valueOffset;
+@@ -673,26 +686,31 @@
+         else if (markerTag != kCFBinaryPlistMarkerDict)
+         {
+             RELEASE_LOG("Unimplemented marker 0x%x", markerTag);  // TODO https://code.google.com/p/apportable/issues/detail?id=153 
++            _lbUnarchiveFailure(unarchiver, "marker", nestOffset);
+             return nil;
+         }
+         uint64_t doffset;
+         if (!_getOffsetForNestedValueWrap(unarchiver, @"$class", nestOffset, &doffset))
+         {
++            _lbUnarchiveFailure(unarchiver, "no $class", nestOffset);
+             return nil;
+         }
+         NSUInteger uid2;
+         if (!_getUIDFromData((uint8_t *)(unarchiver->_bytes + doffset), &uid2))
+         {
++            _lbUnarchiveFailure(unarchiver, "$class is not a UID", nestOffset);
+             return nil;
+         }
+         uint64_t classOffset;
+         if (!__CFBinaryPlistGetOffsetForValueFromArray2((const uint8_t *)unarchiver->_bytes, unarchiver->_len, voffset, &unarchiver->_offsetData->trailer, uid2, &classOffset, unarchiver->_reservedDictionary))
+         {
++            _lbUnarchiveFailure(unarchiver, "class object", nestOffset);
+             return nil;
+         }
+         uint64_t voffset2;
+         if (!_getOffsetForNestedValueWrap(unarchiver, @"$classname", classOffset, &voffset2))
+         {
++            _lbUnarchiveFailure(unarchiver, "no $classname", classOffset);
+             return nil;
+         }
+ 
+@@ -706,10 +724,11 @@
+         {
+             #warning TODO Unimplemented $classhints https://code.google.com/p/apportable/issues/detail?id=153
+         }
+-        if (!_getOffsetForNestedValueWrap(unarchiver, @"$classes", classOffset, &unused))
+-        {
+-            return nil;
+-        }
++        // LogicBridge: a class record without "$classes" (the superclass chain, used only to find a substitute when the
++        // named class is missing) is not an error: archives written by other tools than NSKeyedArchiver carry only
++        // "$classname" (seen: WsPluginIdentity in Logic Pro 12's channel-strip patches), and the class is looked up by
++        // that name alone below. INFERRED from such archives loading on macOS; not verified by a black-box test.
++        (void)_getOffsetForNestedValueWrap(unarchiver, @"$classes", classOffset, &unused);
+         Class class = [unarchiver classForClassName:className];
+         if (class == nil)
+         {
+@@ -722,6 +741,7 @@
+         if (class == nil)
+         {
+             NSLog(@"Failed to decode an instance of class %@: class not found", className);
++            fprintf(stderr, "LB_UNARCHIVE class not found: %s\n", [[(id)className description] UTF8String]);
+             return nil;
+         }
+ #warning TODO implement classNameAllowed https://code.google.com/p/apportable/issues/detail?id=153
+@@ -781,6 +801,9 @@
+             CFDictionarySetValue(unarchiver->_refObjMap, (const void *)uid1, instance);
+         }
+ 
++        // LogicBridge diagnostic: a class whose -initWithCoder: answered nil
++        if (instance == nil && getenv("LB_TRACE_UNARCHIVE") != NULL)
++            fprintf(stderr, "LB_UNARCHIVE -[%s initWithCoder:] answered nil\n", class_getName(class));
+         unarchiver->_offsetData->offset = pushOldOffset; // pop it back to handle multiple nested objects
+ 
+         CFDictionaryRemoveValue(unarchiver->_tmpRefObjMap, (const void *)uid1);
+@@ -1992,6 +2015,16 @@
+         }
+         if (error)
+         {
++            // LogicBridge diagnostic: what the element that could not be decoded is in the archive
++            if (getenv("LB_TRACE_UNARCHIVE") != NULL)
++            {
++                uint8_t refMarker = offset2 < _len ? ((const uint8_t *)_bytes)[offset2] : 0xff;
++                uint64_t target = 0; uint8_t targetMarker = 0xff;
++                if (__CFBinaryPlistGetOffsetForValueFromArray2((const uint8_t *)_bytes, _len, _offsetData->valueOffset, &_offsetData->trailer, uid1, &target, _reservedDictionary) && target < _len)
++                    targetMarker = ((const uint8_t *)_bytes)[target];
++                fprintf(stderr, "LB_UNARCHIVE key %s element %d of %d: reference marker 0x%02x uid %lu target marker 0x%02x\n", [[key description] UTF8String], i, elementCount,
++                        refMarker, (unsigned long)uid1, targetMarker);
++            }
+             errorIndex = i;
+             len = i;
+             break;

@@ -1,0 +1,46 @@
+--- a/AppKit/NSMenu.subproj/NSMenu.m
++++ b/AppKit/NSMenu.subproj/NSMenu.m
+@@ -187,6 +187,8 @@
+     CFDictionarySetValue(presentingViews, menu, view);
+ }
+ 
++NSMenuItem *(*LBNativeTrackContextMenu)(NSMenu *menu, NSWindow *window) = NULL;
++
+ + (void) popUpContextMenu: (NSMenu *) menu
+                 withEvent: (NSEvent *) event
+                   forView: (NSView *) view
+@@ -197,13 +199,24 @@
+     if ([[menu itemArray] count] > 0) {
+         NSPoint point = [event locationInWindow];
+         NSWindow *window = [event window];
++        NSMenuItem *item = nil;
++        // LogicBridge: the platform may track contextual menus itself (native Win32 pop-up menus); NSNull from it
++        // means "not here", and the menu window below is used.
++        id native = LBNativeTrackContextMenu != NULL ? (id) [NSNull null] : nil;
++        if (LBNativeTrackContextMenu != NULL) {
++            [view willOpenMenu: menu withEvent: event];
++            native = LBNativeTrackContextMenu(menu, window);
++            if (native != (id) [NSNull null])
++                item = native;
++        }
++        if (LBNativeTrackContextMenu == NULL || native == (id) [NSNull null]) {
+         NSMenuWindow *menuWindow = [[NSMenuWindow alloc] initWithMenu: menu];
+         NSMenuView *menuView = [menuWindow menuView];
+-        NSMenuItem *item;
+ 
+         // The view whose contextual menu this is gets told when it opens and
+         // when it has closed, before the chosen item's action is sent.
+-        [view willOpenMenu: menu withEvent: event];
++        if (LBNativeTrackContextMenu == NULL)
++            [view willOpenMenu: menu withEvent: event];
+ 
+         [menuWindow setReleasedWhenClosed: YES];
+         [menuWindow setFrameTopLeftPoint: [window convertBaseToScreen: point]];
+@@ -213,6 +226,7 @@
+         item = [menuView trackForEvent: event];
+ 
+         [menuWindow close];
++        }
+         setPresentingView(menu, nil);
+ 
+         [view didCloseMenu: menu withEvent: event];

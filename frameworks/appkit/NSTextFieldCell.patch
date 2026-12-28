@@ -1,0 +1,190 @@
+--- a/NSTextFieldCell.m
++++ b/NSTextFieldCell.m
+@@ -36,6 +36,15 @@
+ // NSActionCell's private flush of the field editor into the cell.
+ @interface NSActionCell (NSTextFieldCellEditing)
+ - (void) _validateEditing;
++@end
++
++@interface NSCell (LBCellExtraPrivate)
++- (void) _setVerticallyCentered: (BOOL) flag;
++- (BOOL) _verticallyCentered;
++@end
++
++@interface NSGraphicsStyle (LBFluent)
++- (BOOL) _lbFluent;
+ @end
+ 
+ @implementation NSTextFieldCell
+@@ -173,6 +182,8 @@
+ 
+     cell->_backgroundColor = [_backgroundColor copy];
+     cell->_textColor = [_textColor copy];
++    if ([self _verticallyCentered])
++        [cell _setVerticallyCentered: YES];
+ 
+     return cell;
+ }
+@@ -254,6 +265,8 @@
+             break;
+ 
+         case NSTextFieldRoundedBezel:;
++            // The text lies in the bezel, which is not as tall as a taller frame. (The search field of Logic's Plug-in Manager.)
++            rect = [self _aquaRoundedBezelRectForFrame: rect inView: [self controlView]];
+             CGFloat radius = rect.size.height / 2;
+             rect = NSInsetRect(rect, radius, 3);
+             break;
+@@ -262,6 +275,15 @@
+         rect = NSInsetRect(rect, 2, 2);
+     else
+         rect = NSInsetRect(rect, 2, 0);
++
++    // LogicBridge (R562): a cell that was told to centre its text vertically does (the names in Logic's inspectors stood above their values).
++    if ([self _verticallyCentered] && ![self isBezeled]) {
++        CGFloat text = [[NSStringDrawer sharedStringDrawer] sizeOfAttributedString: [self attributedStringValue] inSize: NSZeroSize].height;
++        if (text > 0 && text < rect.size.height) {
++            rect.origin.y += floor((rect.size.height - text) / 2);
++            rect.size.height = text;
++        }
++    }
+ 
+     return rect;
+ }
+@@ -338,6 +360,10 @@
+             [attributes setObject: font forKey: NSFontAttributeName];
+ 
+         if ([self isEnabled]) {
++            // Without a colour of its own the cell has the one of the controls (Logic takes the colour of the headlines in a plug-in's
++            // "Controls" from a catalog that has none).
++            if (textColor == nil)
++                textColor = [NSColor controlTextColor];
+             if (textColor != nil)
+                 [attributes setObject: textColor
+                                forKey: NSForegroundColorAttributeName];
+@@ -485,22 +511,124 @@
+                     length: length];
+ }
+ 
++// LogicBridge (R562): in dialogs a key equivalent is written as Windows writes it: "Ctrl+Alt+Space" for the signs of the Mac keys. A text is one
++// when it is made of signs for modifiers with one key after them, or is the sign of a key alone.
++// (R567) The keys by the names Windows gives them in the language the application runs in; a language without names of its own keeps the English ones.
++__attribute__((visibility("hidden"))) NSString *LBKeyWord(NSString *english) {
++    static NSDictionary *names = nil;
++    static BOOL asked = NO;
++    if (!asked) {
++        asked = YES;
++        static const char *const words[][5] = { // English, German, French, Spanish, Italian
++            {"Ctrl+", "Strg+", "Ctrl+", "Ctrl+", "Ctrl+"}, {"Shift+", "Umschalt+", "Maj+", "May\u00fas+", "Maiusc+"},
++            {"Space", "Leertaste", "Espace", "Espacio", "Spazio"}, {"Backspace", "R\u00fccktaste", "Ret. arr", "Retroceso", "Backspace"},
++            {"Del", "Entf", "Suppr", "Supr", "Canc"}, {"Delete", "Entf", "Suppr", "Supr", "Canc"}, {"Esc", "Esc", "\u00c9chap", "Esc", "Esc"},
++            {"Enter", "Eingabe", "Entr\u00e9e", "Entrar", "Invio"}, {"Return", "Eingabe", "Entr\u00e9e", "Entrar", "Invio"}, {"Num Enter", "Num Eingabe", "Entr\u00e9e num", "Entrar num", "Invio num"},
++            {"Page Up", "Bild auf", "Page pr\u00e9c", "Re P\u00e1g", "PagSu"}, {"PgUp", "Bild auf", "Page pr\u00e9c", "Re P\u00e1g", "PagSu"},
++            {"Page Down", "Bild ab", "Page suiv", "Av P\u00e1g", "PagGi\u00f9"}, {"PgDn", "Bild ab", "Page suiv", "Av P\u00e1g", "PagGi\u00f9"},
++            {"Home", "Pos1", "D\u00e9but", "Inicio", "Inizio"}, {"End", "Ende", "Fin", "Fin", "Fine"},
++            {"Left", "Links", "Gauche", "Izquierda", "Sinistra"}, {"Right", "Rechts", "Droite", "Derecha", "Destra"}, {"Up", "Auf", "Haut", "Arriba", "Su"}, {"Down", "Ab", "Bas", "Abajo", "Gi\u00f9"}};
++        NSArray *running = [[NSBundle mainBundle] preferredLocalizations];
++        NSString *language = [running count] > 0 ? [running objectAtIndex: 0] : @"en";
++        int column = [language hasPrefix: @"de"] ? 1 : [language hasPrefix: @"fr"] ? 2 : [language hasPrefix: @"es"] ? 3 : [language hasPrefix: @"it"] ? 4 : 0;
++        if (column > 0) {
++            NSMutableDictionary *all = [[NSMutableDictionary alloc] init];
++            for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
++                [all setObject: [NSString stringWithUTF8String: words[i][column]] forKey: [NSString stringWithUTF8String: words[i][0]]];
++            names = all;
++        }
++    }
++    return [names objectForKey: english] ?: english;
++}
++
++static NSAttributedString *LBWindowsKeys(NSAttributedString *value) {
++    NSString *text = [value string];
++    NSUInteger length = [text length], i = 0;
++    if (length == 0 || length > 8)
++        return value;
++    // (a digit in the picture of a key, for the function keys: the fonts here have no such picture for all of them)
++    if ([text characterAtIndex: length - 1] == 0x20E3) {
++        NSString *plain = [[text stringByReplacingOccurrencesOfString: @"\u20E3" withString: @""] stringByReplacingOccurrencesOfString: @"\uFE0F" withString: @""];
++        return [plain length] == 0 ? value : [[[NSAttributedString alloc] initWithString: plain attributes: [value attributesAtIndex: 0 effectiveRange: NULL]] autorelease];
++    }
++    BOOL control = NO, option = NO, shift = NO, command = NO;
++    for (; i < length; i++) {
++        unichar c = [text characterAtIndex: i];
++        if (c == 0x2303) control = YES;
++        else if (c == 0x2325) option = YES;
++        else if (c == 0x21E7) shift = YES;
++        else if (c == 0x2318) command = YES;
++        else break;
++    }
++    if (i == length || (i > 0 && length - i > 3))
++        return value;
++    static const struct { unichar sign; NSString *name; } keys[] = {
++        {0x02FD, @"Space"}, {0x2423, @"Space"}, {0x232B, @"Backspace"}, {0x2326, @"Del"}, {0x238B, @"Esc"}, {0x21E5, @"Tab"}, {0x21E4, @"Tab"}, {0x21A9, @"Enter"}, {0x21B5, @"Enter"},
++        {0x2324, @"Num Enter"}, {0x2305, @"Num Enter"}, {0x21DE, @"Page Up"}, {0x21DF, @"Page Down"}, {0x2196, @"Home"}, {0x2198, @"End"}, {0x2190, @"Left"}, {0x2191, @"Up"}, {0x2192, @"Right"}, {0x2193, @"Down"}};
++    NSString *key = nil;
++    if (length - i == 1)
++        for (size_t k = 0; k < sizeof keys / sizeof keys[0]; k++)
++            if (keys[k].sign == [text characterAtIndex: i])
++                key = keys[k].name;
++    if (i == 0 && (key == nil || ([text characterAtIndex: 0] >= 0x2190 && [text characterAtIndex: 0] <= 0x2193)))
++        return value;
++    NSMutableString *name = [NSMutableString string];
++    if (control) [name appendString: @"Win+"];
++    if (command) [name appendString: LBKeyWord(@"Ctrl+")];
++    if (option) [name appendString: @"Alt+"];
++    if (shift) [name appendString: LBKeyWord(@"Shift+")];
++    [name appendString: key != nil ? LBKeyWord(key) : [text substringFromIndex: i]];
++    return [[[NSAttributedString alloc] initWithString: name attributes: [value attributesAtIndex: length - 1 effectiveRange: NULL]] autorelease];
++}
++
+ - (void) drawInteriorWithFrame: (NSRect) frame inView: (NSView *) control {
++    // While its text is edited the field editor shows it (both did: a "1" beside the "1" in Logic's "Repeat Regions"); the placeholder stays the cell's.
++    if ([control respondsToSelector: @selector(currentEditor)] && [(id) control cell] == self && [[(NSText *) [(id) control currentEditor] string] length] > 0)
++        return;
++
+     NSRect titleRect = [self titleRectForBounds: frame];
+ 
+     NSAttributedString *drawValue = [self attributedStringValue];
++    if ([[control graphicsStyle] _lbFluent])
++        drawValue = LBWindowsKeys(drawValue);
+ 
+     if ([drawValue length] == 0 && [NS_EXTRA(NSTextFieldCell, self)->_placeholder length] > 0) {
+         if ([NS_EXTRA(NSTextFieldCell, self)->_placeholder isKindOfClass: [NSAttributedString class]])
+             drawValue = NS_EXTRA(NSTextFieldCell, self)->_placeholder;
+         else if ([NS_EXTRA(NSTextFieldCell, self)->_placeholder isKindOfClass: [NSString class]]) {
++            // (An empty text has no attributes to copy: the placeholder was drawn in another font than the field's.)
++            NSMutableParagraphStyle *style = [[[NSParagraphStyle defaultParagraphStyle] mutableCopy] autorelease];
++            [style setLineBreakMode: [self lineBreakMode]];
++            [style setAlignment: [self alignment]];
+             NSMutableAttributedString *placeString =
+-                    [[drawValue mutableCopy] autorelease];
+-            [[placeString mutableString] setString: NS_EXTRA(NSTextFieldCell, self)->_placeholder];
++                    [[[NSMutableAttributedString alloc] initWithString: NS_EXTRA(NSTextFieldCell, self)->_placeholder
++                                                            attributes: [NSDictionary dictionaryWithObject: style forKey: NSParagraphStyleAttributeName]] autorelease];
++            if ([self font] != nil)
++                [placeString addAttribute: NSFontAttributeName value: [self font] range: NSMakeRange(0, [placeString length])];
+             [placeString addAttribute: NSForegroundColorAttributeName
+                                 value: [NSColor placeholderTextColor]
+                                 range: NSMakeRange(0, [placeString length])];
+             drawValue = placeString;
++        }
++    }
++    // One line stands where the cell's own font puts it, also when another font shows a symbol of it: that one's line may be taller, and the symbol was
++    // cut at the lower edge (the sign for the space bar in the key commands).
++    if (![self wraps] && [self font] != nil) {
++        NSString *text = [drawValue string];
++        NSUInteger length = [text length];
++        BOOL odd = NO;
++        for (NSUInteger i = 0; i < length && i < 64 && !odd; i++) {
++            unichar c = [text characterAtIndex: i];
++            odd = c >= 0x2B0 && (c < 0x2000 || c > 0x2027);
++        }
++        if (odd) {
++            NSString *plain = @"x";
++            CGFloat usual = [plain sizeWithAttributes: [NSDictionary dictionaryWithObject: [self font] forKey: NSFontAttributeName]].height, more = [drawValue size].height - usual;
++            if (more > 0 && more < usual / 2) {
++                titleRect.size.height += more;
++                if ([[NSGraphicsContext currentContext] isFlipped])
++                    titleRect.origin.y -= more;
++            }
+         }
+     }
+     NSInteger maximumLines = NS_EXTRA(NSTextFieldCell, self)->_maximumNumberOfLines;

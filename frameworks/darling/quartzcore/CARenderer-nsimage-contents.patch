@@ -1,0 +1,24 @@
+--- a/CARenderer.m
++++ QuartzCore/CARenderer.m
+@@ -1,4 +1,5 @@
+ #define GL_GLEXT_PROTOTYPES 1
++#import <objc/message.h>
+ #import <CoreVideo/CoreVideo.h>
+ #import <IOSurface/IOSurface.h>
+ #import <Onyx2D/O2Color.h>
+@@ -1986,6 +1987,15 @@
+ 
+         CGRect rect = local;
+         id contents = [layer _contentsForRendering: &rect];
++        // LogicBridge: an NSImage is valid layer contents on macOS. It is drawn as the bitmap AppKit makes of it for
++        // the layer's rectangle (asked by selector: QuartzCore does not link AppKit).
++        if (contents != nil && !isCGImage(contents) && [contents respondsToSelector: @selector(CGImageForProposedRect:context:hints:)]) {
++            CGRect proposed = rect;
++            CGImageRef made = ((CGImageRef (*)(id, SEL, CGRect *, id, id)) objc_msgSend)(
++                contents, @selector(CGImageForProposedRect:context:hints:), &proposed, nil, nil);
++            if (made != NULL)
++                contents = (id) made;
++        }
+         if (contents != nil && isCGImage(contents)) {
+             CGImageRef image = (CGImageRef) contents;
+             size_t pixelsWide = CGImageGetWidth(image), pixelsHigh = CGImageGetHeight(image);

@@ -1,0 +1,117 @@
+--- a/NSCell.m
++++ AppKit/NSCell.m
+@@ -1543,12 +1543,70 @@
+ 
+ @end
+ 
++// LogicBridge: NSDrawThreePartImage / NSDrawNinePartImage (these were unimplemented; Logic Pro draws its buttons, fields
++// and displays with them from the parts of its "UI catalog" images). Caps and corners keep their natural size along the
++// direction(s) in which the picture stretches; fills are tiled there, as documented ("the center fill is tiled"); across
++// that direction every part takes the frame's extent. `flipped` says that the current context is flipped: the parts are
++// drawn upright and the start cap / top row is at the visual top.
++static void LBDrawPart(NSImage *image, NSRect rect, NSCompositingOperation operation, CGFloat alpha, BOOL flipped) {
++    if (image == nil || rect.size.width <= 0 || rect.size.height <= 0)
++        return;
++    [image drawInRect: rect fromRect: NSZeroRect operation: operation fraction: alpha respectFlipped: flipped hints: nil];
++}
++
++// Tiles `image` over `rect`: along x and/or y at its natural size (the last tile is cut), stretched in the other direction.
++static void LBTilePart(NSImage *image, NSRect rect, BOOL tileX, BOOL tileY, NSCompositingOperation operation, CGFloat alpha,
++                       BOOL flipped) {
++    if (image == nil || rect.size.width <= 0 || rect.size.height <= 0)
++        return;
++    NSSize size = [image size];
++    CGFloat stepX = tileX && size.width >= 1 ? size.width : rect.size.width;
++    CGFloat stepY = tileY && size.height >= 1 ? size.height : rect.size.height;
++    // A fill of one point (the usual case) tiles to a plain stretch: one draw instead of one per point.
++    if (tileX && size.width <= 1) stepX = rect.size.width;
++    if (tileY && size.height <= 1) stepY = rect.size.height;
++    if (stepX >= rect.size.width && stepY >= rect.size.height) {
++        LBDrawPart(image, rect, operation, alpha, flipped);
++        return;
++    }
++    [NSGraphicsContext saveGraphicsState];
++    NSRectClip(rect);
++    for (CGFloat y = 0; y < rect.size.height; y += stepY)
++        for (CGFloat x = 0; x < rect.size.width; x += stepX)
++            LBDrawPart(image, NSMakeRect(rect.origin.x + x, rect.origin.y + y, stepX, stepY), operation, alpha, flipped);
++    [NSGraphicsContext restoreGraphicsState];
++}
++
+ void NSDrawThreePartImage(NSRect frame, NSImage *startCap, NSImage *centerFill,
+                           NSImage *endCap, BOOL vertical,
+                           NSCompositingOperation operation, CGFloat alpha,
+                           BOOL flipped)
+ {
+-    NSUnimplementedFunction();
++    if (frame.size.width <= 0 || frame.size.height <= 0)
++        return;
++    CGFloat length = vertical ? frame.size.height : frame.size.width;
++    CGFloat start = startCap != nil ? (vertical ? [startCap size].height : [startCap size].width) : 0;
++    CGFloat end = endCap != nil ? (vertical ? [endCap size].height : [endCap size].width) : 0;
++    if (start + end > length && start + end > 0) {     // a frame shorter than the caps: they share it in proportion
++        CGFloat scale = length / (start + end);
++        start *= scale;
++        end *= scale;
++    }
++    if (!vertical) {
++        LBDrawPart(startCap, NSMakeRect(NSMinX(frame), NSMinY(frame), start, frame.size.height), operation, alpha, flipped);
++        LBTilePart(centerFill, NSMakeRect(NSMinX(frame) + start, NSMinY(frame), length - start - end, frame.size.height), YES, NO,
++                   operation, alpha, flipped);
++        LBDrawPart(endCap, NSMakeRect(NSMaxX(frame) - end, NSMinY(frame), end, frame.size.height), operation, alpha, flipped);
++    } else {
++        // the start cap is at the visual top: the smallest y of a flipped context, the largest of an unflipped one
++        CGFloat startY = flipped ? NSMinY(frame) : NSMaxY(frame) - start;
++        CGFloat endY = flipped ? NSMaxY(frame) - end : NSMinY(frame);
++        CGFloat fillY = flipped ? NSMinY(frame) + start : NSMinY(frame) + end;
++        LBDrawPart(startCap, NSMakeRect(NSMinX(frame), startY, frame.size.width, start), operation, alpha, flipped);
++        LBTilePart(centerFill, NSMakeRect(NSMinX(frame), fillY, frame.size.width, length - start - end), NO, YES, operation, alpha,
++                   flipped);
++        LBDrawPart(endCap, NSMakeRect(NSMinX(frame), endY, frame.size.width, end), operation, alpha, flipped);
++    }
+ }
+ 
+ void NSDrawNinePartImage(NSRect frame, NSImage* topLeftCorner,
+@@ -1559,5 +1617,40 @@
+                           NSCompositingOperation operation, CGFloat alpha,
+                           BOOL flipped)
+ {
+-    NSUnimplementedFunction();
+-};
++    if (frame.size.width <= 0 || frame.size.height <= 0)
++        return;
++    // column widths and row heights from the corners (an absent corner: from the edge fill of that side)
++    CGFloat left = topLeftCorner ? [topLeftCorner size].width : bottomLeftCorner ? [bottomLeftCorner size].width
++                                 : leftEdgeFill ? [leftEdgeFill size].width : 0;
++    CGFloat right = topRightCorner ? [topRightCorner size].width : bottomRightCorner ? [bottomRightCorner size].width
++                                   : rightEdgeFill ? [rightEdgeFill size].width : 0;
++    CGFloat top = topLeftCorner ? [topLeftCorner size].height : topRightCorner ? [topRightCorner size].height
++                                : topEdgeFill ? [topEdgeFill size].height : 0;
++    CGFloat bottom = bottomLeftCorner ? [bottomLeftCorner size].height : bottomRightCorner ? [bottomRightCorner size].height
++                                      : bottomEdgeFill ? [bottomEdgeFill size].height : 0;
++    if (left + right > frame.size.width && left + right > 0) {
++        CGFloat scale = frame.size.width / (left + right);
++        left *= scale;
++        right *= scale;
++    }
++    if (top + bottom > frame.size.height && top + bottom > 0) {
++        CGFloat scale = frame.size.height / (top + bottom);
++        top *= scale;
++        bottom *= scale;
++    }
++    CGFloat x0 = NSMinX(frame), x1 = x0 + left, x2 = NSMaxX(frame) - right;
++    CGFloat midW = x2 - x1, midH = frame.size.height - top - bottom;
++    // rows by visual position: the top row has the smallest y when flipped, the largest when not
++    CGFloat topY = flipped ? NSMinY(frame) : NSMaxY(frame) - top;
++    CGFloat midY = flipped ? NSMinY(frame) + top : NSMinY(frame) + bottom;
++    CGFloat bottomY = flipped ? NSMaxY(frame) - bottom : NSMinY(frame);
++    LBDrawPart(topLeftCorner, NSMakeRect(x0, topY, left, top), operation, alpha, flipped);
++    LBTilePart(topEdgeFill, NSMakeRect(x1, topY, midW, top), YES, NO, operation, alpha, flipped);
++    LBDrawPart(topRightCorner, NSMakeRect(x2, topY, right, top), operation, alpha, flipped);
++    LBTilePart(leftEdgeFill, NSMakeRect(x0, midY, left, midH), NO, YES, operation, alpha, flipped);
++    LBTilePart(centerFill, NSMakeRect(x1, midY, midW, midH), YES, YES, operation, alpha, flipped);
++    LBTilePart(rightEdgeFill, NSMakeRect(x2, midY, right, midH), NO, YES, operation, alpha, flipped);
++    LBDrawPart(bottomLeftCorner, NSMakeRect(x0, bottomY, left, bottom), operation, alpha, flipped);
++    LBTilePart(bottomEdgeFill, NSMakeRect(x1, bottomY, midW, bottom), YES, NO, operation, alpha, flipped);
++    LBDrawPart(bottomRightCorner, NSMakeRect(x2, bottomY, right, bottom), operation, alpha, flipped);
++}

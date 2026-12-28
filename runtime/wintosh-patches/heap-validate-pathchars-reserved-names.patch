@@ -1,0 +1,87 @@
+--- a/platform/darling_windows_stdio.cpp
++++ b/platform/darling_windows_stdio.cpp
+@@ -788,6 +788,7 @@
+ 	if (guest.empty() && h.size() >= 2 && h[1] == L':' && iswalpha(h[0]))
+ 		guest = std::wstring(L"/Volumes/") + static_cast<wchar_t>(towupper(h[0])) + (h.size() > 2 ? h.substr(2) : L"/");
+ 	if (guest.empty()) guest = h;
++	lb_pathchars::ToGuest(guest);
+ 	const int n = WideCharToMultiByte(CP_UTF8, 0, guest.c_str(), static_cast<int>(guest.size()), nullptr, 0, nullptr, nullptr);
+ 	std::string out(static_cast<std::size_t>(n > 0 ? n : 0), '\0');
+ 	if (n > 0) WideCharToMultiByte(CP_UTF8, 0, guest.c_str(), static_cast<int>(guest.size()), out.data(), n, nullptr, nullptr);
+@@ -809,7 +810,8 @@
+ static std::filesystem::path LongPathForm(std::filesystem::path path)
+ {
+ 	const std::wstring& native = path.native();
+-	if (native.size() < 240 || native.rfind(L"\\\\?\\", 0) == 0 || native.rfind(L"\\\\.\\", 0) == 0) {
++	if (native.rfind(L"\\\\?\\", 0) == 0 || native.rfind(L"\\\\.\\", 0) == 0 ||
++		(native.size() < 240 && !lb_pathchars::HasReservedComponent(native))) {
+ 		return path;
+ 	}
+ 	std::wstring normal = path.lexically_normal().native();
+@@ -846,6 +848,8 @@
+ 		return {};
+ 	}
+ 	wide.resize(static_cast<std::size_t>(length - 1));
++	// Characters Windows refuses in names (':' in "Ducking 1:4 ...") travel as U+F000+c (lb_pathchars.hpp).
++	lb_pathchars::ToHost(wide);
+ 	// The native runner exposes a relocatable Darwin root for guest absolute
+ 	// paths. Relative paths intentionally retain the host working-directory
+ 	// behavior used by the existing POSIX adapter and synthetic fixtures.
+@@ -5400,7 +5404,9 @@
+ 		std::size_t written = 0;
+ 		for (std::size_t index = start; index < entries.size() && written < capacity; ++index) {
+ 			darling_dirent record{};
+-			const std::string name = Utf8String(entries[index]);
++			std::wstring guest_name = entries[index];
++			lb_pathchars::ToGuest(guest_name);
++			const std::string name = Utf8String(guest_name);
+ 			if (name.size() >= sizeof(record.d_name))
+ 				continue;
+ 			std::memcpy(record.d_name, name.c_str(), name.size() + 1);
+@@ -11958,6 +11964,30 @@
+ // watch of lb_debug_watch on offset..offset+length (the newest such block wins).
+ extern "C" void lb_watch_alloc_hook(void* address, std::size_t bytes);
+ 
++// LogicBridge diagnostic LB_HEAP_VALIDATE="<every>[:<after seconds>]": every <every>-th malloc/free (after the given
++// time) validates the whole process heap, and each free validates its block; the first failure prints the guest stack
++// of the call that found it (LB_HEAP_CORRUPT / LB_HEAP_BAD_FREE), which narrows down who overwrote or freed twice.
++static void lb_heap_check(void* block, const char* where)
++{
++	static const char* spec = std::getenv("LB_HEAP_VALIDATE");
++	if (spec == nullptr) return;
++	static const unsigned long long every = (std::max)(1ull, std::strtoull(spec, nullptr, 10));
++	static const ULONGLONG after = [] { const char* c = std::strchr(spec, ':'); return c ? std::strtoull(c + 1, nullptr, 10) * 1000ull : 0ull; }();
++	static const ULONGLONG start = GetTickCount64();
++	static std::atomic<unsigned long long> calls{0};
++	static std::atomic<bool> reported{false};
++	if (reported.load(std::memory_order_relaxed) || GetTickCount64() - start < after) return;
++	const bool bad_block = block != nullptr && !HeapValidate(GetProcessHeap(), 0, block);
++	const bool bad_heap = !bad_block && ++calls % every == 0 && !HeapValidate(GetProcessHeap(), 0, nullptr);
++	if (!bad_block && !bad_heap) return;
++	if (reported.exchange(true)) return;
++	std::fprintf(stderr, "%s %s block=%p thread=%lu\n", bad_block ? "LB_HEAP_BAD_FREE" : "LB_HEAP_CORRUPT", where, block,
++		static_cast<unsigned long>(GetCurrentThreadId()));
++	std::uint64_t here = 0;
++	lb_objc4::DumpGuestStack(&here, 4096, 0);
++	std::fflush(stderr);
++}
++
+ extern "C" DARLING_HOST_GUEST_ABI void* darling_windows_malloc(std::size_t bytes)
+ {
+ 	if (bytes == 0) {
+@@ -11976,6 +12006,7 @@
+ 	}
+ 	lb_objc4::TrackAlloc(address);
+ 	lb_watch_alloc_hook(address, bytes);
++	lb_heap_check(nullptr, "malloc");
+ 	return address;
+ }
+ 
+@@ -12033,6 +12064,7 @@
+ 	if (lb_objc4::FreeAligned(address)) return;
+ 	lb_objc4::TrackFree(address);
+ 	if (address != nullptr) {
++		lb_heap_check(address, "free");
+ 		HeapFree(GetProcessHeap(), 0, address);
+ 	}
+ }

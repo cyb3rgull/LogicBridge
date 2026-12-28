@@ -1,0 +1,771 @@
+--- a/CoreData/NSSQLitePersistentStore.m
++++ b/CoreData/NSSQLitePersistentStore.m
+@@ -93,11 +93,14 @@
+         metadata = [NSDictionary dictionaryWithObjectsAndKeys:NSSQLiteStoreType, NSStoreTypeKey, columnString(statement, 2), NSStoreUUIDKey, nil];
+     sqlite3_finalize(statement);
+     sqlite3_close(database);
++    // LogicBridge: a store in macOS's own format has its metadata in Z_METADATA.
++    if (!metadata && [url isFileURL]) metadata = [self _appleMetadataAtPath:[url path]];
+     if (!metadata) storeError(error, NSPersistentStoreOpenError);
+     return metadata;
+ }
+ 
+ + (BOOL)setMetadata:(NSDictionary *)metadata forPersistentStoreWithURL:(NSURL *)url error:(NSError **)error {
++    if ([url isFileURL] && [self _isAppleFormatAtPath:[url path]] && [self _setAppleMetadata:metadata atPath:[url path]]) return YES;
+     return storeError(error, NSPersistentStoreOperationError);
+ }
+ 
+@@ -105,6 +108,7 @@
+ 
+ - (void)dealloc {
+     sqlite3_close(_database);
++    [self _appleReleaseState];
+     [_modelDescription release];
+     [_selectedEntities release];
+     [_lastNumbers release];
+@@ -266,9 +270,11 @@
+ }
+ 
+ - (BOOL)load:(NSError **)error {
+-    if (![self _describeModel:error]) return NO;
+     if (![[self URL] isFileURL]) return storeError(error, NSPersistentStoreOpenError);
+     _isReadOnly = [[[self options] objectForKey:NSReadOnlyPersistentStoreOption] boolValue];
++    // LogicBridge: a file in macOS Core Data's own format is used as it is (NSSQLitePersistentStore+Apple.m).
++    if ([[self class] _isAppleFormatAtPath:[[self URL] path]]) return [self _appleLoad:error];
++    if (![self _describeModel:error]) return NO;
+     NSString *path = [[self URL] path];
+     struct stat metadata;
+     BOOL exists = stat([path fileSystemRepresentation], &metadata) == 0;
+@@ -317,7 +323,13 @@
+     return [self _readCache:error];
+ }
+ 
++- (NSAtomicStoreCacheNode *)cacheNodeForObjectID:(NSManagedObjectID *)objectID {
++    if (_apple) return [self _appleNodeForObjectID:objectID];
++    return [super cacheNodeForObjectID:objectID];
++}
++
+ - newReferenceObjectForManagedObject:(NSManagedObject *)object {
++    if (_apple) return [self _appleNewReferenceObject:object];
+     NSString *name = [[object entity] name];
+     long long next = [[_lastNumbers objectForKey:name] longLongValue] + 1;
+     NSNumber *number = [NSNumber numberWithLongLong:next];
+@@ -326,6 +338,7 @@
+ }
+ 
+ - (long long)_versionForObjectID:(NSManagedObjectID *)objectID {
++    if (_apple) return [self _appleVersionForObjectID:objectID];
+     @synchronized(self) {
+         sqlite3_stmt *statement = [self _prepare:"SELECT revision FROM darling_objects WHERE identifier=?"];
+         long long version = -1;
+@@ -407,7 +420,7 @@
+     for (NSAttributeDescription *attribute in [[[object entity] attributesByName] allValues]) {
+         if ([attribute isTransient]) continue;
+         NSString *key = [attribute name];
+-        id value = !inserted && objectTrump && ![[object changedValues] objectForKey:key] ? [[self cacheNodeForObjectID:[object objectID]] valueForKey:key] : [object primitiveValueForKey:key];
++        id value = !inserted && objectTrump && ![[object changedValues] objectForKey:key] ? [[self cacheNodeForObjectID:[object objectID]] valueForKey:key] : [object _lbPrimitiveValueForKey:key];
+         if (!value && [attribute isOptional]) continue;
+         statement = [self _prepare:"INSERT INTO darling_values VALUES(?,?,?,?,?,?)"];
+         success = statement && bindString(statement, 1, reference) == SQLITE_OK && bindString(statement, 2, [attribute name]) == SQLITE_OK && [self _bindValue:value attribute:attribute statement:statement] && sqlite3_step(statement) == SQLITE_DONE;
+@@ -417,7 +430,7 @@
+     for (NSRelationshipDescription *relationship in [[[object entity] relationshipsByName] allValues]) {
+         if ([relationship isTransient]) continue;
+         NSString *key = [relationship name];
+-        id value = [object primitiveValueForKey:key];
++        id value = [object _lbPrimitiveValueForKey:key];
+         if (!inserted && objectTrump && ![[object changedValues] objectForKey:key]) {
+             id cacheValue = [[self cacheNodeForObjectID:[object objectID]] valueForKey:key];
+             if ([relationship isToMany]) {
+@@ -439,6 +452,7 @@
+ }
+ 
+ - (BOOL)_commitInserted:(NSSet *)inserted updated:(NSSet *)updated deleted:(NSSet *)deleted error:(NSError **)error {
++    if (_apple) return [self _appleCommitInserted:inserted updated:updated deleted:deleted error:error];
+     @synchronized(self) {
+         for (NSManagedObject *object in updated) {
+             id policy = [[object managedObjectContext] mergePolicy];
+--- a/CoreData/NSSQLitePersistentStore.h
++++ b/CoreData/NSSQLitePersistentStore.h
+@@ -7,7 +7,31 @@
+     NSArray *_selectedEntities;
+     long long _revision;
+     NSMutableDictionary *_lastNumbers; // entity name -> highest object number handed out
++    // LogicBridge: a store file in Core Data's own (macOS) format; see NSSQLitePersistentStore+Apple.m.
++    BOOL _apple;
++    NSMutableDictionary *_apEntityNumbers, *_apEntities, *_apMax, *_apColumns, *_apNodes, *_apOpts, *_apJoins;
++    NSDictionary *_apStoredMetadata;
+ }
+ - (BOOL)_commitInserted:(NSSet *)inserted updated:(NSSet *)updated deleted:(NSSet *)deleted error:(NSError **)error;
+ - (long long)_versionForObjectID:(NSManagedObjectID *)objectID;
++- (BOOL)_execute:(const char *)sql;
++- (sqlite3_stmt *)_prepare:(const char *)sql;
++@end
++
++@interface NSSQLitePersistentStore (AppleFormat)
+++ (BOOL)_isAppleFormatAtPath:(NSString *)path;
+++ (NSDictionary *)_appleMetadataAtPath:(NSString *)path;
+++ (BOOL)_setAppleMetadata:(NSDictionary *)metadata atPath:(NSString *)path;
++- (BOOL)_isAppleFormat;
++- (BOOL)_appleLoad:(NSError **)error;
++- (NSArray *)_appleObjectIDsForEntity:(NSEntityDescription *)entity predicate:(NSPredicate *)predicate
++                      sortDescriptors:(NSArray *)sortDescriptors offset:(NSUInteger)offset limit:(NSUInteger)limit
++                       predicateDone:(BOOL *)predicateDone sortDone:(BOOL *)sortDone;
++- (NSUInteger)_appleCountForEntity:(NSEntityDescription *)entity predicate:(NSPredicate *)predicate;
++- (NSAtomicStoreCacheNode *)_appleNodeForObjectID:(NSManagedObjectID *)objectID;
++- (long long)_appleVersionForObjectID:(NSManagedObjectID *)objectID;
++- (id)_appleNewReferenceObject:(NSManagedObject *)object;
++- (BOOL)_appleCommitInserted:(NSSet *)inserted updated:(NSSet *)updated deleted:(NSSet *)deleted error:(NSError **)error;
++- (NSArray *)_appleUniquenessConstraintsForEntity:(NSEntityDescription *)entity;
++- (void)_appleReleaseState;
+ @end
+--- a/CoreData/NSManagedObjectContext.m
++++ b/CoreData/NSManagedObjectContext.m
+@@ -1,3 +1,6 @@
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
+ /* Copyright(c)2008 Dan Knapp
+ 
+ Permission is hereby granted, free of charge, to any person obtaining a copy of
+@@ -303,8 +306,31 @@
+     return _concurrencyType;
+ }
+ 
++// LogicBridge: the contexts whose blocks run on this thread right now, innermost last. A context whose
++// queue is already held further up this thread's stack (A's block waits for B, whose block waits for A
++// again) runs nested blocks inline, as Core Data does; dispatch_get_specific only sees the innermost queue.
++static pthread_key_t ExecutingContextsKey;
++static void executingContextsInit(void) { pthread_key_create(&ExecutingContextsKey, NULL); }
++static CFMutableArrayRef executingContexts(BOOL create) {
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    pthread_once(&once, executingContextsInit);
++    CFMutableArrayRef contexts = pthread_getspecific(ExecutingContextsKey);
++    if (!contexts && create) {
++        contexts = CFArrayCreateMutable(NULL, 0, NULL); // contexts are not retained: entries live while their block runs
++        pthread_setspecific(ExecutingContextsKey, contexts);
++    }
++    return contexts;
++}
++static void pushExecutingContext(NSManagedObjectContext *context) { CFArrayAppendValue(executingContexts(YES), context); }
++static void popExecutingContext(void) {
++    CFMutableArrayRef contexts = executingContexts(NO);
++    if (contexts && CFArrayGetCount(contexts)) CFArrayRemoveValueAtIndex(contexts, CFArrayGetCount(contexts) - 1);
++}
++
+ - (BOOL)_isOnContextQueue {
+ #if __BLOCKS__
++    CFMutableArrayRef contexts = executingContexts(NO);
++    if (contexts && CFArrayContainsValue(contexts, CFRangeMake(0, CFArrayGetCount(contexts)), self)) return YES;
+     return (_concurrencyType == NSMainQueueConcurrencyType && [NSThread isMainThread]) ||
+            dispatch_get_specific(&ContextQueueKey) == self;
+ #else
+@@ -318,8 +344,10 @@
+         [NSException raise:NSInvalidArgumentException format:@"A queue-based context is required"];
+     dispatch_async(_contextQueue, ^{
+         @autoreleasepool {
++            pushExecutingContext(self);
+             block();
+             [self processPendingChanges];
++            popExecutingContext();
+         }
+     });
+ }
+@@ -329,8 +357,13 @@
+         [NSException raise:NSInvalidArgumentException format:@"A queue-based context is required"];
+     void (^work)(void) = ^{
+         @autoreleasepool {
+-            block();
+-            [self processPendingChanges];
++            pushExecutingContext(self);
++            @try {
++                block();
++                [self processPendingChanges];
++            } @finally {
++                popExecutingContext();
++            }
+         }
+     };
+     if ([self _isOnContextQueue])
+@@ -433,6 +466,40 @@
+ // by the next save) also when the receiver has changed it; an object the receiver deleted stays
+ // deleted and takes the values of an update; the receiver's own changes to an updated object stay
+ // on top of the refreshed values; a notification without user info changes nothing.
++// LogicBridge: +mergeChangesFromRemoteContextSave:intoContexts: (macOS 10.11). The changes are object IDs or
++// their URIs under the keys of a save notification (inserted/updated/deleted, or their *_objectIDs forms);
++// each context merges them as it merges a save notification, on its own queue.
+++ (void) mergeChangesFromRemoteContextSave: (NSDictionary *) changes intoContexts: (NSArray *) contexts {
++    for (NSManagedObjectContext *context in contexts) {
++        NSPersistentStoreCoordinator *coordinator = [context persistentStoreCoordinator];
++        NSMutableDictionary *info = [NSMutableDictionary dictionary];
++        NSArray *pairs = [NSArray arrayWithObjects: NSInsertedObjectsKey, NSInsertedObjectIDsKey, NSUpdatedObjectsKey, NSUpdatedObjectIDsKey,
++                                                    NSDeletedObjectsKey, NSDeletedObjectIDsKey, nil];
++        for (NSUInteger index = 0; index < [pairs count]; index += 2) {
++            NSMutableArray *ids = [NSMutableArray array];
++            for (NSString *key in [NSArray arrayWithObjects: [pairs objectAtIndex: index], [pairs objectAtIndex: index + 1], nil]) {
++                for (id item in [changes objectForKey: key]) {
++                    NSManagedObjectID *objectID = nil;
++                    if ([item isKindOfClass: [NSManagedObjectID class]]) objectID = item;
++                    else if ([item isKindOfClass: [NSURL class]]) objectID = [coordinator managedObjectIDForURIRepresentation: item];
++                    else if ([item isKindOfClass: [NSManagedObject class]]) objectID = [item objectID];
++                    if (objectID) [ids addObject: objectID];
++                }
++            }
++            [info setObject: ids forKey: [pairs objectAtIndex: index]];
++        }
++        NSNotification *notification = [NSNotification notificationWithName: NSManagedObjectContextDidSaveNotification object: nil userInfo: info];
++#if __BLOCKS__
++        if ([context concurrencyType] == NSConfinementConcurrencyType)
++            [context mergeChangesFromContextDidSaveNotification: notification];
++        else
++            [context performBlockAndWait: ^{ [context mergeChangesFromContextDidSaveNotification: notification]; }];
++#else
++        [context mergeChangesFromContextDidSaveNotification: notification];
++#endif
++    }
++}
++
+ - (void) mergeChangesFromContextDidSaveNotification: (NSNotification *) notification {
+     NSMutableDictionary *identifiers = [NSMutableDictionary dictionary];
+     for (NSString *key in [NSArray arrayWithObjects: NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey, nil]) {
+@@ -893,11 +960,125 @@
+     return predicate;
+ }
+ 
++// LogicBridge: the results of a fetch in the form the request asks for (objects, object IDs, a count or
++// dictionaries of property values).
++- (NSArray *) _lbResults: (NSArray *) objects forRequest: (NSFetchRequest *) request error: (NSError **) error {
++    switch ([request resultType]) {
++    case NSManagedObjectResultType:
++        return objects;
++    case NSManagedObjectIDResultType:
++        return [objects valueForKey: @"objectID"];
++    case 4: // NSCountResultType
++        return [NSArray arrayWithObject: [NSNumber numberWithUnsignedInteger: [objects count]]];
++    case NSDictionaryResultType: {
++        NSEntityDescription *entity = [[objects lastObject] entity];
++        NSArray *properties = [request propertiesToFetch];
++        NSMutableArray *names = [NSMutableArray array];
++        for (id property in properties) {
++            if ([property isKindOfClass: [NSString class]]) [names addObject: property];
++            else if ([property isKindOfClass: [NSPropertyDescription class]] && ![property isKindOfClass: NSClassFromString(@"NSExpressionDescription")]) [names addObject: [property name]];
++            else {
++                if (error) *error = [NSError errorWithDomain: NSCocoaErrorDomain code: NSPersistentStoreOperationError userInfo: nil];
++                return nil;
++            }
++        }
++        if (![properties count] && entity) names = [[[[entity attributesByName] allKeys] mutableCopy] autorelease];
++        NSMutableArray *result = [NSMutableArray array];
++        for (NSManagedObject *object in objects) {
++            NSMutableDictionary *values = [NSMutableDictionary dictionary];
++            for (NSString *name in names) {
++                id value = [object valueForKeyPath: name];
++                if ([value isKindOfClass: [NSManagedObject class]]) value = [value objectID];
++                if (value) [values setObject: value forKey: name];
++            }
++            if (![request returnsDistinctResults] || ![result containsObject: values]) [result addObject: values];
++        }
++        return result;
++    }
++    default:
++        if (error) *error = [NSError errorWithDomain: NSCocoaErrorDomain code: NSPersistentStoreOperationError userInfo: nil];
++        return nil;
++    }
++}
++
++// LogicBridge: a fetch from stores in macOS Core Data's own SQLite format runs as SQL in the store
++// (NSSQLitePersistentStore+Apple.m); this context's unsaved changes are applied on top of it.
++- (NSArray *) _lbAppleFetch: (NSFetchRequest *) request entity: (NSEntityDescription *) entity stores: (NSArray *) stores error: (NSError **) error {
++    CFAbsoluteTime lbStart = CFAbsoluteTimeGetCurrent();
++    BOOL pending = [request includesPendingChanges];
++    NSMutableSet *changed = [NSMutableSet set];
++    if (pending) {
++        for (NSManagedObject *object in _insertedObjects) if ([[object entity] _isKindOfEntity: entity]) [changed addObject: object];
++        for (NSManagedObject *object in _updatedObjects) if ([[object entity] _isKindOfEntity: entity]) [changed addObject: object];
++    }
++    NSUInteger offset = [request fetchOffset], limit = [request fetchLimit];
++    BOOL pushLimit = ![changed count] && [stores count] == 1;
++    BOOL predicateDone = YES, sortDone = YES;
++    NSMutableArray *objects = [NSMutableArray array];
++    for (NSSQLitePersistentStore *store in stores) {
++        BOOL storePredicateDone = NO, storeSortDone = NO;
++        NSArray *ids = [store _appleObjectIDsForEntity: entity predicate: [request predicate] sortDescriptors: [request sortDescriptors]
++                                                offset: pushLimit ? offset : 0 limit: pushLimit ? limit : 0
++                                         predicateDone: &storePredicateDone sortDone: &storeSortDone];
++        if (!ids) {
++            if (error) *error = [NSError errorWithDomain: NSCocoaErrorDomain code: NSPersistentStoreOperationError userInfo: nil];
++            return nil;
++        }
++        predicateDone = predicateDone && storePredicateDone;
++        sortDone = sortDone && storeSortDone;
++        for (NSManagedObjectID *objectID in ids) {
++            NSManagedObject *object = [self objectWithID: objectID];
++            if ([_deletedObjects containsObject: object] || [changed containsObject: object]) continue;
++            [objects addObject: object];
++        }
++    }
++    BOOL pushed = pushLimit && sortDone;
++    NSPredicate *predicate = [request predicate] ? [self _predicateByResolvingObjectIDs: [request predicate]] : nil;
++    if (predicate && !predicateDone) {
++        NSMutableArray *matching = [NSMutableArray array];
++        for (NSManagedObject *object in objects) {
++            BOOL matches = NO;
++            @try { matches = _DarlingPredicateMatches(predicate, object, YES) == DarlingPredicateTrue; }
++            @catch (NSException *exception) { matches = NO; }
++            if (matches) [matching addObject: object];
++        }
++        objects = matching;
++    }
++    for (NSManagedObject *object in changed) {
++        if ([_deletedObjects containsObject: object]) continue;
++        NSPersistentStore *store = [[object objectID] persistentStore];
++        if (store && ![stores containsObject: store]) continue;
++        if (!predicate || _DarlingPredicateMatches(predicate, object, YES) == DarlingPredicateTrue) [objects addObject: object];
++    }
++    if (!pushed) {
++        if ([[request sortDescriptors] count] && (!sortDone || [changed count] || [stores count] > 1)) [objects sortUsingDescriptors: [request sortDescriptors]];
++        if (offset > 0) [objects removeObjectsInRange: NSMakeRange(0, MIN(offset, [objects count]))];
++        if (limit > 0 && [objects count] > limit) [objects removeObjectsInRange: NSMakeRange(limit, [objects count] - limit)];
++    }
++    if (getenv("LB_TRACE_COREDATA")) fprintf(stderr, "LB_COREDATA apple fetch %s: %lu objects (sql predicate %d, sql order %d) %.1f ms %s\n", [[entity name] UTF8String], (unsigned long)[objects count], predicateDone, sortDone,
++                                             (CFAbsoluteTimeGetCurrent() - lbStart) * 1000.0, [NSThread isMainThread] ? "main" : "other thread");
++    return [self _lbResults: objects forRequest: request error: error];
++}
++
+ - (NSArray *) executeFetchRequest: (NSFetchRequest *) fetchRequest
+                             error: (NSError **) error
+ {
+     NSEntityDescription *requestedEntity = [fetchRequest _entityIfKnown];
+     if (!requestedEntity) requestedEntity = [[[[self _coordinator] managedObjectModel] entitiesByName] objectForKey:[fetchRequest entityName]];
++    {
++        NSArray *stores = [fetchRequest affectedStores] ?: [[self _coordinator] persistentStores];
++        BOOL apple = _parentContext == nil && [stores count] > 0 && requestedEntity != nil;
++        for (id store in stores)
++            if (![store isKindOfClass: [NSSQLitePersistentStore class]] || ![store _isAppleFormat]) apple = NO;
++        if (apple) {
++            if (getenv("LB_TRACE_COREDATA"))
++                fprintf(stderr, "LB_COREDATA fetch apple entity=%s pred=%s result=%lu sort=%s limit=%lu\n", [[requestedEntity name] UTF8String],
++                        [[[fetchRequest predicate] predicateFormat] UTF8String] ?: "-", (unsigned long)[fetchRequest resultType],
++                        [[[[fetchRequest sortDescriptors] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String] ?: "-",
++                        (unsigned long)[fetchRequest fetchLimit]);
++            return [self _lbAppleFetch: fetchRequest entity: requestedEntity stores: stores error: error];
++        }
++    }
+     BOOL supported = requestedEntity && [[[[self _coordinator] managedObjectModel] entities] containsObject:requestedEntity] &&
+         [fetchRequest resultType] == NSManagedObjectResultType &&
+         [fetchRequest includesPendingChanges] && ![fetchRequest returnsDistinctResults] && ![[fetchRequest propertiesToFetch] count] && ![[fetchRequest relationshipKeyPathsForPrefetching] count];
+@@ -909,6 +1090,13 @@
+             type == NSFloatAttributeType || type == NSDoubleAttributeType || type == NSBooleanAttributeType;
+         supported = supported && attribute && comparable && [descriptor selector] == @selector(compare:);
+     }
++    // LogicBridge diagnostic (LB_TRACE_COREDATA): every fetch, and the ones refused as unsupported.
++    if (getenv("LB_TRACE_COREDATA"))
++        fprintf(stderr, "LB_COREDATA fetch %s entity=%s pred=%s result=%lu props=%lu distinct=%d sort=%s limit=%lu prefetch=%lu\n", supported ? "ok" : "UNSUPPORTED",
++                [[requestedEntity name] ?: [fetchRequest entityName] UTF8String], [[[fetchRequest predicate] predicateFormat] UTF8String] ?: "-",
++                (unsigned long)[fetchRequest resultType], (unsigned long)[[fetchRequest propertiesToFetch] count], [fetchRequest returnsDistinctResults],
++                [[[[fetchRequest sortDescriptors] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String] ?: "-",
++                (unsigned long)[fetchRequest fetchLimit], (unsigned long)[[fetchRequest relationshipKeyPathsForPrefetching] count]);
+     if (!supported) {
+         if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPersistentStoreOperationError userInfo:nil];
+         return nil;
+@@ -1030,6 +1218,25 @@
+ - (NSUInteger) countForFetchRequest: (NSFetchRequest *) request
+                               error: (NSError **) error
+ {
++    // LogicBridge: counted as SQL in a store of macOS's own format when nothing unsaved could change the count.
++    {
++        NSEntityDescription *entity = [request _entityIfKnown] ?: [[[[self _coordinator] managedObjectModel] entitiesByName] objectForKey:[request entityName]];
++        NSArray *stores = [request affectedStores] ?: [[self _coordinator] persistentStores];
++        BOOL unchanged = YES;
++        for (NSManagedObject *object in _insertedObjects) if ([[object entity] _isKindOfEntity: entity]) unchanged = NO;
++        for (NSManagedObject *object in _updatedObjects) if ([[object entity] _isKindOfEntity: entity]) unchanged = NO;
++        for (NSManagedObject *object in _deletedObjects) if ([[object entity] _isKindOfEntity: entity]) unchanged = NO;
++        if (entity && _parentContext == nil && [stores count] == 1 && unchanged && [request resultType] != NSDictionaryResultType &&
++            [[stores lastObject] isKindOfClass: [NSSQLitePersistentStore class]] && [[stores lastObject] _isAppleFormat]) {
++            NSUInteger count = [[stores lastObject] _appleCountForEntity: entity predicate: [request predicate]];
++            if (count != NSNotFound) {
++                NSUInteger offset = [request fetchOffset], limit = [request fetchLimit];
++                count = count > offset ? count - offset : 0;
++                if (limit && count > limit) count = limit;
++                return count;
++            }
++        }
++    }
+     NSArray *result = [self executeFetchRequest:request error:error];
+     return result ? [result count] : NSNotFound;
+ }
+@@ -1037,12 +1244,108 @@
+ // The documented contract: the changes of a batch request go to the stores directly, so the
+ // calling context's pending changes are neither saved nor affected. They run through a context
+ // of their own that is saved before the result is returned.
++// LogicBridge: NSBatchInsertRequest. The objects are inserted through a context of their own that is saved
++// before the result is returned (as the other batch requests here). An object that matches an existing one
++// on a uniqueness constraint of the entity updates it instead, as Core Data's batch insert does.
++- (id) _lbBatchInsert: (NSBatchInsertRequest *) request error: (NSError **) error {
++    NSEntityDescription *entity = [request _entityIfKnown] ?: [[[[self _coordinator] managedObjectModel] entitiesByName] objectForKey: [request entityName]];
++    if (entity == nil) {
++        if (error) *error = [NSError errorWithDomain: NSCocoaErrorDomain code: NSPersistentStoreOperationError userInfo: nil];
++        return nil;
++    }
++    NSManagedObjectContext *context = [[[NSManagedObjectContext alloc] init] autorelease];
++    [context setPersistentStoreCoordinator: [self _coordinator]];
++    NSMutableArray *constraints = [NSMutableArray array];
++    if ([entity respondsToSelector: @selector(uniquenessConstraints)]) {
++        for (NSArray *constraint in [(id)entity uniquenessConstraints]) {
++            NSMutableArray *keys = [NSMutableArray array];
++            for (id key in constraint) [keys addObject: [key isKindOfClass: [NSString class]] ? key : [key name]];
++            if ([keys count]) [constraints addObject: keys];
++        }
++    }
++    if (![constraints count]) {
++        for (id store in [request affectedStores] ?: [[self _coordinator] persistentStores])
++            if ([store isKindOfClass: [NSSQLitePersistentStore class]] && [store _isAppleFormat])
++                [constraints addObjectsFromArray: [store _appleUniquenessConstraintsForEntity: entity]];
++    }
++    // Objects of this batch by their constraint values, so a later dictionary with the same values updates them.
++    NSMutableDictionary *batchByKey = [NSMutableDictionary dictionary];
++    NSMutableArray *objects = [NSMutableArray array];
++    NSDictionary *attributes = [entity attributesByName];
++    void (^insert)(NSDictionary *) = ^(NSDictionary *values) {
++        NSManagedObject *object = nil;
++        NSMutableArray *batchKeys = [NSMutableArray array];
++        for (NSArray *keys in constraints) {
++            NSMutableArray *parts = [NSMutableArray array], *constants = [NSMutableArray array];
++            for (NSString *key in keys) {
++                id value = [values objectForKey: key];
++                if (value == nil || value == [NSNull null]) { parts = nil; break; }
++                [parts addObject: [NSPredicate predicateWithFormat: @"%K == %@", key, value]];
++                [constants addObject: value];
++            }
++            if (parts == nil) continue;
++            NSArray *batchKey = [NSArray arrayWithObjects: keys, constants, nil];
++            [batchKeys addObject: batchKey];
++            if (object == nil) object = [batchByKey objectForKey: batchKey];
++            if (object == nil) {
++                NSFetchRequest *fetch = [[[NSFetchRequest alloc] init] autorelease];
++                [fetch setEntity: entity];
++                [fetch setPredicate: [NSCompoundPredicate andPredicateWithSubpredicates: parts]];
++                [fetch setFetchLimit: 1];
++                [fetch setIncludesPendingChanges: NO];
++                object = [[context executeFetchRequest: fetch error: NULL] lastObject];
++            }
++        }
++        if (object == nil)
++            object = [NSEntityDescription insertNewObjectForEntityForName: [entity name] inManagedObjectContext: context];
++        for (NSString *key in values) {
++            if ([attributes objectForKey: key] == nil) continue;
++            id value = [values objectForKey: key];
++            [object setValue: value == [NSNull null] ? nil : value forKey: key];
++        }
++        for (NSArray *batchKey in batchKeys) [batchByKey setObject: object forKey: batchKey];
++        if (![objects containsObject: object]) [objects addObject: object];
++    };
++    if ([request objectsToInsert] != nil) {
++        for (NSDictionary *values in [request objectsToInsert]) insert(values);
++    } else if ([request _dictionaryHandlerBlock] != nil) {
++        BOOL (^handler)(NSMutableDictionary *) = [request _dictionaryHandlerBlock];
++        for (;;) {
++            NSAutoreleasePool *pool = [NSAutoreleasePool new];
++            NSMutableDictionary *values = [NSMutableDictionary dictionary];
++            BOOL stop = handler(values);
++            if (!stop) insert(values);
++            [pool release];
++            if (stop) break;
++        }
++    } else if ([request _managedObjectHandlerBlock] != nil) {
++        BOOL (^handler)(NSManagedObject *) = [request _managedObjectHandlerBlock];
++        for (;;) {
++            NSManagedObject *object = [NSEntityDescription insertNewObjectForEntityForName: [entity name] inManagedObjectContext: context];
++            if (handler(object)) { [context deleteObject: object]; break; }
++            [objects addObject: object];
++        }
++    }
++    if (getenv("LB_TRACE_COREDATA")) fprintf(stderr, "LB_COREDATA batch insert %s: %lu objects (%lu uniqueness constraints)\n", [[entity name] UTF8String], (unsigned long)[objects count], (unsigned long)[constraints count]);
++    if (![context save: error]) return nil;
++    id value;
++    switch ([request resultType]) {
++    case NSBatchInsertRequestResultTypeObjectIDs: value = [objects valueForKey: @"objectID"]; break;
++    case NSBatchInsertRequestResultTypeCount: value = [NSNumber numberWithUnsignedInteger: [objects count]]; break;
++    default: value = [NSNumber numberWithBool: YES]; break;
++    }
++    return [[[NSBatchInsertResult alloc] _initWithResult: value type: [request resultType]] autorelease];
++}
++
+ - (id) executeRequest: (NSPersistentStoreRequest *) request
+                 error: (NSError **) error
+ {
+     NSBatchUpdateRequest *update = nil;
+     NSBatchDeleteRequest *delete = nil;
+ 
++    if ([request isKindOfClass: [NSBatchInsertRequest class]] && [self _coordinator] != nil)
++        return [self _lbBatchInsert: (NSBatchInsertRequest *) request error: error];
++
+     if ([request isKindOfClass: [NSBatchUpdateRequest class]])
+         update = (NSBatchUpdateRequest *) request;
+     else if ([request isKindOfClass: [NSBatchDeleteRequest class]])
+--- a/CoreData/NSPersistentStoreCoordinator.m
++++ b/CoreData/NSPersistentStoreCoordinator.m
+@@ -1,3 +1,5 @@
++#include <stdio.h>
++#include <stdlib.h>
+ /* Copyright (c)2008 Dan Knapp
+ 
+ Permission is hereby granted, free of charge, to any person obtaining a copy of
+@@ -152,7 +154,13 @@
+                                            URL: storeURL
+                                        options: options] autorelease];
+ 
+-    if (![store load: error])
++    BOOL loaded = [store load: error];
++    // LogicBridge diagnostic (LB_TRACE_COREDATA): every store a program opens, and whether it opened.
++    if (getenv("LB_TRACE_COREDATA"))
++        fprintf(stderr, "LB_COREDATA addStore type=%s url=%s options=%s -> %s\n", [storeType UTF8String],
++                [[storeURL path] UTF8String], [[[options description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String],
++                loaded ? "ok" : [[(error && *error ? [*error description] : @"failed") stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]);
++    if (!loaded)
+         return nil;
+ 
+     [_stores addObject: store];
+--- a/CoreData/NSManagedObject.m
++++ b/CoreData/NSManagedObject.m
+@@ -271,7 +271,7 @@
+         id value = [object defaultValue];
+ 
+         if (value != nil)
+-            [self setPrimitiveValue: value forKey: key];
++            [self _lbSetPrimitiveValue: value forKey: key];
+     }
+ 
+     [context insertObject: self];
+@@ -531,7 +531,7 @@
+     if ([property isKindOfClass: [NSAttributeDescription class]]) {
+         [self willAccessValueForKey: propertyName];
+ 
+-        id result = [self primitiveValueForKey: propertyName];
++        id result = [self _lbPrimitiveValueForKey: propertyName];
+ 
+         [self didAccessValueForKey: propertyName];
+ 
+@@ -542,7 +542,7 @@
+ 
+         [self willAccessValueForKey: propertyName];
+ 
+-        id result = [self primitiveValueForKey: propertyName];
++        id result = [self _lbPrimitiveValueForKey: propertyName];
+ 
+         if ([relationship isToMany] && !result)
+             result = [NSSet set];
+@@ -570,7 +570,7 @@
+ 
+     if ([property isKindOfClass: [NSAttributeDescription class]]) {
+         [self willChangeValueForKey: propertyName];
+-        [self setPrimitiveValue: value forKey: propertyName];
++        [self _lbSetPrimitiveValue: value forKey: propertyName];
+         [self didChangeValueForKey: propertyName];
+         return;
+     } else if ([property isKindOfClass: [NSRelationshipDescription class]]) {
+@@ -583,11 +583,11 @@
+                 [NSException raise:NSInvalidArgumentException format:@"A relationship requires objects in this context with the declared entity."];
+             [newIDs addObject:[target objectID]];
+         }
+-        id previous = [self primitiveValueForKey:propertyName];
++        id previous = [self _lbPrimitiveValueForKey: propertyName];
+         NSSet *oldIDs = [relationship isToMany] ? (previous ?: [NSSet set]) : (previous ? [NSSet setWithObject:previous] : [NSSet set]);
+         oldIDs = [[oldIDs copy] autorelease];
+         [self willChangeValueForKey:propertyName];
+-        [self setPrimitiveValue:([relationship isToMany] ? (id)newIDs : [newIDs anyObject]) forKey:propertyName];
++        [self _lbSetPrimitiveValue: ([relationship isToMany] ? (id)newIDs : [newIDs anyObject]) forKey:propertyName];
+         [self didChangeValueForKey:propertyName];
+         if (inverse) {
+             NSString *inverseName = [inverse name];
+@@ -596,25 +596,25 @@
+             for (NSManagedObjectID *targetID in allIDs) {
+                 BOOL added = [newIDs containsObject:targetID];
+                 NSManagedObject *target = [_context objectWithID:targetID];
+-                id oldInverse = [target primitiveValueForKey:inverseName];
++                id oldInverse = [target _lbPrimitiveValueForKey: inverseName];
+                 if (added && ![inverse isToMany] && oldInverse && oldInverse != [self objectID]) {
+                     NSManagedObject *oldOwner = [_context objectWithID:oldInverse];
+-                    id oldOwnerValue = [oldOwner primitiveValueForKey:propertyName];
++                    id oldOwnerValue = [oldOwner _lbPrimitiveValueForKey: propertyName];
+                     [oldOwner willChangeValueForKey:propertyName];
+                     if ([relationship isToMany]) {
+                         NSMutableSet *remaining = [NSMutableSet setWithSet:oldOwnerValue ?: [NSSet set]];
+                         [remaining removeObject:targetID];
+-                        [oldOwner setPrimitiveValue:remaining forKey:propertyName];
+-                    } else [oldOwner setPrimitiveValue:nil forKey:propertyName];
++                        [oldOwner _lbSetPrimitiveValue: remaining forKey:propertyName];
++                    } else [oldOwner _lbSetPrimitiveValue: nil forKey:propertyName];
+                     [oldOwner didChangeValueForKey:propertyName];
+                 }
+                 [target willChangeValueForKey:inverseName];
+                 if ([inverse isToMany]) {
+                     NSMutableSet *set = [NSMutableSet setWithSet:oldInverse ?: [NSSet set]];
+                     if (added) [set addObject:[self objectID]]; else [set removeObject:[self objectID]];
+-                    [target setPrimitiveValue:set forKey:inverseName];
++                    [target _lbSetPrimitiveValue: set forKey:inverseName];
+                 } else if (added || oldInverse == [self objectID]) {
+-                    [target setPrimitiveValue:(added ? [self objectID] : nil) forKey:inverseName];
++                    [target _lbSetPrimitiveValue: (added ? [self objectID] : nil) forKey:inverseName];
+                 }
+                 [target didChangeValueForKey:inverseName];
+             }
+@@ -631,7 +631,10 @@
+             autorelease];
+ }
+ 
+-- primitiveValueForKey: (NSString *) key {
++// LogicBridge: the stored value itself. Core Data's own accessors and KVC paths read and write the stored values
++// directly, not through -primitiveValueForKey: and -setPrimitiveValue:forKey:, which subclasses may override
++// (Logic's MASKDoubleValue answers -primitiveValueForKey: by calling its own generated accessor).
++- (id) _lbPrimitiveValueForKey: (NSString *) key {
+     id result = [_changedValues objectForKey: key];
+ 
+     if (result == nil)
+@@ -640,10 +643,18 @@
+     return result == [NSNull null] ? nil : result;
+ }
+ 
+-- (void) setPrimitiveValue: value forKey: (NSString *) key {
++- (void) _lbSetPrimitiveValue: (id) value forKey: (NSString *) key {
+     [_changedValues setObject:(value ?: [NSNull null]) forKey:key];
+ }
+ 
++- primitiveValueForKey: (NSString *) key {
++    return [self _lbPrimitiveValueForKey: key];
++}
++
++- (void) setPrimitiveValue: value forKey: (NSString *) key {
++    [self _lbSetPrimitiveValue: value forKey: key];
++}
++
+ - (BOOL) validateValue: (id *) value
+                 forKey: (NSString *) key
+                  error: (NSError **) error
+@@ -703,7 +714,7 @@
+         if ([relationship deleteRule] == NSNoActionDeleteRule)
+             continue;
+ 
+-        id value = [self primitiveValueForKey: [relationship name]];
++        id value = [self _lbPrimitiveValueForKey: [relationship name]];
+         BOOL hasDestination = [relationship isToMany] ? [value count] > 0 : value != nil;
+ 
+         if (hasDestination) {
+--- a/CoreData/NSEntityDescription.m
++++ b/CoreData/NSEntityDescription.m
+@@ -194,9 +194,15 @@
+             SEL selector;
+             appendMethodToList(managedClass, getter, get, [getTypes UTF8String], &selector);
+             [_selectorPropertyMap setObject:property forKey:keyObjectForSelector(selector)];
++            // LogicBridge: Core Data also provides each generated accessor as managedObjectOriginal_<accessor>,
++            // so a class that implements the accessor itself can call the original one (macOS 10.12).
++            appendMethodToList(managedClass, [@"managedObjectOriginal_" stringByAppendingString:getter], get, [getTypes UTF8String], &selector);
++            [_selectorPropertyMap setObject:property forKey:keyObjectForSelector(selector)];
+             if (!readonly) {
+                 appendMethodToList(managedClass, setter, set, [setTypes UTF8String], &selector);
+                 [_selectorPropertyMap setObject:property forKey:keyObjectForSelector(selector)];
++                appendMethodToList(managedClass, [@"managedObjectOriginal_" stringByAppendingString:setter], set, [setTypes UTF8String], &selector);
++                [_selectorPropertyMap setObject:property forKey:keyObjectForSelector(selector)];
+             }
+             if ([property isKindOfClass:[NSRelationshipDescription class]] && [(NSRelationshipDescription *)property isToMany]) {
+                 NSArray *selectors = [NSArray arrayWithObjects: [NSString stringWithFormat:@"add%@Object:", upper], [NSString stringWithFormat:@"remove%@Object:", upper], [NSString stringWithFormat:@"add%@:", upper], [NSString stringWithFormat:@"remove%@:", upper], nil];
+diff --git a/CoreData/CMakeLists.txt b/CoreData/CMakeLists.txt
+index 34026d1..4787ca0 100644
+--- a/CoreData/CMakeLists.txt
++++ b/CoreData/CMakeLists.txt
+@@ -29,6 +29,7 @@ set(CoreData_sources
+     NSAttributeDescription.m
+     NSBatchDeleteRequest.m
+     NSBatchUpdateRequest.m
++    NSBatchInsertRequest.m
+     NSEntityDescription.m
+     NSEntityMapping.m
+     NSFetchedPropertyDescription.m
+@@ -52,6 +53,7 @@ set(CoreData_sources
+     NSPropertyMapping.m
+     NSRelationshipDescription.m
+     NSSQLitePersistentStore.m
++    NSSQLitePersistentStore+Apple.m
+     NSXMLPersistentStore.m
+     NSMergeConflict.m
+     NSMergePolicy.m
+diff --git a/CoreData/NSBatchRequests-Private.h b/CoreData/NSBatchRequests-Private.h
+index b61364b..cf23849 100644
+--- a/CoreData/NSBatchRequests-Private.h
++++ b/CoreData/NSBatchRequests-Private.h
+@@ -35,3 +35,15 @@
+ @interface NSBatchUpdateResult (DarlingExecution)
+ - (instancetype) _initWithResult: (id) result type: (NSBatchUpdateRequestResultType) type;
+ @end
++
++#import <CoreData/NSBatchInsertRequest.h>
++
++@interface NSBatchInsertRequest (DarlingExecution)
++- (NSEntityDescription *) _entityIfKnown;
++- (id) _dictionaryHandlerBlock;
++- (id) _managedObjectHandlerBlock;
++@end
++
++@interface NSBatchInsertResult (DarlingExecution)
++- (instancetype) _initWithResult: (id) result type: (NSBatchInsertRequestResultType) type;
++@end
+diff --git a/CoreData/NSManagedObject-Private.h b/CoreData/NSManagedObject-Private.h
+index 6696cb3..b5d4087 100644
+--- a/CoreData/NSManagedObject-Private.h
++++ b/CoreData/NSManagedObject-Private.h
+@@ -6,6 +6,8 @@
+ - (void)_setInserted:(BOOL)inserted updated:(BOOL)updated deleted:(BOOL)deleted;
+ - (void)_didCommit;
+ - (long long)_storeVersion;
++- (id)_lbPrimitiveValueForKey:(NSString *)key;
++- (void)_lbSetPrimitiveValue:(id)value forKey:(NSString *)key;
+ - (void)_mergeCommittedValues;
+ - (void)_reloadCommittedValuesDiscardingChanges:(BOOL)discard;
+ - (void)_discardInsertedValues;
+diff --git a/CoreData/NSXMLPersistentStore.m b/CoreData/NSXMLPersistentStore.m
+index a4dad99..1290f1a 100644
+--- a/CoreData/NSXMLPersistentStore.m
++++ b/CoreData/NSXMLPersistentStore.m
+@@ -399,7 +399,7 @@
+                 [attributesByName objectForKey: attributeName];
+         NSXMLElement *attributeElement =
+                 [NSXMLNode elementWithName: @"attribute"];
+-        id value = [managedObject primitiveValueForKey: attributeName];
++        id value = [managedObject _lbPrimitiveValueForKey: attributeName];
+         NSString *type = nil;
+         NSString *stringValue = nil;
+ 
+@@ -489,7 +489,7 @@
+                                   (unsigned long)[relationshipDescription maxCount]];
+         NSEntityDescription *destinationEntity =
+                 [relationshipDescription destinationEntity];
+-        id value = [managedObject primitiveValueForKey: relationshipName];
++        id value = [managedObject _lbPrimitiveValueForKey: relationshipName];
+         NSSet *valueSet;
+         NSMutableSet *cacheNodeSet = [NSMutableSet set];
+ 
+diff --git a/CoreData/include/CoreData/CoreData.h b/CoreData/include/CoreData/CoreData.h
+index 96b9738..0a189d9 100644
+--- a/CoreData/include/CoreData/CoreData.h
++++ b/CoreData/include/CoreData/CoreData.h
+@@ -4,6 +4,7 @@
+ #import <CoreData/NSAttributeDescription.h>
+ #import <CoreData/NSBatchDeleteRequest.h>
+ #import <CoreData/NSBatchUpdateRequest.h>
++#import <CoreData/NSBatchInsertRequest.h>
+ #import <CoreData/NSEntityDescription.h>
+ #import <CoreData/NSEntityMapping.h>
+ #import <CoreData/NSFetchRequest.h>
+diff --git a/CoreData/include/CoreData/NSFetchRequest.h b/CoreData/include/CoreData/NSFetchRequest.h
+index 46e445d..bd0c351 100644
+--- a/CoreData/include/CoreData/NSFetchRequest.h
++++ b/CoreData/include/CoreData/NSFetchRequest.h
+@@ -25,7 +25,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ typedef NS_ENUM(NSUInteger, NSFetchRequestResultType) {
+     NSManagedObjectResultType = 0x00,
+     NSManagedObjectIDResultType = 0x01,
+-    NSDictionaryResultType = 0x02
++    NSDictionaryResultType = 0x02,
++    NSCountResultType = 0x04
+ };
+ 
+ // Marks the classes a fetch can return; it is the bound of NSFetchRequest's type parameter.

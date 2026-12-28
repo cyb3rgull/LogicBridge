@@ -1,0 +1,24 @@
+--- a/QuartzCore/CALayer.m
++++ b/QuartzCore/CALayer.m
+@@ -1674,8 +1674,10 @@
+         return;
+     }
+ 
+-    size_t width = (size_t) ceil(MAX(NS_EXTRA(CALayer, self)->_bounds.size.width, 0));
+-    size_t height = (size_t) ceil(MAX(NS_EXTRA(CALayer, self)->_bounds.size.height, 0));
++    // The bitmap has contentsScale pixels per point, as on macOS.
++    CGFloat contentsScale = NS_EXTRA(CALayer, self)->_contentsScale > 0 ? NS_EXTRA(CALayer, self)->_contentsScale : 1;
++    size_t width = (size_t) ceil(MAX(NS_EXTRA(CALayer, self)->_bounds.size.width, 0) * contentsScale - 0.001);
++    size_t height = (size_t) ceil(MAX(NS_EXTRA(CALayer, self)->_bounds.size.height, 0) * contentsScale - 0.001);
+     if (width == 0 || height == 0) {
+         [self setContents: nil];
+         return;
+@@ -1696,6 +1698,8 @@
+         CGContextTranslateCTM(context, 0, height);
+         CGContextScaleCTM(context, 1, -1);
+     }
++    if (contentsScale != 1)
++        CGContextScaleCTM(context, contentsScale, contentsScale);
+     CGContextTranslateCTM(context, -NS_EXTRA(CALayer, self)->_bounds.origin.x, -NS_EXTRA(CALayer, self)->_bounds.origin.y);
+     [self drawInContext: context];
+ 

@@ -1,0 +1,132 @@
+--- a/NSMultipleValueBinder.m
++++ b/NSMultipleValueBinder.m
+@@ -30,7 +30,13 @@
+ #import <Foundation/NSKeyValueObserving.h>
+ #import <Foundation/NSString.h>
+ 
++#import <objc/runtime.h>
++#import <Foundation/NSRunLoop.h>
++#import <AppKit/NSApplication.h>
++#import <AppKit/NSEvent.h>
++
+ static void *NSMultipleValueBinderChangeContext;
++static char ObservedRowsKey;
+ static void *NSMultipleValueBinderWholeArrayChangeContext;
+ 
+ @interface _NSMultipleValueWrapperArray : NSArray {
+@@ -51,7 +57,42 @@
+                 return [item representedObject];
+         }
+     }
+-    return [_rowValues objectAtIndex: row];
++    id object = [_rowValues objectAtIndex: row];
++    [self _observeRowObject: object];
++    return object;
++}
++
++// LogicBridge (R548): only the objects whose value was asked for are observed. A row that was never shown needs no drawing when its value
++// changes, and observing all of them took 4 s in Logic's Plug-in Manager (932 plug-ins in every column, begun and ended with every change of the
++// array). What is asked for while the array is being changed is observed afterwards.
++- (void) _observeRowObject: (id) object {
++    if (object == nil || [_valueKeyPath hasPrefix: @"@"])
++        return;
++    CFMutableSetRef rows = (CFMutableSetRef) objc_getAssociatedObject(self, &ObservedRowsKey);
++    if (rows == NULL) {
++        CFSetCallBacks calls = kCFTypeSetCallBacks;
++        calls.equal = NULL; // the same object, not an equal one
++        calls.hash = NULL;
++        rows = CFSetCreateMutable(NULL, 0, &calls);
++        objc_setAssociatedObject(self, &ObservedRowsKey, (id) rows, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        CFRelease(rows);
++    }
++    if (CFSetContainsValue(rows, object))
++        return;
++    CFSetAddValue(rows, object);
++    if (_isObserving)
++        [self _beginObservingRowObject: object];
++}
++
++- (void) _beginObservingRowObject: (id) object {
++    @try {
++        [object addObserver: self
++                 forKeyPath: _valueKeyPath
++                    options: 0
++                    context: &NSMultipleValueBinderChangeContext];
++    } @catch (id ex) {
++        NSLog(@"%@", ex);
++    }
+ }
+ 
+ - (NSArray *) rowValues {
+@@ -160,8 +201,10 @@
+ }
+ 
+ - (void) dealloc {
++    [self stopObservingChanges]; // (needs the key paths)
+     [_arrayKeyPath release];
+     [_valueKeyPath release];
++    _arrayKeyPath = _valueKeyPath = nil;
+     [self setRowValues: nil];
+     [super dealloc];
+ }
+@@ -175,17 +218,8 @@
+                      forKeyPath: _arrayKeyPath
+                         options: 0
+                         context: &NSMultipleValueBinderWholeArrayChangeContext];
+-            if (![_valueKeyPath hasPrefix: @"@"])
+-                [_rowValues addObserver: self
+-                        toObjectsAtIndexes:
+-                                [NSIndexSet
+-                                        indexSetWithIndexesInRange:
+-                                                NSMakeRange(0,
+-                                                            [_rowValues count])]
+-                                forKeyPath: _valueKeyPath
+-                                   options: 0
+-                                   context: &
+-                                            NSMultipleValueBinderChangeContext];
++            for (id row in [(NSSet *) objc_getAssociatedObject(self, &ObservedRowsKey) allObjects]) // asked for in the meantime
++                [self _beginObservingRowObject: row];
+         } @catch (id ex) {
+             NSLog(@"%@", ex);
+         }
+@@ -195,19 +229,21 @@
+ - (void) stopObservingChanges {
+     if (_isObserving) {
+         _isObserving = NO;
++        // The array may be the controller's own, which changes in place: observing ends for the objects it began with. (Logic's Plug-in
++        // Manager: an exception and its report over all plug-ins for each row.)
++        NSArray *rows = [(NSSet *) objc_getAssociatedObject(self, &ObservedRowsKey) allObjects];
++        objc_setAssociatedObject(self, &ObservedRowsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+         @try {
+             [_destination removeObserver: self forKeyPath: _arrayKeyPath];
+-            if (![_valueKeyPath hasPrefix: @"@"])
+-                [_rowValues removeObserver: self
+-                        fromObjectsAtIndexes:
+-                                [NSIndexSet
+-                                        indexSetWithIndexesInRange:
+-                                                NSMakeRange(0,
+-                                                            [_rowValues count])]
+-                                  forKeyPath: _valueKeyPath];
+         } @catch (id ex) {
+             NSLog(@"%@", ex);
+         }
++        for (id row in rows)
++            @try { // (also when the first one failed)
++                [row removeObserver: self forKeyPath: _valueKeyPath];
++            } @catch (id ex) {
++                NSLog(@"%@", ex);
++            }
+     }
+ }
+ 
+@@ -265,7 +301,9 @@
+         [_source performSelector: @selector
+                  (_establishBindingsWithDestinationIfUnbound:)
+                       withObject: _destination
+-                      afterDelay: 0.0];
++                      afterDelay: 0.0
++                         // also while a panel runs its own loop (Logic's Plug-in Manager is modal and stayed empty)
++                         inModes: [NSArray arrayWithObjects: NSDefaultRunLoopMode, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil]];
+     }
+ }
+ 

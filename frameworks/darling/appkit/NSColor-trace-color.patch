@@ -1,0 +1,39 @@
+--- a/NSColor_assetCatalog.m
++++ b/darling-cocotron/AppKit/NSColor.subproj/NSColor_assetCatalog.m
+@@ -94,6 +94,36 @@
+ // the appearance it is used with.
+ + (NSColor *) _colorNamedInAssetCatalog: (NSString *) name bundle: (NSBundle *) bundle {
+     NSArray *values = [[NSAssetCatalog catalogForBundle: bundle] colorsNamed: name];
++    // LogicBridge diagnostic (LB_TRACE_COLOR): each name asked for, once, with what the catalog held for it.
++    if (getenv("LB_TRACE_COLOR") != NULL) {
++        static NSMutableSet *traced;
++        BOOL first = NO;
++        @synchronized([NSAssetCatalogColor class]) {
++            if (traced == nil)
++                traced = [[NSMutableSet alloc] init];
++            if (name != nil && ![traced containsObject: name]) {
++                [traced addObject: name];
++                first = YES;
++            }
++        }
++        if (first && [(bundle ? bundle : [NSBundle mainBundle]) bundleIdentifier] == nil)
++            fprintf(stderr, "LB_COLOR bundle %p %s path %s catalog %s\n", bundle, [[(bundle ? bundle : [NSBundle mainBundle]) bundlePath] UTF8String],
++                    [[(bundle ? bundle : [NSBundle mainBundle]) resourcePath] UTF8String],
++                    [[(bundle ? bundle : [NSBundle mainBundle]) pathForResource: @"Assets" ofType: @"car"] UTF8String] ?: "(none)");
++        if (first && [(bundle ? bundle : [NSBundle mainBundle]) bundleIdentifier] == nil)
++            for (NSString *frame in [[NSThread callStackSymbols] subarrayWithRange: NSMakeRange(0, MIN((NSUInteger) 10, [[NSThread callStackSymbols] count]))])
++                fprintf(stderr, "LB_COLOR   %s\n", [frame UTF8String]);
++        if (first)
++            fprintf(stderr, "LB_COLOR \"%s\" bundle %s values %lu%s\n", [name UTF8String],
++                    [[(bundle ? bundle : [NSBundle mainBundle]) bundleIdentifier] UTF8String] ?: "-",
++                    (unsigned long) [values count],
++                    [values count] > 0 ? [[NSString stringWithFormat: @" first %.3f %.3f %.3f %.3f space %d",
++                        ((NSAssetCatalogColor *) [values objectAtIndex: 0])->components[0],
++                        ((NSAssetCatalogColor *) [values objectAtIndex: 0])->components[1],
++                        ((NSAssetCatalogColor *) [values objectAtIndex: 0])->components[2],
++                        ((NSAssetCatalogColor *) [values objectAtIndex: 0])->components[3],
++                        (int) ((NSAssetCatalogColor *) [values objectAtIndex: 0])->colorSpace] UTF8String] : "");
++    }
+     if ([values count] == 0)
+         return nil;
+ 

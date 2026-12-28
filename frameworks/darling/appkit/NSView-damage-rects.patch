@@ -1,0 +1,48 @@
+--- a/AppKit/NSView.m
++++ b/AppKit/NSView.m
+@@ -306,6 +306,9 @@
+ // updates its layer itself (-wantsUpdateLayer) needs no bitmap either. Measured on the Logic main window
+ // (3072x1628): clearing, allocating and copying these bitmaps was about 70 % of a display pass.
+ static char LBBackingContextKey;
++// The view whose -unlockFocus ends a display of `LBDrawnRect` (its coordinates), and that rect.
++static NSView *LBDrawnRectView;
++static NSRect LBDrawnRect;
+ 
+ // A bitmap context for a layer-backed view in a window with a backing scale factor other than 1: `scale` pixels
+ // per point. The scale is part of the device transform, not of the CTM, like the window's own context
+@@ -3976,6 +3979,9 @@
+     if (context == windowContext) {
+         CGContextSetCTM(graphicsPort, [self transformToWindow]);
+         CGContextClipToRect(graphicsPort, [self visibleRect]);
++        // LogicBridge: the window's backing changes here; the platform window presents only what changed.
++        if ([_window respondsToSelector: @selector(dirtyRect:)])
++            [(id) _window dirtyRect: [self convertRect: [self visibleRect] toView: nil]];
+     } else {
+         CGAffineTransform transform = CGAffineTransformIdentity;
+         if (viewBeingPrinted != nil) {
+@@ -4042,6 +4048,10 @@
+         if (surface != nil) {
+             if ([_layer contents] != surface)
+                 [_layer setContents: surface];
++            else if (LBDrawnRectView == self && [_layer respondsToSelector: @selector(_lbContentsDidChangeInRect:)])
++                ((void (*)(id, SEL, CGRect)) objc_msgSend)(_layer, @selector(_lbContentsDidChangeInRect:), NSRectToCGRect(LBDrawnRect));
++            else if ([_layer respondsToSelector: @selector(_lbContentsDidChange)])
++                [_layer performSelector: @selector(_lbContentsDidChange)];
+             else if ([_layer respondsToSelector: @selector(_startContextTimer)])
+                 [_layer performSelector: @selector(_startContextTimer)];
+         } else {
+@@ -4418,7 +4428,14 @@
+         }
+ 
+         CFAbsoluteTime perfUnlock = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
++        // The layer's contents changed only in `rect` (see -_lbContentsDidChangeInRect: in QuartzCore).
++        NSView *previousDrawnView = LBDrawnRectView;
++        NSRect previousDrawnRect = LBDrawnRect;
++        LBDrawnRectView = self;
++        LBDrawnRect = rect;
+         [self unlockFocus];
++        LBDrawnRectView = previousDrawnView;
++        LBDrawnRect = previousDrawnRect;
+         if (perfUnlock != 0)
+             LBPerfAdd("(unlockFocus)", CFAbsoluteTimeGetCurrent() - perfUnlock, 0);
+         if (updatesLayer)

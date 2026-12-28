@@ -1,0 +1,18 @@
+--- a/NSColor_CGColor.m
++++ darling-cocotron/AppKit/NSColor.subproj/NSColor_CGColor.m
+@@ -212,8 +212,13 @@
+ }
+ 
+ - (NSString *) description {
+-    return [NSString
+-            stringWithFormat: @"<%@ colorRef=%@>", [self class], _colorRef];
++    NSMutableString *parts = [NSMutableString string];
++    size_t count = CGColorGetNumberOfComponents(_colorRef);
++    const CGFloat *values = CGColorGetComponents(_colorRef);
++    for (size_t i = 0; values != NULL && i < count; i++)
++        [parts appendFormat: @"%s%.3f", i ? " " : "", values[i]];
++    return [NSString stringWithFormat: @"<%@ %@ [%@]>", [self class],
++                                       _colorSpaceName, parts];
+ }
+ 
+ - (NSInteger) numberOfComponents {

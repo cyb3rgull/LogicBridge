@@ -1,0 +1,63 @@
+--- backup/Win32Display.m.pre-customchrome
++++ darling/backend/Win32Display.m
+@@ -23,6 +23,7 @@
+ #import <Onyx2D/O2Context_builtin_FT.h>
+ #import <Onyx2D/O2Surface.h>
+ #include <math.h>
++#include <dlfcn.h>
+ #include <dispatch/dispatch.h>
+ #include <objc/runtime.h>
+ #import <QuartzCore/QuartzCore.h>
+@@ -217,13 +218,39 @@
+     BOOL isPanel = [delegate isKindOfClass: [NSPanel class]];
+     BOOL isSheet = isPanel && (_styleMask & NSDocModalWindowMask);
+     BOOL isMenu = [delegate isKindOfClass: [NSMenuWindow class]] || [delegate isKindOfClass: [NSPopUpWindow class]];
+-    BOOL borderless = (_styleMask & ~(NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskClosable)) == NSBorderlessWindowMask;
++    // A window without a title bar (no NSWindowStyleMaskTitled) has no Win32 frame either, whatever else its style
++    // asks for (Logic's plug-in windows are closable and resizable and draw their own title bar).
++    BOOL borderless = !(_styleMask & NSWindowStyleMaskTitled);
+     _unmanaged = isSheet || (borderless && (isMenu || (!isPanel && ![delegate canBecomeKeyWindow])));
+     // A borderless window that can become key (custom chrome, like Logic's main window) still has no Win32 frame:
+     // the host decorates only titled windows.
++    // A window whose frame view is not AppKit's own draws its title bar and buttons itself (Logic's plug-in windows:
++    // MAHUDWindowFrame): Windows gives it no title bar of its own either, as macOS shows only the app's chrome.
++    NSView *frameView = [delegate respondsToSelector: @selector(_backgroundView)] ? [delegate _backgroundView] : nil;
++    Class frameClass = frameView != nil ? [frameView class]
++                     : [[delegate class] respondsToSelector: @selector(frameViewClassForStyleMask:)]
++                       ? [[delegate class] frameViewClassForStyleMask: _styleMask] : Nil;
++    BOOL ownChrome = frameClass != Nil && ![NSStringFromClass(frameClass) hasPrefix: @"NS"] && !borderless;
++    static int traceCreators = 0;
++    if (getenv("LB_TRACE_WINDOWS") != NULL && (_styleMask & 0x8000000) && traceCreators++ < 3) {
++        NSArray *stack = [NSThread callStackReturnAddresses];
++        for (NSUInteger i = 0; i < [stack count] && i < 14; i++) {
++            void *pc = (void *) [[stack objectAtIndex: i] unsignedLongValue];
++            Dl_info info = {0};
++            dladdr(pc, &info);
++            const char *image = info.dli_fname ? (strrchr(info.dli_fname, '\\') ? strrchr(info.dli_fname, '\\') + 1
++                                                 : strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname) : "?";
++            fprintf(stderr, "LB_WINDOWS   creator %s+0x%lx %s\n", image, (unsigned long) ((char *) pc - (char *) info.dli_fbase),
++                    info.dli_sname ? info.dli_sname : "");
++        }
++    }
++    if (getenv("LB_TRACE_WINDOWS") != NULL && !(_styleMask & 0x8000000))
++        fprintf(stderr, "LB_WINDOWS new %s \"%s\" style=0x%lx frame view %s%s\n", object_getClassName(delegate),
++                [[delegate title] UTF8String] ?: "", (unsigned long) _styleMask, frameClass != Nil ? class_getName(frameClass) : "-",
++                ownChrome ? " (own chrome)" : "");
+     CGSToplevelAttributes attributes = {
+         .frame = NSRectToCGRect(_frame),
+-        .unmanaged = _unmanaged || borderless,
++        .unmanaged = _unmanaged || borderless || ownChrome,
+     };
+     _cgsWindow = [_CGSNewToplevelWindow(&attributes) retain];
+     if (_cgsWindow == nil) {
+@@ -1358,7 +1385,9 @@
+     const char *value = getenv("LB_KVC");
+     if (value == NULL) return;
+     LBKVCSpec = strdup(value);   // the environment block may be reallocated before the timer fires
+-    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(atof(LBKVCSpec) * NSEC_PER_SEC)), dispatch_get_main_queue(), NULL, LBKVCRun);
++    // "t1@t2@t3:Class:keys": printed at each of the times (the start of AppKit varies from run to run).
++    for (const char *t = LBKVCSpec; t != NULL && *t != ':' && *t != 0; t = strchr(t, '@') ? strchr(t, '@') + 1 : NULL)
++        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(atof(t) * NSEC_PER_SEC)), dispatch_get_main_queue(), NULL, LBKVCRun);
+ }
+ 
+ // LogicBridge test input (LB_MENU_PERFORM="<seconds>:<item_title>+<seconds>:<title>..."): after that many seconds

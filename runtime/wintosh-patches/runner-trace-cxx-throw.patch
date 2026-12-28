@@ -1,0 +1,62 @@
+--- a/darling_windows_runner.cpp
++++ darling_windows_runner.cpp
+@@ -16,6 +16,7 @@
+ #include <windows.h>
+ 
+ #include <cctype>
++#include <cstdlib>
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+@@ -297,8 +298,50 @@
+ 	// MSVC reports first-chance C++ throws as 0xE06D7363. Let the C++ runtime
+ 	// unwind them to their host catch blocks; only unhandled machine exceptions
+ 	// should be converted into a guest-fault report here.
+-	if (code == 0xE06D7363u)
++	if (code == 0xE06D7363u) {
++		// LogicBridge diagnostic (LB_TRACE_CXX_THROW): the type of each C++ exception thrown and the host frames of
++		// the throw (guest frames have no Windows module and show as addresses), for the first 300 throws.
++		static const bool trace = std::getenv("LB_TRACE_CXX_THROW") != nullptr;
++		static LONG traced = 0;
++		if (trace && traced < 300 && pointers->ExceptionRecord->NumberParameters >= 4) {
++			const auto* record = pointers->ExceptionRecord;
++			const auto image = static_cast<std::uint64_t>(record->ExceptionInformation[3]);
++			const auto* throw_info = reinterpret_cast<const std::int32_t*>(record->ExceptionInformation[2]);
++			const char* type = "?";
++			if (throw_info != nullptr && image != 0) {
++				// _ThrowInfo: attributes, pmfnUnwind, pForwardCompat, pCatchableTypeArray (image-relative)
++				const auto* catchable = reinterpret_cast<const std::int32_t*>(image + static_cast<std::uint32_t>(throw_info[3]));
++				if (catchable[0] > 0) {
++					const auto* first = reinterpret_cast<const std::int32_t*>(image + static_cast<std::uint32_t>(catchable[1]));
++					// _CatchableType: properties, pType (TypeDescriptor: vftable, spare, name[])
++					const auto* descriptor = reinterpret_cast<const char*>(image + static_cast<std::uint32_t>(first[1]));
++					type = descriptor + 16;
++				}
++			}
++			void* frames[24]{};
++			ULONG hash = 0;
++			const auto count = RtlCaptureStackBackTrace(0, 24, frames, &hash);
++			// each distinct stack once
++			static SRWLOCK seen_lock = SRWLOCK_INIT;
++			static ULONG seen[512]; static int seen_count = 0;
++			bool known = false;
++			AcquireSRWLockExclusive(&seen_lock);
++			for (int i = 0; i < seen_count; ++i) if (seen[i] == hash) { known = true; break; }
++			if (!known && seen_count < 512) seen[seen_count++] = hash;
++			ReleaseSRWLockExclusive(&seen_lock);
++			if (known) return EXCEPTION_CONTINUE_SEARCH;
++			std::string line = std::string("LB_CXX_THROW ") + type + " thread " + std::to_string(GetCurrentThreadId());
++			for (USHORT i = 1; i < count; ++i) {
++				const auto where = DescribeFaultAddress(reinterpret_cast<std::uint64_t>(frames[i]));
++				char raw[32]; std::snprintf(raw, sizeof raw, "0x%llx", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(frames[i])));
++				line += " < " + (where.empty() ? std::string(raw) : where);
++			}
++			line += "\n";
++			std::fputs(line.c_str(), stderr);
++			std::fflush(stderr);
++		}
+ 		return EXCEPTION_CONTINUE_SEARCH;
++	}
+ 	// Informational exceptions are not faults: a debugger-style thread name (0x406D1388, raised by graphics drivers
+ 	// for their worker threads), OutputDebugString (0x40010006/0x4001000A). Their raisers catch them themselves; a
+ 	// report here also ran a driver thread's small stack out.

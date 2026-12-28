@@ -1,0 +1,82 @@
+--- a/NSPredicateParser.ym
++++ b/darling-foundation/src/NSPredicateParser.ym
+@@ -180,6 +180,8 @@
+ 
+ %token <string> IDENTIFIER
+ 
++%token SUBQUERY
++
+ %%
+ 
+ Start:
+@@ -237,6 +239,9 @@
+ | KeypathExpression                       { $$ = $1; }
+ | ValueExpression                         { $$ = $1; }
+ | LPAREN Expression RPAREN                { $$ = $2; }
++| SUBQUERY LPAREN Expression COMMA Variable COMMA Predicate RPAREN
++                                          { /* LogicBridge: SUBQUERY(collection, $variable, predicate), as on macOS */
++                                            $$ = [[[NSSubqueryExpression alloc] initWithExpression:$3 usingIteratorVariable:$5 predicate:$7] autorelease]; }
+ 
+ BinaryExpression:
+   Expression POWER Expression      { $$ = binaryFunc(raise_toPower_, $1, $3); }
+@@ -298,6 +303,27 @@
+     {
+         keyPath = [rhs keyPath];
+     }
++    else if (![lhs isKindOfClass:[NSKeyPathExpression class]] && [rhs isKindOfClass:[NSKeyPathExpression class]])
++    {
++        // LogicBridge: a key path applied to another kind of expression ("$pack.identifier", "FUNCTION(...).name",
++        // "{...}.name") is a key path expression whose operand is that expression, as on macOS; asking the variable
++        // or function for its own key path raised "NSVariableExpression keyPath requires a subclass implementation"
++        // (Logic's sound library filter, MAUCPackageFilterProvider).
++        NSExpression *path = [NSExpression _newKeyPathExpressionForString:[rhs keyPath]];
++        NSExpression *result = [[[NSKeyPathExpression alloc] initWithOperand:lhs andKeyPath:path] autorelease];
++        [path release];
++        return result;
++    }
++    else if ([lhs isKindOfClass:[NSKeyPathExpression class]] && ![[lhs operand] isKindOfClass:[NSSelfExpression class]] &&
++             [rhs isKindOfClass:[NSKeyPathExpression class]])
++    {
++        // "$pack.a.b": the operand stays, the key paths are joined.
++        NSString *joined = [NSString stringWithFormat:@"%@.%@", [[(NSKeyPathExpression *)lhs pathExpression] keyPath], [rhs keyPath]];
++        NSExpression *path = [NSExpression _newKeyPathExpressionForString:joined];
++        NSExpression *result = [[[NSKeyPathExpression alloc] initWithOperand:[lhs operand] andKeyPath:path] autorelease];
++        [path release];
++        return result;
++    }
+     else
+     {
+         keyPath = [NSString stringWithFormat:@"%@.%@", [lhs keyPath], [rhs keyPath]];
+@@ -334,8 +360,14 @@
+     _parsePredicateError(error);
+ }
+ 
++// LogicBridge: the format being parsed, for the error message (macOS names it: 'Unable to parse the format string
++// "..."').
++static __thread NSString *currentPredicateFormat;
++
+ void _parsePredicateError(const char *error)
+ {
++    if (currentPredicateFormat != nil)
++        [NSException raise:NSInvalidArgumentException format:@"Unable to parse the format string \"%@\" (%s)", currentPredicateFormat, error];
+     [NSException raise:NSInvalidArgumentException format:@"Error parsing predicate format: %s", error];
+ }
+ 
+@@ -372,9 +404,14 @@
+     _predicate_lexer_create(formatBytes, &lexer, &state);
+ 
+     NSPredicate *predicate = nil;
+-    predicate_parse(lexer, args, &predicate);
+-
+-    _predicate_lexer_destroy(lexer, state);
++    NSString *previousFormat = currentPredicateFormat;
++    currentPredicateFormat = format;
++    @try {
++        predicate_parse(lexer, args, &predicate);
++    } @finally {
++        currentPredicateFormat = previousFormat;
++        _predicate_lexer_destroy(lexer, state);
++    }
+ 
+     return predicate;
+ }

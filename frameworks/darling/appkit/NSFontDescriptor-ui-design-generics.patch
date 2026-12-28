@@ -1,0 +1,14 @@
+--- a/NSFontDescriptor.m
++++ NSFontDescriptor.m
+@@ -233,9 +233,9 @@
+ 
+     NSString *generic = nil;
+     if ([design isEqualToString: NSFontDescriptorSystemDesignSerif]) {
+-        generic = @"serif";
++        generic = @"ui-serif"; // LogicBridge: the system's serif and monospaced designs (New York, SF Mono), as rounded
+     } else if ([design isEqualToString: NSFontDescriptorSystemDesignMonospaced]) {
+-        generic = @"monospace";
++        generic = @"ui-monospace";
+     } else if ([design isEqualToString: NSFontDescriptorSystemDesignRounded]) {
+         generic = @"ui-rounded";
+     } else if (![design isEqualToString: NSFontDescriptorSystemDesignDefault]) {

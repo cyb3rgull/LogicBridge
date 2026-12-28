@@ -1,0 +1,940 @@
+--- a/NSGraphicsStyle.m
++++ b/NSGraphicsStyle.m
+@@ -17,6 +17,8 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ #import "NSInterfaceGraphics.h"
++#include <mach-o/dyld.h>
++#include <string.h>
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSColor.h>
+ #import <AppKit/NSFont.h>
+@@ -28,6 +30,9 @@
+ #import <AppKit/NSInterfacePartDisabledAttributedString.h>
+ #import <AppKit/NSAppearance.h>
+ #import <AppKit/NSWindow.h>
++#import <AppKit/NSPanel.h>
++#import <AppKit/NSTabView.h>
++#import <AppKit/NSPopUpButton.h>
+ #import <AppKit/NSApplication.h>
+ 
+ /* Whether the control being drawn takes the dark look: the drawing appearance (set from the view's effective
+@@ -105,7 +110,17 @@
+         NSMutableArray *found = [NSMutableArray array];
+         if (getenv("LB_NO_THEME_FALLBACK") == NULL) {
+             NSMutableArray *bundles = [NSMutableArray arrayWithObject: [NSBundle mainBundle]];
+-            [bundles addObjectsFromArray: [NSBundle allFrameworks]];
++            // (the application's own ones among the loaded images: +allFrameworks makes a bundle for every image, 0.3 s at the first scroller)
++            NSString *own = [[NSBundle mainBundle] bundlePath];
++            for (uint32_t i = 0; i < _dyld_image_count(); i++) {
++                const char *name = _dyld_get_image_name(i);
++                if (name == NULL || strstr(name, ".framework/") == NULL) continue;
++                NSString *path = [NSString stringWithUTF8String: name];
++                if (![path hasPrefix: own]) continue;
++                NSRange end = [path rangeOfString: @".framework/" options: NSBackwardsSearch];
++                NSBundle *framework = end.length ? [NSBundle bundleWithPath: [path substringToIndex: NSMaxRange(end) - 1]] : nil;
++                if (framework != nil && ![bundles containsObject: framework]) [bundles addObject: framework];
++            }
+             for (NSBundle *bundle in bundles) {
+                 NSString *directory = [bundle resourcePath];
+                 if ([directory hasPrefix: @"/System/"] || [directory hasPrefix: @"/usr/"] || directory == nil)
+@@ -203,6 +218,221 @@
+     return LBThemeRenditionFrom(view, element, part, size, 0, state, value, active, NO);
+ }
+ 
++// The middle of a long scroller: artwork that is the same all along it. Its two ends are drawn, and the pixels between them are copies of
++// a line across (every pixel of 2400 was mixed from four of the artwork, several times at every step of a drag). Only in a view's own
++// bitmap, and only over a background that is the same all along as well; the result is that of drawing all of it.
++@interface NSObject (LBScaledLayerContext) - (void) _lbPixelsChanged; - (BOOL) _lbClipLetsThrough: (CGRect) part; @end
++static BOOL LBThemeDrawLong(NSBitmapImageRep *rep, NSRect target, NSRect source, BOOL vertical) {
++    CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];
++    if (context == NULL || ![(id) context respondsToSelector: @selector(_lbPixelsChanged)])
++        return NO;
++    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform(context);
++    if (t.b != 0 || t.c != 0 || t.a == 0 || t.d == 0)
++        return NO;
++    CGRect all = CGRectApplyAffineTransform(NSRectToCGRect(target), t);
++    CGFloat from = vertical ? CGRectGetMinY(all) : CGRectGetMinX(all), to = vertical ? CGRectGetMaxY(all) : CGRectGetMaxX(all);
++    long wide = (long) CGBitmapContextGetWidth(context), high = (long) CGBitmapContextGetHeight(context), row = (long) CGBitmapContextGetBytesPerRow(context);
++    uint8_t *bytes = CGBitmapContextGetData(context);
++    long first = (long) ceil(from) + 8, last = (long) floor(to) - 8; // between them: copies
++    long side0 = (long) floor(vertical ? CGRectGetMinX(all) : CGRectGetMinY(all)) - 1, side1 = (long) ceil(vertical ? CGRectGetMaxX(all) : CGRectGetMaxY(all)) + 1;
++    side0 = MAX(0, side0);
++    side1 = MIN(vertical ? wide : high, side1);
++    if (bytes == NULL || CGBitmapContextGetBitsPerPixel(context) != 32 || last - first < 64 || from < 0 || to > (vertical ? high : wide) || side1 <= side0 ||
++        !CGRectContainsRect(CGContextGetClipBoundingBox(context), NSRectToCGRect(target)))
++        return NO;
++    // The artwork: the same line, all along the part that is taken from it.
++    NSSize size = [rep size];
++    long pixelsWide = [rep pixelsWide], pixelsHigh = [rep pixelsHigh], step = [rep bytesPerRow];
++    const uint8_t *art = [rep bitsPerPixel] == 32 && ![rep isPlanar] ? [rep bitmapData] : NULL;
++    if (art == NULL || size.width <= 0 || size.height <= 0)
++        return NO;
++    CGFloat along = vertical ? size.height : size.width;
++    long count = vertical ? pixelsHigh : pixelsWide;
++    CGFloat a0 = (vertical ? source.origin.y : source.origin.x) * count / along, a1 = a0 + (vertical ? source.size.height : source.size.width) * count / along;
++    if (vertical) { // (the first row is the top one)
++        CGFloat turned = count - a1;
++        a1 = count - a0;
++        a0 = turned;
++    }
++    long p0 = MAX(0, (long) floor(a0)), p1 = MIN(count, (long) ceil(a1));
++    if (p1 <= p0)
++        return NO;
++    if (vertical) {
++        for (long y = p0 + 1; y < p1; y++)
++            if (memcmp(art + y * step, art + p0 * step, (size_t) pixelsWide * 4) != 0)
++                return NO;
++    } else {
++        for (long y = 0; y < pixelsHigh; y++) {
++            const uint32_t *line = (const uint32_t *) (const void *) (art + y * step);
++            for (long x = p0 + 1; x < p1; x++)
++                if (line[x] != line[p0])
++                    return NO;
++        }
++    }
++    // What is there already
++    long begin = first - 5, end = last + 5;
++    // (A view marked in two places has a clip of two rectangles: the line to copy might be in neither.)
++    long across0 = MAX(side0, (long) floor(vertical ? CGRectGetMinX(all) : CGRectGetMinY(all))), across1 = MIN(side1, (long) ceil(vertical ? CGRectGetMaxX(all) : CGRectGetMaxY(all)));
++    if (![(id) context _lbClipLetsThrough: vertical ? CGRectMake(across0, begin, across1 - across0, end - begin) : CGRectMake(begin, across0, end - begin, across1 - across0)])
++        return NO;
++    if (vertical) {
++        for (long y = begin + 1; y < end; y++)
++            if (memcmp(bytes + y * row + side0 * 4, bytes + begin * row + side0 * 4, (size_t) (side1 - side0) * 4) != 0)
++                return NO;
++    } else {
++        for (long y = side0; y < side1; y++) {
++            const uint32_t *line = (const uint32_t *) (const void *) (bytes + y * row);
++            uint32_t other = 0;
++            for (long x = begin; x < end; x++)
++                other |= line[x] ^ line[begin];
++            if (other != 0)
++                return NO;
++        }
++    }
++    for (int i = 0; i < 2; i++) {
++        CGRect part = all;
++        if (vertical) {
++            part.origin.y = i == 0 ? from : last;
++            part.size.height = i == 0 ? first - from : to - last;
++        } else {
++            part.origin.x = i == 0 ? from : last;
++            part.size.width = i == 0 ? first - from : to - last;
++        }
++        LBThemeDrawRep(rep, NSRectFromCGRect(CGRectApplyAffineTransform(part, CGAffineTransformInvert(t))), source);
++    }
++    [(id) context _lbPixelsChanged];
++    if (vertical) {
++        for (long y = first - 4; y < last + 4; y++)
++            memcpy(bytes + y * row + side0 * 4, bytes + begin * row + side0 * 4, (size_t) (side1 - side0) * 4);
++    } else {
++        for (long y = side0; y < side1; y++) {
++            uint32_t *line = (uint32_t *) (void *) (bytes + y * row), pixel = line[begin];
++            for (long x = first - 4; x < last + 4; x++)
++                line[x] = pixel;
++        }
++    }
++    return YES;
++}
++
++// The same for any background and any clip of whole pixels (a strip of a scroller that grew with the window: 0.4 ms each, five of them at
++// every step): the line across is drawn once into a bitmap of its own, kept, and mixed with what is there, row by row.
++// LB_NO_EVEN_TRACKS=1: off.
++typedef struct { const void *art; CGAffineTransform place; NSRect source; CGFloat across0, across1; long side0, side1; BOOL vertical, flipped; uint32_t *line; } LBEvenLine;
++static const uint32_t *LBThemeEvenLine(NSBitmapImageRep *rep, const uint8_t *art, NSRect target, NSRect source, CGAffineTransform t, CGRect all, long side0, long side1, BOOL vertical) {
++    static LBEvenLine lines[12];
++    static int next;
++    LBEvenLine want = {rep, CGAffineTransformMake(t.a, 0, 0, t.d, 0, 0), source, vertical ? CGRectGetMinX(all) - side0 : CGRectGetMinY(all) - side0, vertical ? CGRectGetMaxX(all) - side0 : CGRectGetMaxY(all) - side0, 0, side1 - side0, vertical, LBThemeFlipped(), NULL};
++    for (int i = 0; i < 12; i++)
++        if (lines[i].line != NULL && lines[i].art == want.art && lines[i].side1 == want.side1 && lines[i].vertical == vertical && lines[i].flipped == want.flipped && lines[i].place.a == t.a && lines[i].place.d == t.d &&
++            fabs(lines[i].across0 - want.across0) < 0.001 && fabs(lines[i].across1 - want.across1) < 0.001 && NSEqualRects(lines[i].source, source))
++            return lines[i].line;
++    enum { kAlong = 9 };
++    long middle = (long) floor(vertical ? CGRectGetMidY(all) : CGRectGetMidX(all)) - kAlong / 2, wide = vertical ? want.side1 : kAlong, high = vertical ? kAlong : want.side1;
++    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
++    CGContextRef own = CGBitmapContextCreate(NULL, wide, high, 8, 0, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++    CGColorSpaceRelease(space);
++    if (own == NULL)
++        return NULL;
++    // Its first row is the top one, as that of the view's bitmap; from there the picture lies as in the view, moved by whole pixels.
++    CGAffineTransform base = CGContextGetUserSpaceToDeviceSpaceTransform(own), there = t;
++    there.tx -= vertical ? side0 : middle;
++    there.ty -= vertical ? middle : side0;
++    CGContextConcatCTM(own, CGAffineTransformConcat(there, CGAffineTransformInvert(base)));
++    BOOL flipped = want.flipped;
++    [NSGraphicsContext saveGraphicsState];
++    [NSGraphicsContext setCurrentContext: [NSGraphicsContext graphicsContextWithGraphicsPort: own flipped: flipped]];
++    LBThemeDrawRep(rep, target, source);
++    [NSGraphicsContext restoreGraphicsState];
++    const uint8_t *drawn = CGBitmapContextGetData(own);
++    long row = (long) CGBitmapContextGetBytesPerRow(own);
++    want.line = drawn != NULL ? malloc((size_t) want.side1 * 4) : NULL;
++    for (long i = 0; want.line != NULL && i < want.side1; i++) {
++        const uint32_t *at = (const uint32_t *) (const void *) (vertical ? drawn + kAlong / 2 * row + i * 4 : drawn + i * row + kAlong / 2 * 4);
++        const uint32_t *beside = (const uint32_t *) (const void *) (vertical ? drawn + (kAlong / 2 + 1) * row + i * 4 : drawn + i * row + (kAlong / 2 + 1) * 4);
++        if (*at != *beside) { // not even after all
++            free(want.line);
++            want.line = NULL;
++            break;
++        }
++        want.line[i] = *at;
++    }
++    CGContextRelease(own);
++    if (want.line == NULL)
++        return NULL;
++    LBEvenLine *slot = &lines[next];
++    next = (next + 1) % 12;
++    if (slot->line != NULL) {
++        free(slot->line);
++        [(id) slot->art release];
++    }
++    [rep retain]; // (its address is the key)
++    *slot = want;
++    return slot->line;
++}
++static inline uint32_t LBOver(uint32_t s, uint32_t d) {
++    uint32_t left = 255 - (s >> 24), rb = (d & 0x00FF00FF) * left + 0x00800080, ag = ((d >> 8) & 0x00FF00FF) * left + 0x00800080;
++    rb = ((rb + ((rb >> 8) & 0x00FF00FF)) >> 8) & 0x00FF00FF;
++    ag = (ag + ((ag >> 8) & 0x00FF00FF)) & 0xFF00FF00;
++    return s + (rb | ag);
++}
++static BOOL LBThemeDrawEven(NSBitmapImageRep *rep, NSRect target, NSRect source, BOOL vertical) {
++    static int off = -1;
++    if (off < 0)
++        off = getenv("LB_NO_EVEN_TRACKS") != NULL;
++    CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];
++    if (off || context == NULL || ![NSThread isMainThread] || ![(id) context respondsToSelector: @selector(_lbPixelsChanged)])
++        return NO;
++    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform(context);
++    if (t.b != 0 || t.c != 0 || t.a == 0 || t.d == 0)
++        return NO;
++    CGRect all = CGRectApplyAffineTransform(NSRectToCGRect(target), t), clip = CGRectApplyAffineTransform(CGContextGetClipBoundingBox(context), t);
++    long wide = (long) CGBitmapContextGetWidth(context), high = (long) CGBitmapContextGetHeight(context), row = (long) CGBitmapContextGetBytesPerRow(context);
++    uint8_t *bytes = CGBitmapContextGetData(context);
++    if (bytes == NULL || CGBitmapContextGetBitsPerPixel(context) != 32 || CGRectIsNull(clip) || CGRectIsInfinite(clip) || !(fabs(CGRectGetMaxX(all)) + fabs(CGRectGetMaxY(all)) < 1e6))
++        return NO;
++    CGFloat from = vertical ? CGRectGetMinY(all) : CGRectGetMinX(all), to = vertical ? CGRectGetMaxY(all) : CGRectGetMaxX(all);
++    CGFloat clip0 = vertical ? CGRectGetMinY(clip) : CGRectGetMinX(clip), clip1 = vertical ? CGRectGetMaxY(clip) : CGRectGetMaxX(clip);
++    CGFloat beside0 = vertical ? CGRectGetMinX(clip) : CGRectGetMinY(clip), beside1 = vertical ? CGRectGetMaxX(clip) : CGRectGetMaxY(clip);
++    CGFloat across0 = vertical ? CGRectGetMinX(all) : CGRectGetMinY(all), across1 = vertical ? CGRectGetMaxX(all) : CGRectGetMaxY(all);
++    long side0 = (long) floor(across0 + 0.001), side1 = (long) ceil(across1 - 0.001);
++    // Across, all of it is wanted: a clip that ends within it is left to the usual way.
++    if (side1 - side0 < 1 || side1 - side0 > 64 || side0 < 0 || side1 > (vertical ? wide : high) || beside0 > across0 + 0.01 || beside1 < across1 - 0.01)
++        return NO;
++    // Along: whole pixels, away from the two ends (at a scale of 125 % they lie between pixels; they are drawn as usual, below).
++    long first = MAX((long) ceil(from) + 8, (long) ceil(clip0 - 0.01)), last = MIN((long) floor(to) - 8, (long) floor(clip1 + 0.01));
++    first = MAX(first, 0);
++    last = MIN(last, vertical ? high : wide);
++    if (last - first < 32)
++        return NO;
++    const uint8_t *art = [rep bitsPerPixel] == 32 && ![rep isPlanar] ? [rep bitmapData] : NULL;
++    if (art == NULL)
++        return NO;
++    const uint32_t *line = LBThemeEvenLine(rep, art, target, source, t, all, side0, side1, vertical);
++    long x0 = vertical ? side0 : first, x1 = vertical ? side1 : last, y0 = vertical ? first : side0, y1 = vertical ? last : side1;
++    if (line == NULL || ![(id) context _lbClipLetsThrough: CGRectMake(x0, y0, x1 - x0, y1 - y0)])
++        return NO;
++    CGAffineTransform back = CGAffineTransformInvert(t);
++    for (int end = 0; end < 2; end++) {
++        // (short of the pixel where the even part begins, or a rounding error lets the ends draw that one too)
++        CGFloat a = end == 0 ? floor(from) - 1 : last + 0.01, b = end == 0 ? first - 0.01 : ceil(to) + 1;
++        if (MIN(b, clip1) - MAX(a, clip0) <= 0.01 || MIN(b, to) - MAX(a, from) <= 0.01)
++            continue;
++        CGContextSaveGState(context);
++        CGContextClipToRect(context, CGRectApplyAffineTransform(vertical ? CGRectMake(side0 - 1, a, side1 - side0 + 2, b - a) : CGRectMake(a, side0 - 1, b - a, side1 - side0 + 2), back));
++        LBThemeDrawRep(rep, target, source);
++        CGContextRestoreGState(context);
++    }
++    [(id) context _lbPixelsChanged];
++    for (long y = y0; y < y1; y++) {
++        uint32_t *to = (uint32_t *) (void *) (bytes + y * row);
++        for (long x = x0; x < x1; x++) {
++            uint32_t s = line[vertical ? x - side0 : y - side0];
++            to[x] = s >> 24 == 255 ? s : s == 0 ? to[x] : LBOver(s, to[x]);
++        }
++    }
++    return YES;
++}
++
+ // A rendition stretched over `rect` along one axis: its two ends keep their size (the catalog's three slices, or
+ // half of the artwork's short side), the middle fills between them. Across the axis the artwork fills the
+ // rectangle when `fill` is set and otherwise keeps its own size, centred.
+@@ -223,14 +453,29 @@
+     CGFloat length = vertical ? rect.size.height : rect.size.width, room = vertical ? rect.size.width : rect.size.height;
+     CGFloat drawnCap = MIN(cap, floor(length / 2));
+     CGFloat thickness = fill ? room : across, offset = fill ? 0 : floor((room - across) / 2);
++    // The parts meet at whole pixels: at a scale of 1.25 a line stayed empty between them.
++    // (R565: the scale is not in the CTM, that one is in points)
++    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform([[NSGraphicsContext currentContext] graphicsPort]);
++    CGFloat scale = vertical ? t.d : t.a, shift = vertical ? t.ty : t.tx, start = vertical ? NSMinY(rect) : NSMinX(rect);
++    CGFloat edges[4] = {0, drawnCap, length - drawnCap, length};
++    if (t.b == 0 && t.c == 0 && scale != 0)
++        for (int i = 1; i < 3; i++)
++            edges[i] = (floor((start + edges[i]) * scale + shift + 0.5) - shift) / scale - start;
++    // A source rectangle is measured from the bottom of the artwork, the target of a flipped view from its top.
++    BOOL fromTop = vertical && LBThemeFlipped();
+     for (int i = 0; i < 3; i++) {
+         CGFloat from = i == 0 ? 0 : i == 1 ? cap : along - cap, fromLength = i == 1 ? along - 2 * cap : cap;
+-        CGFloat to = i == 0 ? 0 : i == 1 ? drawnCap : length - drawnCap, toLength = i == 1 ? length - 2 * drawnCap : drawnCap;
++        // (a hair in from the joints: an end past the pixel's edge by a rounding error was drawn a pixel into its neighbour)
++        CGFloat to = edges[i] + (i > 0 ? 0.004 : 0), toLength = edges[i + 1] - (i < 2 ? 0.004 : 0) - to;
++        if (fromTop)
++            from = along - from - fromLength;
+         if (fromLength <= 0 || toLength <= 0)
+             continue;
+         NSRect source = vertical ? NSMakeRect(0, from, size.width, fromLength) : NSMakeRect(from, 0, fromLength, size.height);
+         NSRect target = vertical ? NSMakeRect(NSMinX(rect) + offset, NSMinY(rect) + to, thickness, toLength)
+                                  : NSMakeRect(NSMinX(rect) + to, NSMinY(rect) + offset, toLength, thickness);
++        if (i == 1 && (LBThemeDrawEven(rep, target, source, vertical) || LBThemeDrawLong(rep, target, source, vertical)))
++            continue;
+         LBThemeDrawRep(rep, target, source);
+     }
+     return YES;
+@@ -278,6 +523,9 @@
+ 
+ static NSRect NSAquaToggleBoxRect(NSRect rect, BOOL radio, NSControlSize controlSize);
+ 
++static BOOL LBFluentIn(NSView *view);
++static void LBDisclosure(NSRect rect, BOOL open, BOOL enabled);
++
+ @implementation NSGraphicsStyle
+ 
+ static NSDictionary *sNormalMenuTextAttributes = nil;
+@@ -548,30 +796,22 @@
+     rect.size.width -= (margins.left + margins.right);
+     rect.size.height -= (margins.top + margins.bottom);
+ 
+-    NSRange range = NSMakeRange(0, [string length]);
+-
+-    if (enabled) {
+-        if (!selected) {
+-            [mutableString
+-                    addAttributes:
+-                            [NSDictionary
+-                                    dictionaryWithObject:
+-                                            [NSColor menuItemTextColor]
+-                                                  forKey: NSForegroundColorAttributeName]
+-                            range: range];
+-        }
+-        [mutableString drawInRect: rect];
+-    } else {
+-        if (!selected) {
+-            [mutableString
+-                    addAttributes:
+-                            [NSDictionary
+-                                    dictionaryWithObject: [NSColor disabledControlTextColor]
+-                                                  forKey: NSForegroundColorAttributeName]
+-                            range: range];
+-        }
+-        [mutableString drawInRect: rect];
+-    }
++    // What has no colour of its own takes the one of the item's state (LogicBridge R543: the selected item too; it was drawn in black, the
++    // colour of text without one). A colour set in the title stays.
++    NSColor *color = !enabled ? [NSColor disabledControlTextColor]
++                     : selected ? [NSColor selectedMenuItemTextColor] : [NSColor menuItemTextColor];
++    NSUInteger at = 0, length = [mutableString length];
++
++    while (at < length) {
++        NSRange run = NSMakeRange(at, 0);
++
++        if ([mutableString attribute: NSForegroundColorAttributeName atIndex: at longestEffectiveRange: &run
++                             inRange: NSMakeRange(0, length)] == nil)
++            [mutableString addAttribute: NSForegroundColorAttributeName value: color range: run];
++        at = MAX(NSMaxRange(run), at + 1);
++    }
++    [mutableString drawInRect: rect];
++    [mutableString release];
+ }
+ 
+ - (void) drawMenuCheckmarkInRect: (NSRect) rect
+@@ -812,6 +1052,12 @@
+ {
+     CGFloat fraction = enabled ? 1.0 : 0.5;
+ 
++    // LogicBridge (R562): in the windows of the system, what opens and closes a part has the arrow head of Windows 11 instead of a triangle.
++    if (LBFluentIn(_view) && [[image name] hasPrefix: @"NSButtonCell_disclosure_"]) {
++        LBDisclosure(rect, [_view isKindOfClass: [NSButton class]] ? [(NSButton *) _view state] != 0 : [[image name] hasSuffix: @"selected"], enabled);
++        return;
++    }
++
+     [image drawInRect: rect
+              fromRect: NSZeroRect
+             operation: NSCompositeSourceOver
+@@ -865,6 +1111,13 @@
+         [[NSColor colorWithCalibratedWhite: 142 / 255.0 alpha: 1] setFill];
+         NSRectFill(top);
+         return NSInsetRect(rect, 2, 2);
++    }
++
++    if (NSAquaDrawsDark()) {
++        // LogicBridge: the well in the dark appearance is a button like the ones beside it, with the colour in it (its frame was white).
++        [[NSColor colorWithCalibratedWhite: 1 alpha: enabled ? (active ? 0.4 : 0.25) : 0.13] setFill];
++        [[NSBezierPath bezierPathWithRoundedRect: rect xRadius: 4 yRadius: 4] fill];
++        return NSInsetRect(rect, 4, 4);
+     }
+ 
+     CGFloat alpha = enabled ? 1 : 0.5;
+@@ -1046,6 +1299,16 @@
+ 
+ @end
+ 
++static BOOL LBFluentIn(NSView *view);
++static NSColor *LBInk(CGFloat alpha);
++static NSRect LBPlate(NSRect r, CGFloat radius, NSColor *fill, NSColor *edge);
++// Under a scroller of a dialog lies what is under the list beside it.
++static void LBScrollerGround(NSView *view, NSRect rect) {
++    NSScrollView *around = [view isKindOfClass: [NSScrollView class]] ? (NSScrollView *) view : [view enclosingScrollView]; // (the corner is drawn by the scroll view itself)
++    NSColor *ground = [around drawsBackground] ? [around backgroundColor] : nil;
++    [ground ?: [NSColor windowBackgroundColor] set];
++    NSRectFillUsingOperation(rect, NSCompositeSourceOver);
++}
+ @implementation NSGraphicsStyle (NSScroller)
+ 
+ - (void) drawScrollerButtonInRect: (NSRect) rect
+@@ -1102,6 +1365,12 @@
+                       highlight: (BOOL) highlight
+ {
+     CGFloat thickness = vertical ? rect.size.width : rect.size.height;
++    if (LBFluentIn(_view)) { // (a slim bar without a well, a little wider under the pointer)
++        CGFloat bar = highlight ? 7 : 5, side = floor((thickness - bar) / 2);
++        NSRect at = vertical ? NSMakeRect(NSMinX(rect) + side, NSMinY(rect) + 2, bar, NSHeight(rect) - 4) : NSMakeRect(NSMinX(rect) + 2, NSMinY(rect) + side, NSWidth(rect) - 4, bar);
++        LBPlate(at, bar / 2, LBInk(highlight ? 0.62 : 0.5), nil);
++        return;
++    }
+     // Scroller knob from the appearance catalog (element 18, part 10; state 1 while pressed or under the pointer).
+     NSDictionary *themed = LBThemeRenditionDirected(_view, 18, 10, thickness >= 15 ? 0 : 1, vertical ? 1 : 0, highlight ? 1 : 0, 0, YES);
+     if (themed != nil && LBThemeDrawStretched(themed, vertical ? NSInsetRect(rect, 0, 1) : NSInsetRect(rect, 1, 0), vertical, NO))
+@@ -1126,6 +1395,10 @@
+                         vertical: (BOOL) vertical
+                         upOrLeft: (BOOL) upOrLeft
+ {
++    if (LBFluentIn(_view)) {
++        LBScrollerGround(_view, rect);
++        return;
++    }
+     // Scroller track from the appearance catalog (element 18, part 9).
+     CGFloat trackThickness = vertical ? rect.size.width : rect.size.height;
+     NSDictionary *themed = LBThemeRenditionDirected(_view, 18, 9, trackThickness >= 15 ? 0 : 1, vertical ? 1 : 0, 0, 0, YES);
+@@ -1179,6 +1452,10 @@
+ // QUIRK: same evidence as -drawScrollerTrackInRect:vertical:upOrLeft:. Test: tests/appkit-scroller-parts.m
+ // (test_quirk_scroll_view_corner)
+ - (void) drawScrollerCornerInRect: (NSRect) rect flipped: (BOOL) flipped {
++    if (LBFluentIn(_view)) {
++        LBScrollerGround(_view, rect);
++        return;
++    }
+     // The corner from the appearance catalog (element 18, part 8).
+     NSDictionary *themed = LBThemeRenditionDirected(_view, 18, 8, rect.size.width >= 15 ? 0 : 1, 0, 0, 0, YES);
+     if (themed != nil && LBThemeDrawStretched(themed, rect, NO, YES))
+@@ -1361,7 +1638,13 @@
+ 
+ @implementation NSGraphicsStyle (NSTableView)
+ 
++// LogicBridge: the header in the dark appearance. The values of the light look below are mapped to the dark control
++// background (30, as controlBackgroundColor) and to lines lighter than it; the title is white there (headerTextColor)
++// and could not be read on the white cell (the column titles of Logic's Event List). [INFERRED: the layout is the light
++// one, the dark grey values are not measured on a Mac.]
+ static void NSTableHeaderFill(NSRect rect, CGFloat white) {
++    if (NSAquaDrawsDark())
++        white = white >= 255 ? 30 : white >= 229 ? 58 : white >= 220 ? 72 : 56;
+     [[NSColor colorWithCalibratedWhite: white / 255.0 alpha: 1] setFill];
+     NSRectFill(rect);
+ }
+@@ -1470,6 +1753,25 @@
+                          bordered: (BOOL) bordered
+                           pressed: (BOOL) pressed
+ {
++    if (NSAquaDrawsDark()) {
++        // LogicBridge: the arrow on a round button of the accent colour, as the pop-up buttons have it, in place of a raised square.
++        NSRect button = NSInsetRect(rect, 1.5, 1.5);
++        CGFloat x = NSMidX(button), y = NSMidY(button), down = [[NSGraphicsContext currentContext] isFlipped] ? 1 : -1;
++        NSBezierPath *arrow = [NSBezierPath bezierPath];
++
++        [(enabled ? (pressed ? [[NSColor controlAccentColor] highlightWithLevel: 0.25] : [NSColor controlAccentColor]) : [NSColor colorWithCalibratedWhite: 1 alpha: 0.13]) setFill];
++        [[NSBezierPath bezierPathWithRoundedRect: button xRadius: 3.5 yRadius: 3.5] fill];
++        [arrow moveToPoint: NSMakePoint(x - 3.5, y - 1.75 * down)];
++        [arrow lineToPoint: NSMakePoint(x, y + 1.75 * down)];
++        [arrow lineToPoint: NSMakePoint(x + 3.5, y - 1.75 * down)];
++        [arrow setLineWidth: 1.5];
++        [arrow setLineCapStyle: NSRoundLineCapStyle];
++        [arrow setLineJoinStyle: NSRoundLineJoinStyle];
++        [[NSColor colorWithCalibratedWhite: 1 alpha: enabled ? 1 : 0.35] setStroke];
++        [arrow stroke];
++        return;
++    }
++
+     NSImage *image = [NSImage imageNamed: @"NSComboBoxCellDown"];
+     NSSize imageSize = [image size];
+     NSRect imageRect;
+@@ -1581,6 +1883,122 @@
+ 
+ @end
+ 
++// ---- LogicBridge: the standard controls look like those of Windows 11 (docs/R559) ----
++// Logic's windows on Windows showed settings and dialogs with the controls of an old macOS. A control that the view's own appearance has artwork for
++// (Logic's own controls) is still drawn from that; the others take this look. The measures (heights, places of the text) stay those of AppKit, since the
++// layouts of the application are made for them. LB_AQUA_CONTROLS=1: the look of macOS as before.
++// Only where the system's own controls stand: in windows of settings and in dialogs. Logic's own windows (tracks, mixer, editors, plug-ins) keep their look.
++// Dialogs and settings are panels everywhere, and what an application draws its work in is a window.
++@interface NSWindow (LBWhatItIs) - (BOOL) isSheet; @end
++static BOOL LBSystemWindow(NSWindow *window) {
++    // (A window with a button for the Return key is a dialog too: the project chooser.)
++    return [window isKindOfClass: [NSPanel class]] || [window isSheet] || [window defaultButtonCell] != nil;
++}
++static BOOL LBFluentIn(NSView *view) {
++    static int on = -1, trace = -1;
++    if (on < 0)
++        on = getenv("LB_AQUA_CONTROLS") == NULL, trace = getenv("LB_TRACE_FLUENT") != NULL;
++    NSWindow *window = [view window];
++    if (trace) {
++        static NSMutableSet *told = nil;
++        if (told == nil)
++            told = [NSMutableSet new];
++        NSAppearance *look = [view effectiveAppearance];
++        NSString *own = [look respondsToSelector: @selector(_catalogPath)] ? [look _catalogPath] : nil;
++        NSMutableString *line = [NSMutableString stringWithFormat: @"window \"%@\"", [window title]];
++        for (Class c = [window class]; c != Nil && c != [NSResponder class]; c = [c superclass])
++            [line appendFormat: @" %s", class_getName(c)];
++        [line appendFormat: @" mask %lx level %ld sheet %d controller %s delegate %s toolbar %d look %@ catalog %@ view %s", (unsigned long) [window styleMask], (long) [window level],
++            (int) [window isSheet], object_getClassName([window windowController]), object_getClassName([window delegate]), [window toolbar] != nil, [look name], [own lastPathComponent], object_getClassName(view)];
++        if (![told containsObject: line]) {
++            [told addObject: line];
++            fprintf(stderr, "LB_FLUENT %s\n", [line UTF8String]);
++        }
++    }
++    return on && LBSystemWindow(window);
++}
++static NSColor *LBInk(CGFloat alpha) { return [NSColor colorWithCalibratedWhite: NSAquaDrawsDark() ? 1 : 0 alpha: alpha]; }
++static NSColor *LBAccent(CGFloat alpha) { return [[NSColor controlAccentColor] colorWithAlphaComponent: alpha]; }
++static CGContextRef LBPort(void) { return [[NSGraphicsContext currentContext] graphicsPort]; }
++// One line as thin as the screen shows it sharply: whole pixels, one up to a scale of 1.9.
++static CGFloat LBHair(void) {
++    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform(LBPort());
++    CGFloat scale = fabs(t.a) > 0 ? fabs(t.a) : 1;
++    return MAX(1.0, floor(scale + 0.1)) / scale;
++}
++// The rectangle with its four edges on the pixels of the screen (125 and 150 percent put them between two).
++static NSRect LBOnPixels(NSRect r) {
++    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform(LBPort());
++    if (t.b != 0 || t.c != 0 || t.a == 0 || t.d == 0)
++        return r;
++    CGFloat x0 = (round(NSMinX(r) * t.a + t.tx) - t.tx) / t.a, x1 = (round(NSMaxX(r) * t.a + t.tx) - t.tx) / t.a;
++    CGFloat y0 = (round(NSMinY(r) * t.d + t.ty) - t.ty) / t.d, y1 = (round(NSMaxY(r) * t.d + t.ty) - t.ty) / t.d;
++    return NSMakeRect(x0, y0, x1 - x0, y1 - y0);
++}
++static NSBezierPath *LBRound(NSRect r, CGFloat radius) {
++    radius = MAX(0, MIN(radius, MIN(NSWidth(r), NSHeight(r)) / 2));
++    return [NSBezierPath bezierPathWithRoundedRect: r xRadius: radius yRadius: radius];
++}
++// A plate: filled, with a thin line just inside its edge. Answers the rectangle it took.
++static NSRect LBPlate(NSRect r, CGFloat radius, NSColor *fill, NSColor *edge) {
++    CGFloat h = LBHair();
++    r = LBOnPixels(r);
++    if (NSWidth(r) < 2 * h || NSHeight(r) < 2 * h)
++        return r;
++    if (fill != nil) {
++        [fill setFill];
++        [LBRound(r, radius) fill];
++    }
++    if (edge != nil) {
++        NSBezierPath *line = LBRound(NSInsetRect(r, h / 2, h / 2), radius - h / 2);
++        [edge setStroke];
++        [line setLineWidth: h];
++        [line stroke];
++    }
++    return r;
++}
++// The plate of a button, a list button and a stepper.
++static NSRect LBButtonPlate(NSRect r, BOOL accent, BOOL pressed, BOOL enabled) {
++    BOOL dark = NSAquaDrawsDark();
++    if (accent && enabled)
++        return LBPlate(r, 4, LBAccent(pressed ? 0.75 : 1), LBInk(dark ? 0.1 : 0.08));
++    if (dark)
++        return LBPlate(r, 4, LBInk(!enabled ? 0.045 : pressed ? 0.05 : 0.095), LBInk(enabled ? 0.095 : 0.06));
++    return LBPlate(r, 4, [NSColor colorWithCalibratedWhite: 1 alpha: !enabled ? 0.4 : pressed ? 0.5 : 0.85], LBInk(enabled ? 0.16 : 0.08));
++}
++// An arrow head around a point; up on the screen where the context has y upwards.
++static void LBChevron(NSPoint c, CGFloat half, BOOL up, NSColor *color) {
++    NSBezierPath *path = [NSBezierPath bezierPath];
++    CGFloat d = (up ? 1 : -1) * half / 2;
++    [path moveToPoint: NSMakePoint(c.x - half, c.y - d)];
++    [path lineToPoint: NSMakePoint(c.x, c.y + d)];
++    [path lineToPoint: NSMakePoint(c.x + half, c.y - d)];
++    [path setLineWidth: MAX(1, half * 0.3)];
++    [path setLineCapStyle: NSRoundLineCapStyle];
++    [path setLineJoinStyle: NSRoundLineJoinStyle];
++    [color setStroke];
++    [path stroke];
++}
++
++// The arrow head before a part that opens: to the right while it is closed, down while it is open.
++static void LBDisclosure(NSRect rect, BOOL open, BOOL enabled) {
++    CGFloat half = 3.7;
++    NSPoint c = NSMakePoint(NSMidX(rect), NSMidY(rect));
++    if (open) {
++        LBChevron(c, half, NO, LBInk(enabled ? 0.8 : 0.3));
++        return;
++    }
++    NSBezierPath *path = [NSBezierPath bezierPath];
++    [path moveToPoint: NSMakePoint(c.x - half / 2, c.y + half)];
++    [path lineToPoint: NSMakePoint(c.x + half / 2, c.y)];
++    [path lineToPoint: NSMakePoint(c.x - half / 2, c.y - half)];
++    [path setLineWidth: MAX(1, half * 0.3)];
++    [path setLineCapStyle: NSRoundLineCapStyle];
++    [path setLineJoinStyle: NSRoundLineJoinStyle];
++    [LBInk(enabled ? 0.8 : 0.3) setStroke];
++    [path stroke];
++}
++
+ @implementation NSGraphicsStyle (NSTextField)
+ 
+ - (void) drawTextFieldBorderInRect: (NSRect) rect
+@@ -1594,7 +2012,10 @@
+ static void textFieldBezelOutline(NSRect rect, BOOL enabled) {
+     if (NSWidth(rect) <= 0 || NSHeight(rect) <= 0)
+         return;
+-    [[NSColor colorWithCalibratedWhite: 0 alpha: enabled ? 0.2 : 0.1] setFill];
++    if (NSAquaDrawsDark())
++        [[NSColor colorWithCalibratedWhite: 1 alpha: enabled ? 0.16 : 0.08] setFill];
++    else
++        [[NSColor colorWithCalibratedWhite: 0 alpha: enabled ? 0.2 : 0.1] setFill];
+     CGFloat sideH = MAX(0.0, NSHeight(rect) - 2);
+     NSRect outline[4] = {NSMakeRect(NSMinX(rect), NSMinY(rect), NSWidth(rect), 1),
+                          NSMakeRect(NSMinX(rect), NSMaxY(rect) - 1, NSWidth(rect), 1),
+@@ -1614,7 +2035,23 @@
+         // one point outline of black at 20%, 10% when the field is disabled. Not documented. Evidence: black-box
+         // renders of NSTextField on macOS 10.14.4 at 1x (tier 2), probe mac-probes/aqua-toolbar.m of the
+         // research notes. Tests: appkit-textfield-aqua.m, appkit-toolbar-controls-aqua.m (test_quirk_field_bezels)
+-        [[NSColor whiteColor] setFill];
++        // LogicBridge: in the dark appearance the field is that of textBackgroundColor (white in the light one) with an outline of white. (Fields were white with
++        // white text: "My Info" in Logic's settings.)
++        if (LBFluentIn(_view)) {
++            // (the line along the bottom is stronger; the field itself has the colour that the text is edited on)
++            NSRect plate = LBPlate(rect, 3, [NSColor textBackgroundColor], LBInk(enabled ? 0.11 : 0.06));
++            if (enabled) {
++                CGFloat h = LBHair();
++                CGContextRef ctx = LBPort();
++                CGContextSaveGState(ctx);
++                [LBRound(plate, 3) addClip];
++                [LBInk(0.4) setFill];
++                NSRectFillUsingOperation(NSMakeRect(NSMinX(plate), LBThemeFlipped() ? NSMaxY(plate) - h : NSMinY(plate), NSWidth(plate), h), NSCompositeSourceOver);
++                CGContextRestoreGState(ctx);
++            }
++            return;
++        }
++        [[NSColor textBackgroundColor] setFill];
+         NSRectFill(NSInsetRect(rect, 1, 1));
+         textFieldBezelOutline(rect, enabled);
+     } else {
+@@ -1647,6 +2084,14 @@
+ }
+ 
+ - (void) drawTabViewBoxInRect: (NSRect) rect {
++    if (LBFluentIn(_view)) {
++        // (the tabs stand above the plate, not on its edge)
++        CGFloat above = [_view isKindOfClass: [NSTabView class]] && [(NSTabView *) _view numberOfTabViewItems] > 0 ? 15 : 0;
++        if (LBThemeFlipped()) rect.origin.y += above;
++        rect.size.height -= above;
++        LBPlate(rect, 6, LBInk(0.03), LBInk(0.075));
++        return;
++    }
+     NSBezierPath *path = NSAquaRoundedPath(NSInsetRect(rect, 0.5, 0.5), NSAquaTabCornerRadius);
+ 
+     // QUIRK: under DarkAqua the box is a white fill at 3% with a white outline at about 15% (the light look
+@@ -1663,6 +2108,12 @@
+ 
+ - (void) drawTabStripInRect: (NSRect) rect {
+     BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++
++    if (LBFluentIn(_view)) { // (the tabs of a tab view stand free, a segmented control is one plate)
++        if (![_view isKindOfClass: [NSTabView class]])
++            LBPlate(rect, 4, LBInk(0.055), LBInk(0.085));
++        return;
++    }
+ 
+     if (NSAquaDrawsDark()) {
+         // QUIRK: under DarkAqua the strip is translucent white (25%) over the window colour with a lighter line
+@@ -1697,7 +2148,23 @@
+     [edge stroke];
+ }
+ 
++- (BOOL) _lbFluent {
++    return LBFluentIn(_view);
++}
++
+ - (void) drawSelectedTabInRect: (NSRect) rect stripRect: (NSRect) stripRect active: (BOOL) active {
++    if (LBFluentIn(_view)) { // (a line of the accent colour under the chosen one)
++        BOOL tabs = [_view isKindOfClass: [NSTabView class]];
++        CGFloat thick = MAX(2, 2.5), length = tabs ? 18 : MIN(16, NSWidth(rect) * 0.5);
++        BOOL down = LBThemeFlipped();
++        if (!tabs)
++            LBPlate(rect, 4, LBInk(NSAquaDrawsDark() ? 0.13 : 0.02), LBInk(0.1));
++        NSRect line = NSMakeRect(NSMidX(rect) - length / 2, down ? NSMaxY(rect) - thick - (tabs ? -1 : 0.8) : NSMinY(rect) + (tabs ? -1 : 0.8), length, thick);
++        line = LBOnPixels(line);
++        [(active || tabs ? LBAccent(1) : LBInk(0.45)) setFill];
++        [LBRound(line, NSHeight(line) / 2) fill];
++        return;
++    }
+     CGContextRef ctx = [[NSGraphicsContext currentContext] graphicsPort];
+     BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+@@ -1711,7 +2178,7 @@
+         // look; the active blue is that of the dark push button (tier 2 for the button, inference for the tab).
+         // Test: appkit-dark-segmented-tabs.m
+         CGFloat darkBlue[8] = {26 / 255.0, 98 / 255.0, 231 / 255.0, 1, 23 / 255.0, 89 / 255.0, 206 / 255.0, 1};
+-        CGFloat darkGray[8] = {1, 1, 1, 0.33, 1, 1, 1, 0.33};
++        CGFloat darkGray[8] = {1, 1, 1, 0.16, 1, 1, 1, 0.16}; // LogicBridge (R574): macOS 11 and later: a quiet plate with a light label, no longer the light one of 10.14
+ 
+         memcpy(blue, darkBlue, sizeof(blue));
+         memcpy(gray, darkGray, sizeof(gray));
+@@ -1731,6 +2198,13 @@
+ }
+ 
+ - (void) drawTabDividerInRect: (NSRect) rect {
++    if (LBFluentIn(_view)) {
++        if (![_view isKindOfClass: [NSTabView class]]) {
++            [LBInk(0.07) setFill];
++            NSRectFillUsingOperation(LBOnPixels(NSInsetRect(rect, 0, 3)), NSCompositeSourceOver);
++        }
++        return;
++    }
+     if (NSAquaDrawsDark()) {
+         // QUIRK: under DarkAqua the divider is black at 16% over the strip. Not documented. Evidence: black-box
+         // renders on macOS 10.14.4 at 3x (tier 2). Test: appkit-dark-segmented-tabs.m
+@@ -1794,6 +2268,7 @@
+     return NSMakeRect(NSMinX(rect) + NSAquaToggleBoxInset(radio, controlSize), NSMaxY(rect) - top - size, size, size);
+ }
+ 
++static __thread BOOL sFluentToggle; // (set by the two methods below: the window is one of the system's)
+ static void NSAquaDrawToggleUncached(NSRect rect, BOOL radio, NSInteger state, BOOL highlighted, BOOL enabled,
+                                      BOOL active, NSControlSize controlSize)
+ {
+@@ -1818,6 +2293,42 @@
+     // a disabled control is drawn at half strength (explicitly: not every context honours a global alpha)
+     CGFloat alpha = enabled ? 1 : 0.5;
+ 
++    if (sFluentToggle) {
++        // (both are as large as each other in Windows 11; the larger circle of the Mac lost its left edge at that of the view)
++        CGFloat h = LBHair(), k = size / 14;
++        if (radio) box = NSInsetRect(box, 0.75 * size / 16, 0.75 * size / 16), k = NSWidth(box) / 14;
++        NSRect b = LBOnPixels(NSMakeRect(NSMinX(box) - 0.5 * k, NSMinY(box) - 0.25 * k, NSWidth(box) + 0.5 * k, NSHeight(box) + 0.5 * k));
++        if (NSHeight(b) != NSWidth(b)) b.size.height = b.size.width;
++        CGFloat radius = radio ? NSWidth(b) / 2 : 3.5 * k;
++        NSColor *mark = [NSColor colorWithCalibratedWhite: 1 alpha: enabled ? 1 : 0.55];
++        if (marked)
++            LBPlate(b, radius, enabled ? LBAccent(highlighted ? 0.75 : 1) : LBInk(0.2), nil);
++        else {
++            LBPlate(b, radius, dark ? [NSColor colorWithCalibratedWhite: 0 alpha: enabled ? 0.12 : 0] : LBInk(0.02), LBInk((dark ? 0.58 : 0.5) * (enabled ? 1 : 0.35)));
++            if (highlighted) LBPlate(NSInsetRect(b, h, h), radius - h, LBInk(0.08), nil);
++        }
++        if (marked && state == NSMixedState) {
++            NSRect bar = LBOnPixels(NSMakeRect(NSMidX(b) - NSWidth(b) * 0.27, NSMidY(b) - h * 0.75, NSWidth(b) * 0.54, 1.5 * h));
++            [mark setFill];
++            NSRectFillUsingOperation(bar, NSCompositeSourceOver);
++        } else if (marked && radio) {
++            CGFloat r = NSWidth(b) * (highlighted ? 0.19 : 0.23);
++            [mark setFill];
++            [[NSBezierPath bezierPathWithOvalInRect: NSMakeRect(NSMidX(b) - r, NSMidY(b) - r, 2 * r, 2 * r)] fill];
++        } else if (marked) {
++            NSBezierPath *check = [NSBezierPath bezierPath];
++            CGFloat w = NSWidth(b);
++            [check moveToPoint: NSMakePoint(NSMinX(b) + 0.255 * w, NSMinY(b) + 0.49 * w)];
++            [check lineToPoint: NSMakePoint(NSMinX(b) + 0.43 * w, NSMinY(b) + 0.315 * w)];
++            [check lineToPoint: NSMakePoint(NSMinX(b) + 0.755 * w, NSMinY(b) + 0.66 * w)];
++            [check setLineWidth: MAX(h, 0.095 * w)];
++            [check setLineCapStyle: NSRoundLineCapStyle];
++            [check setLineJoinStyle: NSRoundLineJoinStyle];
++            [mark setStroke];
++            [check stroke];
++        }
++        return;
++    }
+     CGContextSaveGState(ctx);
+     if (blue) {
+         [highlighted ? [NSColor colorWithCalibratedRed: 15 / 255.0 green: 98 / 255.0 blue: 253 / 255.0 alpha: alpha]
+@@ -1915,7 +2426,7 @@
+                                           NSControlSize controlSize, int scale)
+ {
+     static NSMutableDictionary *cache;
+-    NSString *key = [NSString stringWithFormat: @"%d.%ld.%d.%d.%d.%ld.%d.%d", radio, (long) state, highlighted, enabled, active,
++    NSString *key = [NSString stringWithFormat: @"%d.%d.%ld.%d.%d.%d.%ld.%d.%d", sFluentToggle, radio, (long) state, highlighted, enabled, active,
+                                                  (long) controlSize, scale, NSAquaDrawsDark()];
+ 
+     @synchronized([NSGraphicsStyle class]) {
+@@ -1997,6 +2508,7 @@
+         LBThemeDrawCentered(themed, NSAquaToggleBoxRect(rect, NO, controlSize));
+         return;
+     }
++    sFluentToggle = LBFluentIn(_view);
+     NSAquaDrawToggle(rect, NO, state, highlighted, enabled, active, controlSize);
+ }
+ 
+@@ -2013,6 +2525,7 @@
+         LBThemeDrawCentered(themed, NSAquaToggleBoxRect(rect, YES, controlSize));
+         return;
+     }
++    sFluentToggle = LBFluentIn(_view);
+     NSAquaDrawToggle(rect, YES, state, highlighted, enabled, active, controlSize);
+ }
+ 
+@@ -2044,6 +2557,10 @@
+                                             defaulted && enabled ? 1 : 0, active);
+     if (themed != nil && LBThemeDrawThreePartHorizontal(themed, rect))
+         return;
++    if (LBFluentIn(_view)) {
++        LBButtonPlate(rect, defaulted, pressed, enabled);
++        return;
++    }
+     CGContextRef ctx = [[NSGraphicsContext currentContext] graphicsPort];
+     NSRect body = NSMakeRect(NSMinX(rect), NSMinY(rect) + 1, NSWidth(rect), NSHeight(rect) - 1);
+     CGFloat radius = MIN(4.5, NSHeight(body) / 4.5);
+@@ -2083,9 +2600,12 @@
+         CGGradientRef gradient = CGGradientCreateWithColorComponents(
+                 space, dark ? (pressed ? darkDown : darkNormal) : (pressed ? down : normal), NULL, 2);
+ 
++        // LogicBridge (R562): as large as the gray plate of a button of the same size (it looked a point larger all around)
++        NSRect fill = dark ? NSInsetRect(body, 1, 1) : body;
++        if (dark) shape = [NSBezierPath bezierPathWithRoundedRect: fill xRadius: MAX(radius - 1, 0) yRadius: MAX(radius - 1, 0)];
+         CGContextSaveGState(ctx);
+         [shape addClip];
+-        CGContextDrawLinearGradient(ctx, gradient, CGPointMake(0, NSMaxY(body)), CGPointMake(0, NSMinY(body)), 0);
++        CGContextDrawLinearGradient(ctx, gradient, CGPointMake(0, NSMaxY(fill)), CGPointMake(0, NSMinY(fill)), 0);
+         CGContextRestoreGState(ctx);
+         CGGradientRelease(gradient);
+         CGColorSpaceRelease(space);
+@@ -2094,7 +2614,7 @@
+             [[NSColor colorWithCalibratedWhite: 1 alpha: 0.18] setFill];
+             CGContextSaveGState(ctx);
+             [shape addClip];
+-            NSRectFillUsingOperation(NSMakeRect(NSMinX(body), NSMaxY(body) - 1, NSWidth(body), 1), NSCompositeSourceOver);
++            NSRectFillUsingOperation(NSMakeRect(NSMinX(fill), NSMaxY(fill) - 1, NSWidth(fill), 1), NSCompositeSourceOver);
+             CGContextRestoreGState(ctx);
+             [[NSColor colorWithCalibratedWhite: 0 alpha: 0.2] setStroke];
+         } else
+@@ -2157,6 +2677,21 @@
+     // in the catalog's gray instead of on a blue cap.
+     NSDictionary *themed = LBThemeRendition(_view, 97, 0, controlSize, !enabled ? 4 : pressed ? 2 : 0, 0, active);
+     BOOL themedBezel = themed != nil && LBThemeDrawThreePartHorizontal(themed, rect);
++    if (!themedBezel && LBFluentIn(_view)) { // (a list button: as high as a button where the view has the room, with one arrow)
++        NSRect plate = rect;
++        CGFloat want = index == 0 ? 22 : index == 1 ? 18 : 15;
++        if ([_view isKindOfClass: [NSPopUpButton class]] && NSHeight(plate) < want) {
++            CGFloat grow = (MIN(want, NSHeight([_view bounds])) - NSHeight(plate)) / 2;
++            if (grow > 0) plate = NSInsetRect(plate, 0, -grow);
++            // (the cell may draw in a system of its own that is moved by a point)
++            CGAffineTransform moved = CGContextGetCTM(LBPort());
++            CGFloat low = NSMinY([_view bounds]) - (fabs(moved.ty) < 4 ? moved.ty : 0);
++            plate.origin.y = MAX(low, MIN(plate.origin.y, low + NSHeight([_view bounds]) - NSHeight(plate)));
++        }
++        plate = LBButtonPlate(plate, NO, pressed, enabled);
++        LBChevron(NSMakePoint(NSMaxX(plate) - capWidth * 0.7, NSMidY(plate)), capWidth * 0.25, NO, LBInk(enabled ? 0.8 : 0.3));
++        return;
++    }
+     if (themedBezel)
+         blue = NO;
+     else
+@@ -2170,10 +2705,14 @@
+         CGGradientRef gradient = CGGradientCreateWithColorComponents(
+                 space, dark ? (pressed ? darkDown : darkNormal) : (pressed ? down : normal), NULL, 2);
+ 
++        // LogicBridge (R562): in the dark look the plate of the button stops a point inside its edge, which hardly shows; the cap
++        // ends with it (it stood out above and below the gray)
++        NSRect fill = dark ? NSInsetRect(body, 1, 1) : body;
++        CGFloat round = dark ? MAX(radius - 1, 0) : radius;
+         CGContextSaveGState(ctx);
+-        [[NSBezierPath bezierPathWithRoundedRect: body xRadius: radius yRadius: radius] addClip];
++        [[NSBezierPath bezierPathWithRoundedRect: fill xRadius: round yRadius: round] addClip];
+         CGContextClipToRect(ctx, cap);
+-        CGContextDrawLinearGradient(ctx, gradient, CGPointMake(0, NSMaxY(body)), CGPointMake(0, NSMinY(body)), 0);
++        CGContextDrawLinearGradient(ctx, gradient, CGPointMake(0, NSMaxY(fill)), CGPointMake(0, NSMinY(fill)), 0);
+         CGContextRestoreGState(ctx);
+         CGGradientRelease(gradient);
+         CGColorSpaceRelease(space);
+@@ -2210,6 +2749,10 @@
+ // rounded rectangle filled with black at 4% and outlined with black at about 6% (about 10% along the top
+ // edge), inset 3 points from the sides of the view. Test: appkit-box-aqua.m
+ - (void) drawAquaBoxInRect: (NSRect) rect {
++    if (LBFluentIn(_view)) {
++        LBPlate(rect, 6, LBInk(0.03), LBInk(0.075));
++        return;
++    }
+     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect: NSInsetRect(rect, 0.5, 0.5) xRadius: 4 yRadius: 4];
+ 
+     // QUIRK: under DarkAqua the box is a white fill at 3% with a white outline at about 15% (the light look
+@@ -2530,6 +3073,16 @@
+                            enabled: (BOOL) enabled
+                             active: (BOOL) active
+ {
++    if (LBFluentIn(_view)) {
++        CGFloat r = MIN(NSWidth(rect), NSHeight(rect)) / 2;
++        [LBInk(enabled ? 0.38 : 0.16) setFill];
++        [LBRound(rect, r) fill];
++        if (enabled && NSWidth(fillRect) > 0 && NSHeight(fillRect) > 0) {
++            [(active ? LBAccent(1) : LBInk(0.6)) setFill];
++            [LBRound(fillRect, r) fill];
++        }
++        return;
++    }
+     [[NSColor colorWithCalibratedWhite: 0 alpha: enabled ? 0.22 : 0.11] setFill];
+     [[NSBezierPath bezierPathWithRoundedRect: rect xRadius: 1.5 yRadius: 1.5] fill];
+     if (enabled && NSWidth(fillRect) > 0 && NSHeight(fillRect) > 0) {
+@@ -2605,7 +3158,9 @@
+     CGContextSetLineWidth(ctx, 2);
+     NSAquaAddKnobPath(ctx, NSWidth(rect), NSHeight(rect), pointing);
+     CGContextStrokePath(ctx);
+-    CGContextSetGrayFillColor(ctx, enabled ? 1 : 251 / 255.0, 1);
++    // LogicBridge (R574): in the dark look the knob of a control that is disabled steps back like its labels do (it stayed the brightest
++    // thing in the side panel of the piano roll when no region was chosen)
++    CGContextSetGrayFillColor(ctx, enabled ? 1 : (NSAquaDrawsDark() ? 0.42 : 251 / 255.0), 1);
+     NSAquaAddKnobPath(ctx, NSWidth(rect), NSHeight(rect), pointing);
+     CGContextFillPath(ctx);
+     CGContextRestoreGState(ctx);
+@@ -2616,10 +3171,28 @@
+                           enabled: (BOOL) enabled
+                           flipped: (BOOL) flipped
+ {
++    if (LBFluentIn(_view)) { // (round also beside tick marks: at the flat end of the pointed one, which lies on the track)
++        BOOL dark = NSAquaDrawsDark(), across = pointing == NSMinXEdge || pointing == NSMaxXEdge;
++        CGFloat d = pointing < 0 ? MIN(NSWidth(rect), NSHeight(rect)) : across ? NSHeight(rect) : NSWidth(rect);
++        NSRect knob = NSMakeRect(NSMidX(rect) - d / 2, NSMidY(rect) - d / 2, d, d);
++        if (pointing == NSMinXEdge) knob.origin.x = NSMaxX(rect) - d;
++        else if (pointing == NSMaxXEdge) knob.origin.x = NSMinX(rect);
++        else if (pointing >= 0) knob.origin.y = (pointing == NSMaxYEdge) == flipped ? NSMaxY(rect) - d : NSMinY(rect);
++        LBPlate(knob, d / 2, [NSColor colorWithCalibratedWhite: dark ? 0.27 : 1 alpha: 1], LBInk(dark ? 0.12 : 0.18));
++        CGFloat r = d * 0.29;
++        [(enabled ? LBAccent(1) : LBInk(0.3)) setFill];
++        [[NSBezierPath bezierPathWithOvalInRect: NSMakeRect(NSMidX(knob) - r, NSMidY(knob) - r, 2 * r, 2 * r)] fill];
++        return;
++    }
+     NSAquaDrawKnobShape([[NSGraphicsContext currentContext] graphicsPort], rect, pointing, enabled, flipped);
+ }
+ 
+ - (void) drawAquaSliderTickInRect: (NSRect) rect {
++    if (LBFluentIn(_view)) {
++        [LBInk(0.35) setFill];
++        NSRectFillUsingOperation(LBOnPixels(rect), NSCompositeSourceOver);
++        return;
++    }
+     [[NSColor colorWithCalibratedWhite: 0 alpha: 0.36] setFill];
+     NSRectFillUsingOperation(rect, NSCompositeSourceOver);
+ }
+@@ -2652,6 +3225,18 @@
+     static const CGFloat radii[3] = {5, 4, 4}, tips[3] = {6, 5, 4}, arms[3] = {2.5, 2.5, 2};
+     int index = controlSize == NSSmallControlSize ? 1 : (controlSize == NSMiniControlSize ? 2 : 0);
+     BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++    if (LBFluentIn(_view)) {
++        BOOL down = LBThemeFlipped();
++        NSRect plate = LBButtonPlate(rect, NO, NO, enabled);
++        for (int i = 0; i < 2; i++) { // (0: the upper half on the screen)
++            BOOL upper = i == 0;
++            CGFloat mid = NSMidY(plate), y0 = upper == down ? NSMinY(plate) : mid, half = NSHeight(plate) / 2;
++            if (upper ? upHighlighted : downHighlighted)
++                LBPlate(NSMakeRect(NSMinX(plate), y0, NSWidth(plate), half), 3, LBInk(0.12), nil);
++            LBChevron(NSMakePoint(NSMidX(plate), y0 + half / 2), arms[index] + 0.3, upper != down, LBInk(enabled ? 0.8 : 0.3));
++        }
++        return;
++    }
+     CGContextRef ctx = [[NSGraphicsContext currentContext] graphicsPort];
+     CGFloat w = NSWidth(rect), h = NSHeight(rect), r = radii[index];
+ 

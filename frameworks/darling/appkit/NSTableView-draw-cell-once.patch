@@ -1,0 +1,43 @@
+--- a/AppKit/NSTableView.m
++++ b/AppKit/NSTableView.m
+@@ -1967,6 +1967,20 @@
+     return dataCell;
+ }
+ 
++// NSView snapshots the current subviews after drawRect: returns, including
++// rows created while drawing. Defer attached cells to that clipped walk.
++// Direct drawRow: calls outside a display pass still paint immediately.
++static __thread NSTableView *tableInDisplayPass;
++- (void) displayRectIgnoringOpacity: (NSRect) rect {
++    NSTableView *previous = tableInDisplayPass;
++    tableInDisplayPass = self;
++    @try {
++        [super displayRectIgnoringOpacity: rect];
++    } @finally {
++        tableInDisplayPass = previous;
++    }
++}
++
+ - (void) drawRow: (NSInteger) row clipRect: (NSRect) clipRect {
+     if ([self _delegateMakesCellViews]) {
+         NSRange visibleColumns = [self columnsInRect: clipRect];
+@@ -1986,7 +2000,8 @@
+ 
+             if (groupView != nil) {
+                 [groupView setHidden: NO];
+-                [groupView displayRectIgnoringOpacity: [groupView bounds]];
++                if (tableInDisplayPass != self || ![groupView isDescendantOf: self])
++                    [groupView displayRectIgnoringOpacity: [groupView bounds]];
+             }
+             return;
+         }
+@@ -1999,7 +2014,8 @@
+ 
+             if (cellView != nil) {
+                 [cellView setHidden: NO];
+-                [cellView displayRectIgnoringOpacity: [cellView bounds]];
++                if (tableInDisplayPass != self || ![cellView isDescendantOf: self])
++                    [cellView displayRectIgnoringOpacity: [cellView bounds]];
+             }
+         }
+         return;

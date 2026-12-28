@@ -1,0 +1,94 @@
+--- a/NSStringDrawer.m
++++ b/NSStringDrawer.m
+@@ -240,9 +240,12 @@
+                 inSize: (NSSize) maxSize
+ {
+     if (maxSize.width == NSZeroSize.width &&
+-        maxSize.height == NSZeroSize.height)
+-        maxSize = NSMakeSize(NSStringDrawerLargeDimension,
++        maxSize.height == NSZeroSize.height) {
++        // As with attributed point drawing, align lines within their natural width.
++        NSSize natural = [self sizeOfString: string withAttributes: attributes inSize: NSZeroSize];
++        maxSize = NSMakeSize(natural.width > 0 ? ceil(natural.width) : NSStringDrawerLargeDimension,
+                              NSStringDrawerLargeDimension);
++    }
+     NSStringDrawer_Engine* engine =
+             [self _engineForString: string
+                         attributes: attributes
+@@ -525,6 +528,63 @@
+ // removed characters: at the end (tail), at the start (head) or around the middle. The result
+ // always has an ellipsis, so the caller decides whether the string needs one at all. Other line
+ // break modes leave the string as it is.
++// LogicBridge: the search below lays out about seven strings that are thrown away for every title that is too long: most of the
++// time of drawing a column of names. The offsets of the characters in one Core Text line tell where the cut is; the strings on
++// both sides of it are then measured whole, so that the result is that of the search. Only for text in one line without
++// tabs and attachments, whose width the text system and Core Text agree on.
++static NSAttributedString *cutString(NSAttributedString *string, NSAttributedString *ellipsis, NSLineBreakMode mode, NSInteger kept) {
++    NSInteger length = [string length], front = mode == NSLineBreakByTruncatingTail ? kept : mode == NSLineBreakByTruncatingMiddle ? (kept + 1) / 2 : 0;
++    NSInteger back = kept - front;
++    NSMutableAttributedString *result = [[[NSMutableAttributedString alloc]
++            initWithAttributedString: front > 0 || mode != NSLineBreakByTruncatingHead ? titleSubstring(string, NSMakeRange(0, front)) : ellipsis] autorelease];
++    if (front > 0 || mode != NSLineBreakByTruncatingHead)
++        [result appendAttributedString: ellipsis];
++    if (mode != NSLineBreakByTruncatingTail)
++        [result appendAttributedString: titleSubstring(string, NSMakeRange(length - back, back))];
++    return result;
++}
++
++static double lineWidth(NSAttributedString *string) {
++    CTLineRef line = CTLineCreateWithAttributedString((CFAttributedStringRef) string);
++    double width = line != NULL ? CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0;
++    if (line != NULL) CFRelease(line);
++    return width;
++}
++
++static NSAttributedString *ellipsizedLine(NSAttributedString *string, NSAttributedString *ellipsis, CGFloat width, NSLineBreakMode mode) {
++    NSInteger length = [string length];
++    unichar text[512];
++    if (length > 512)
++        return nil;
++    [[string string] getCharacters: text range: NSMakeRange(0, length)];
++    for (NSInteger i = 0; i < length; i++)
++        if (text[i] < 0x20 || text[i] == 0x85 || text[i] == 0x2028 || text[i] == 0x2029 || text[i] == 0xFFFC)
++            return nil;
++    CTLineRef line = CTLineCreateWithAttributedString((CFAttributedStringRef) string);
++    if (line == NULL)
++        return nil;
++    double whole = CTLineGetTypographicBounds(line, NULL, NULL, NULL), room = width - lineWidth(ellipsis);
++    NSInteger low = 0, high = length;
++    while (low < high) { // the most characters whose advances leave room for the ellipsis
++        NSInteger kept = (low + high + 1) / 2, front = mode == NSLineBreakByTruncatingTail ? kept : mode == NSLineBreakByTruncatingMiddle ? (kept + 1) / 2 : 0;
++        double taken = CTLineGetOffsetForStringIndex(line, front, NULL);
++        if (kept > front) taken += whole - CTLineGetOffsetForStringIndex(line, length - (kept - front), NULL);
++        if (taken <= room) low = kept; else high = kept - 1;
++    }
++    CFRelease(line);
++    NSAttributedString *result = cutString(string, ellipsis, mode, low);
++    // Kerning at the cut, and characters that cannot be parted, move it by a character or two.
++    while (low > 0 && lineWidth(result) > width)
++        result = cutString(string, ellipsis, mode, --low);
++    while (low < length) {
++        NSAttributedString *more = cutString(string, ellipsis, mode, low + 1);
++        if (lineWidth(more) > width) break;
++        result = more;
++        ++low;
++    }
++    return result;
++}
++
+ __attribute__((visibility("hidden"))) NSAttributedString *NSStringDrawerEllipsizedString(
+         NSAttributedString *string, CGFloat width, NSLineBreakMode lineBreakMode) {
+     if ([string length] == 0)
+@@ -534,6 +594,12 @@
+     NSDictionary *attributes = [string attributesAtIndex:[string length] - 1 effectiveRange: NULL];
+     NSAttributedString *ellipsis = [[[NSAttributedString alloc] initWithString:@"…" attributes: attributes] autorelease];
+ 
++    if (lineBreakMode == NSLineBreakByTruncatingHead || lineBreakMode == NSLineBreakByTruncatingMiddle || lineBreakMode == NSLineBreakByTruncatingTail) {
++        NSAttributedString *result = ellipsizedLine(string, ellipsis, width, lineBreakMode);
++        if (result != nil)
++            return result;
++    }
++
+     NSInteger left = 0;
+     NSInteger right = [string length] + 1;
+     NSInteger mid;

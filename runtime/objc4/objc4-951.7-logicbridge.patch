@@ -1,0 +1,63 @@
+diff -ru objc4.pristine/runtime/objc-cache.mm objc4/runtime/objc-cache.mm
+--- objc4.pristine/runtime/objc-cache.mm
++++ objc4/runtime/objc-cache.mm
+@@ -1141,6 +1141,13 @@
+ 
+ static int _collecting_in_critical(void)
+ {
++#if defined(LOGICBRIDGE)
++    // LogicBridge: no kernel restartable ranges and no Mach thread-state
++    // inspection on Windows yet. Report "possibly in use" so stale method
++    // caches are retained rather than freed under a running objc_msgSend.
++    // (Correct but leaks old caches; TODO: thread-suspension scan.)
++    return TRUE;
++#endif
+ 
+ #if HAVE_TASK_RESTARTABLE_RANGES
+     // Only use restartable ranges if we registered them earlier.
+diff -ru objc4.pristine/runtime/objc-config.h objc4/runtime/objc-config.h
+--- objc4.pristine/runtime/objc-config.h
++++ objc4/runtime/objc-config.h
+@@ -163,7 +163,7 @@
+ 
+ // Define HAVE_TASK_RESTARTABLE_RANGES to enable usage of
+ // task_restartable_ranges_synchronize()
+-#if   TARGET_OS_SIMULATOR || defined(__i386__) || defined(__arm__) || !TARGET_OS_MAC
++#if   TARGET_OS_SIMULATOR || defined(__i386__) || defined(__arm__) || !TARGET_OS_MAC || defined(LOGICBRIDGE)
+ #   define HAVE_TASK_RESTARTABLE_RANGES 0
+ #else
+ #   define HAVE_TASK_RESTARTABLE_RANGES 1
+@@ -323,13 +323,13 @@
+ // to a selref.
+ #define CONFIG_SHARED_CACHE_RELATIVE_DIRECT_SELECTORS 1
+ 
+-#if   TARGET_OS_MAC
++#if   TARGET_OS_MAC && !defined(LOGICBRIDGE)
+ #define HAVE_CLOCK_GETTIME_NSEC_NP 1
+ #else
+ #define HAVE_CLOCK_GETTIME_NSEC_NP 0
+ #endif
+ 
+-#if   TARGET_OS_MAC
++#if   TARGET_OS_MAC && !defined(LOGICBRIDGE)
+ #define HAVE_ASPRINTF   1
+ #else
+ #define HAVE_ASPRINTF   0
+@@ -341,7 +341,7 @@
+ #define OBJC_THREADING_PTHREADS     2   // pure pthreads
+ #define OBJC_THREADING_C11THREADS   3   // C11 threads
+ 
+-#if   TARGET_OS_MAC
++#if   TARGET_OS_MAC && !defined(LOGICBRIDGE)
+ #   define OBJC_THREADING_PACKAGE OBJC_THREADING_DARWIN
+ #elif __has_include(<threads.h>)
+ #   define OBJC_THREADING_PACKAGE  OBJC_THREADING_C11THREADS
+@@ -367,7 +367,7 @@
+ // Whether to use Rosetta APIs. macOS and iOS use it, but not simulators or
+ // other platforms. visionOS sets TARGET_OS_IOS in the internal SDK so we need
+ // to explicitly exclude that
+-#if   (TARGET_OS_OSX || TARGET_OS_IOS) && !TARGET_OS_VISION && !TARGET_OS_SIMULATOR
++#if   !defined(LOGICBRIDGE) && (TARGET_OS_OSX || TARGET_OS_IOS) && !TARGET_OS_VISION && !TARGET_OS_SIMULATOR
+ #define OBJC_USE_ROSETTA 1
+ #else
+ #define OBJC_USE_ROSETTA 0

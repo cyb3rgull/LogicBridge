@@ -1,0 +1,52 @@
+--- a/NSPopUpButton.m
++++ b/NSPopUpButton.m
+@@ -182,35 +182,49 @@
+     [_cell setPreferredEdge: edge];
+ }
+ 
++// Filling or emptying the menu is not a choice made in the pop-up button either: a bound selection is not written back to the model for it.
++// (Logic's project chooser builds the list of surround formats anew when the model changes; the first item wrote its missing tag over the format.)
+ - (void) addItemWithTitle: (NSString *) title {
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth++;
+     [_cell addItemWithTitle: title];
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth--;
+     [self invalidateIntrinsicContentSize];
+     [self setNeedsDisplay: YES];
+ }
+ 
+ - (void) addItemsWithTitles: (NSArray *) titles {
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth++;
+     [_cell addItemsWithTitles: titles];
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth--;
+     [self setNeedsDisplay: YES];
+ }
+ 
+ - (void) removeAllItems {
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth++;
+     [_cell removeAllItems];
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth--;
+     [self invalidateIntrinsicContentSize];
+     [self setNeedsDisplay: YES];
+ }
+ 
+ - (void) removeItemAtIndex: (NSInteger) index {
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth++;
+     [_cell removeItemAtIndex: index];
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth--;
+     [self setNeedsDisplay: YES];
+ }
+ 
+ - (void) removeItemWithTitle: (NSString *) title {
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth++;
+     [_cell removeItemWithTitle: title];
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth--;
+     [self setNeedsDisplay: YES];
+ }
+ 
+ - (void) insertItemWithTitle: (NSString *) title atIndex: (NSInteger) index {
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth++;
+     [_cell insertItemWithTitle: title atIndex: index];
++    NS_EXTRA(NSPopUpButton, self)->_boundChangeDepth--;
+     [self setNeedsDisplay: YES];
+ }
+ 

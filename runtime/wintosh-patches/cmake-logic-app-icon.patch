@@ -1,0 +1,30 @@
+diff --git a/wintosh-windows/CMakeLists.txt b/wintosh-windows/CMakeLists.txt
+index e5cdc2c..71f3564 100644
+--- a/wintosh-windows/CMakeLists.txt
++++ b/wintosh-windows/CMakeLists.txt
+@@ -33,6 +33,7 @@ if (WINTOSH_X64_TARGET AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/darling_windows_startup_x64.S"
+         "${CMAKE_CURRENT_SOURCE_DIR}/abi/darling_windows_variadic_x64.S"
+         "${CMAKE_CURRENT_SOURCE_DIR}/abi/darling_windows_stub_trampoline_x64.S"
++        "${CMAKE_CURRENT_SOURCE_DIR}/../../../outputs/LogicBridge/runtime/lb_sysv_varargs_x64.S"
+     )
+     set(WINTOSH_CLANG_ASM_OBJECTS)
+     foreach(asm_source IN LISTS WINTOSH_CLANG_ASM_SOURCES)
+@@ -232,6 +233,17 @@ if (WIN32)
+     # smoke targets remain separate verification programs.
+     add_executable(wintosh runtime/darling_windows_runner.cpp)
+     target_link_libraries(wintosh PRIVATE wintosh_windows_host)
++    # LogicBridge: the original Logic Pro icon from the local app bundle (made by
++    # outputs/LogicBridge/scripts/make_logic_icon.ps1 into work/wc-assets, outside the repositories) becomes the
++    # executable's icon: Explorer, shortcuts, the taskbar and the windows' title bars show it.
++    set(WINTOSH_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../../wc-assets/logic.ico")
++    if (EXISTS "${WINTOSH_APP_ICON}")
++        enable_language(RC)
++        file(TO_NATIVE_PATH "${WINTOSH_APP_ICON}" WINTOSH_APP_ICON_NATIVE)
++        string(REPLACE "\\" "\\\\" WINTOSH_APP_ICON_RC "${WINTOSH_APP_ICON_NATIVE}")
++        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wintosh_icon.rc" "1 ICON \"${WINTOSH_APP_ICON_RC}\"\n")
++        target_sources(wintosh PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/wintosh_icon.rc")
++    endif()
+     # The dyld smoke launches the CLI from its own output directory.
+     add_dependencies(wintosh_dyld_smoke wintosh)
+ 

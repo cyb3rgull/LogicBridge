@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/swift/libswiftCore.dylib'
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _swift_getObjCClassFromMetadata, _swift_deletedMethodError, _swift_once, _swift_slowAlloc, _swift_slowDealloc, _swift_allocObject, _swift_retain, _swift_retain_n, _swift_release, _swift_release_n, _swift_unknownRetain, _swift_unknownRelease, _swift_isUniquelyReferenced_nonNull_native, _swift_allocBox, _swift_deallocClassInstance, _swift_beginAccess, _swift_endAccess ]
+  - targets: [ x86_64-macos ]
+    symbols: [ _$sSbMa, _$sSiMa, _$sSdMa, _$sSfMa ]
+...

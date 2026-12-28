@@ -1,0 +1,38 @@
+--- a/NSBrowserCell.m
++++ b/NSBrowserCell.m
+@@ -134,10 +134,11 @@
+ - (NSImage *) branchImage {
+     if ([self isLeaf])
+         return nil;
++    // LogicBridge (R565): of the cell's own class, which may bring other pictures
+     else if ([self isHighlighted] || [self state])
+-        return [NSBrowserCell highlightedBranchImage];
++        return [[self class] highlightedBranchImage];
+     else
+-        return [NSBrowserCell branchImage];
++        return [[self class] branchImage];
+ }
+ 
+ - (BOOL) wraps {
+@@ -208,7 +209,9 @@
+                                        branchImageSize.height)
+                   fromRect: NSZeroRect
+                  operation: NSCompositeSourceOver
+-                  fraction: 1.0];
++                  fraction: 1.0
++            respectFlipped: YES
++                     hints: nil];
+     }
+ 
+     if (drawImage) {
+@@ -216,7 +219,9 @@
+                                       imageSize.width, imageSize.height)
+                  fromRect: NSZeroRect
+                 operation: NSCompositeSourceOver
+-                 fraction: 1.0];
++                 fraction: 1.0
++           respectFlipped: YES
++                    hints: nil];
+     }
+ }
+ 

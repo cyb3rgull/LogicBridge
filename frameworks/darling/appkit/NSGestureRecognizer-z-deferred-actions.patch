@@ -1,0 +1,159 @@
+--- NSGestureRecognizer.m
++++ NSGestureRecognizer.m
+@@ -21,6 +21,64 @@
+ #import <AppKit/AppKitIvarLayout.h>
+ #import <AppKit/NSView.h>
+ #import "NSGestureRecognizer-Private.h"
++
++#import <objc/runtime.h>
++
++// Per-recognizer storage leaves the public superclass layout unchanged.
++// A non-owning target may disappear before the next turn. Hold the selected
++// target and selector for precisely the lifetime of the queued transition.
++__attribute__((visibility("hidden")))
++@interface _LBGestureTransition : NSObject {
++@public
++    NSGestureRecognizerState state;
++    id target;
++    SEL action;
++}
++@end
++@implementation _LBGestureTransition
++- (void)dealloc {
++    [target release];
++    [super dealloc];
++}
++@end
++
++__attribute__((visibility("hidden")))
++@interface _LBGestureDelivery : NSObject {
++@public
++    NSUInteger handlers;
++    BOOL draining;
++    NSGestureRecognizerState presented;
++    NSMutableArray *pending;
++    NSTimer *timer;
++}
++@end
++@implementation _LBGestureDelivery
++- (void)dealloc {
++    [pending release];
++    [timer invalidate];
++    [timer release];
++    [super dealloc];
++}
++@end
++
++static char lbGestureDeliveryKey;
++static _LBGestureDelivery *LBDelivery(NSGestureRecognizer *recognizer, BOOL create) {
++    _LBGestureDelivery *delivery = objc_getAssociatedObject(recognizer, &lbGestureDeliveryKey);
++    if (!delivery && create) {
++        delivery = [_LBGestureDelivery new];
++        objc_setAssociatedObject(recognizer, &lbGestureDeliveryKey, delivery, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        [delivery release];
++    }
++    return delivery;
++}
++
++static void LBArmDelivery(NSGestureRecognizer *recognizer, _LBGestureDelivery *delivery) {
++    if (delivery->handlers || delivery->draining || delivery->timer || !delivery->pending) return;
++    delivery->timer = [[NSTimer timerWithTimeInterval: 0 target: recognizer
++                                            selector: @selector(_lbDeliverGestureActions:)
++                                            userInfo: nil repeats: NO] retain];
++    [[NSRunLoop currentRunLoop] addTimer: delivery->timer forMode: NSRunLoopCommonModes];
++}
+ 
+ // Private. Darling has no force touch input, so the recognizer never fires.
+ @interface NSImmediateActionGestureRecognizer : NSGestureRecognizer {
+@@ -211,7 +269,56 @@
+         [self _resetIfFinished];
+ }
+ 
++- (void) _lbDeliverGestureActions: (NSTimer *) timer {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (!delivery || (timer && timer != delivery->timer)) return;
++    [self retain];
++    [delivery->timer invalidate];
++    [delivery->timer release];
++    delivery->timer = nil;
++    @try {
++        if (delivery->handlers || delivery->draining || !delivery->pending) return;
++        // Detach first. A target may disable the recognizer in its action.
++        // Such a cancellation belongs to the next batch, never this iteration.
++        NSMutableArray *batch = delivery->pending;
++        delivery->pending = nil;
++        delivery->draining = YES;
++        @try {
++            for (_LBGestureTransition *transition in batch) {
++                delivery->presented = transition->state;
++                [transition->target performSelector: transition->action withObject: self];
++            }
++        } @finally {
++            delivery->presented = NSGestureRecognizerStatePossible;
++            delivery->draining = NO;
++            [self _resetIfFinished];
++            [batch release];
++            LBArmDelivery(self, delivery);
++        }
++    } @finally {
++        [self release];
++    }
++}
++
++// Direct sendEvent: dispatch can outrun the timer. Deliver the prior event
++// before replacing _lastEvent or letting a subclass overwrite its samples.
++- (void) _lbBeginGestureEvent {
++    _LBGestureDelivery *delivery = LBDelivery(self, YES);
++    if (!delivery->handlers && !delivery->draining && delivery->pending)
++        [self _lbDeliverGestureActions: nil];
++    delivery->handlers++;
++}
++
++- (void) _lbEndGestureEvent {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    delivery->handlers--;
++    LBArmDelivery(self, delivery);
++}
++
+ - (NSGestureRecognizerState) state {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (delivery && delivery->presented != NSGestureRecognizerStatePossible)
++        return delivery->presented;
+     return _state;
+ }
+ 
+@@ -236,8 +343,20 @@
+                 (unsigned long)[_lastEvent modifierFlags]);
+     }
+     _state = state;
+-    if (state != NSGestureRecognizerStatePossible && state != NSGestureRecognizerStateFailed && _action != NULL)
+-        [_target performSelector: _action withObject: self];
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (delivery) delivery->presented = NSGestureRecognizerStatePossible;
++    if (state != NSGestureRecognizerStatePossible && state != NSGestureRecognizerStateFailed &&
++        _action != NULL && _target != nil) {
++        if (!delivery) delivery = LBDelivery(self, YES);
++        _LBGestureTransition *transition = [_LBGestureTransition new];
++        transition->target = [_target retain];
++        transition->action = _action;
++        transition->state = state;
++        if (!delivery->pending) delivery->pending = [NSMutableArray new];
++        [delivery->pending addObject: transition];
++        [transition release];
++        LBArmDelivery(self, delivery);
++    }
+ }
+ 
+ - (void) reset {
+@@ -246,8 +365,10 @@
+ - (void) _resetIfFinished {
+     if (_state == NSGestureRecognizerStateEnded || _state == NSGestureRecognizerStateCancelled ||
+         _state == NSGestureRecognizerStateFailed) {
++        _LBGestureDelivery *delivery = LBDelivery(self, NO);
++        if (delivery && (delivery->pending || delivery->draining)) return;
++        [self reset];
+         _state = NSGestureRecognizerStatePossible;
+-        [self reset];
+     }
+ }
+ 

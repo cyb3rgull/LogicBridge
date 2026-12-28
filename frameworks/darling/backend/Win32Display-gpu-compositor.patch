@@ -1,0 +1,312 @@
+--- a/Win32Display.m
++++ darling/backend/Win32Display.m
+@@ -31,6 +31,42 @@
+ #import <QuartzCore/QuartzCore.h>
+ 
+ extern void lbws_beep(void) __attribute__((weak_import));
++// LogicBridge GPU compositor of the host (runtime/lb_gpu.hpp).
++extern uint32_t lbws_gpu_available(void) __attribute__((weak_import));
++extern void lbws_gpu_texture_update(uint64_t id, const void *bytes, uint32_t width, uint32_t height, uint32_t rowBytes,
++                                    int32_t x, int32_t y, int32_t w, int32_t h) __attribute__((weak_import));
++extern void lbws_gpu_texture_release(uint64_t id) __attribute__((weak_import));
++extern void lbws_gpu_frame(uint64_t window, uint32_t width, uint32_t height, const void *quads, uint32_t count,
++                           uint32_t quadSize) __attribute__((weak_import));
++// Keep in sync with LBGpuQuad (QuartzCore CARenderer.m) and GpuQuad (runtime/lb_gpu.hpp).
++typedef struct {
++    uint64_t tex;
++    float m[6], uv[4], color[4], clip[4], shape[4], rclip[4];
++    float shapeRadius, border, rclipRadius;
++    uint32_t flags;
++} LBGpuQuad;
++typedef struct {
++    void (*upload)(uint64_t, const void *, uint32_t, uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t);
++    void (*release)(uint64_t);
++} LBGpuHooks;
++
++// Whether windows are composited by the host's GPU (once: the host's answer, and QuartzCore told where textures go).
++static BOOL LBGpuCompositing(void) {
++    static int on = -1;
++    if (on < 0) {
++        on = lbws_gpu_available != NULL && lbws_gpu_frame != NULL && lbws_gpu_texture_update != NULL &&
++             getenv("LB_SOFTWARE_COMPOSITOR") == NULL && lbws_gpu_available() != 0;
++        LBGpuHooks *hooks = on ? (LBGpuHooks *) dlsym(RTLD_DEFAULT, "LBGpuTextureHooks") : NULL;
++        if (hooks != NULL) {
++            hooks->upload = lbws_gpu_texture_update;
++            hooks->release = lbws_gpu_texture_release;
++        } else {
++            on = 0;
++        }
++        fprintf(stderr, "LB_GPU windows are composited %s\n", on ? "by the GPU (Direct3D 11)" : "in software");
++    }
++    return on;
++}
+ extern double lbws_double_click_interval(void) __attribute__((weak_import));
+ 
+ @class Win32Window;
+@@ -124,7 +160,14 @@
+     // LogicBridge: what changed since the last present, in backing pixels (y down); everything when _damageAll.
+     LBDamage _damage;
+     BOOL _damageAll;
++    // GPU compositing: a frame is due (a layer tree changed); the backing store's texture and its size.
++    BOOL _gpuFrameNeeded;
++    O2Surface *_gpuBacking;
++    size_t _gpuBackingWidth, _gpuBackingHeight;
++    NSMutableData *_gpuQuads;
+ }
++- (void) lb_gpuFrameNeeded;
++- (void) lb_subWindowLayoutChanged;
+ - (void) lb_damagePixels: (CGRect) rect;
+ - (void) lb_damageAll;
+ - (instancetype) initWithDelegate: (NSWindow *) delegate;
+@@ -146,6 +189,8 @@
+     CGRect _clip;
+     BOOL _shown;
+     CGImageRef _image;
++    NSData *_gpuQuads;     // the layer tree as GPU quads (pixels of the sub-window, y up)
++    CGSize _gpuSize;
+ }
+ @end
+ 
+@@ -156,26 +201,26 @@
+ - (void) show {
+     if (!_shown) {
+         _shown = YES;
+-        [_parent lb_damageAll];
++        [_parent lb_subWindowLayoutChanged];
+     }
+ }
+ - (void) hide {
+     if (_shown) {
+         _shown = NO;
+-        [_parent lb_damageAll];
++        [_parent lb_subWindowLayoutChanged];
+         [_parent flushBuffer];
+     }
+ }
+ - (void) setFrame: (CGRect) frame {
+     if (!CGRectEqualToRect(frame, _frame)) {
+         _frame = frame;
+-        [_parent lb_damageAll];
++        [_parent lb_subWindowLayoutChanged];
+     }
+ }
+ - (void) setClipRect: (CGRect) clip {
+     if (!CGRectEqualToRect(clip, _clip)) {
+         _clip = clip;
+-        [_parent lb_damageAll];
++        [_parent lb_subWindowLayoutChanged];
+     }
+ }
+ - (void) setOpaque: (BOOL) opaque {}
+@@ -196,8 +241,16 @@
+         [_parent lb_damagePixels: CGRectOffset(rects[i], round(_frame.origin.x * scale), round(_frame.origin.y * scale))];
+ }
+ - (void) flush { [_parent flushBuffer]; }
++- (BOOL) lbGpuEnabled { return LBGpuCompositing(); }
++- (void) setGpuQuads: (NSData *) quads pixelSize: (CGSize) size {
++    [_gpuQuads release];
++    _gpuQuads = [quads copy];
++    _gpuSize = size;
++    [_parent lb_gpuFrameNeeded];
++}
+ - (void) dealloc {
+     [_parent lb_removeSoftSubWindow: self];
++    [_gpuQuads release];
+     CGImageRelease(_image);
+     [super dealloc];
+ }
+@@ -276,7 +329,7 @@
+     CFIndex index = CFArrayGetFirstIndexOfValue(_softSubWindows, CFRangeMake(0, CFArrayGetCount(_softSubWindows)), subwindow);
+     if (index != kCFNotFound)
+         CFArrayRemoveValueAtIndex(_softSubWindows, index);
+-        _damageAll = YES;
++    [self lb_subWindowLayoutChanged];
+ }
+ 
+ - (void) invalidate {
+@@ -286,6 +339,11 @@
+         CFRelease(_softSubWindows);
+         _softSubWindows = NULL;
+     }
++    if (_gpuBacking != nil && lbws_gpu_texture_release != NULL)
++        lbws_gpu_texture_release(0xFF00000000000000ull | (uint64_t) (uintptr_t) self);
++    _gpuBacking = nil;
++    [_gpuQuads release];
++    _gpuQuads = nil;
+     free(_compositeBytes);
+     _compositeBytes = NULL;
+     _compositeSize = 0;
+@@ -387,8 +445,24 @@
+     return CGRectIsNull(frame) ? NSRectToCGRect(_frame) : frame;
+ }
+ 
++// LogicBridge: a titled window whose title bar is part of its content and shows nothing of its own - full-size
++// content view, transparent title bar, hidden title, and no close, minimize or zoom button (Logic's splash panel) -
++// has no visible window chrome on macOS, so it gets no Windows frame either. Decided when the window is shown,
++// after the program has set these properties.
++- (void) lb_updateHostChrome {
++    if (_unmanaged || _delegate == nil || !([_delegate styleMask] & NSWindowStyleMaskTitled) ||
++        ![_cgsWindow respondsToSelector: @selector(lbSetDecorated:)])
++        return;
++    NSUInteger mask = [_delegate styleMask];
++    BOOL chromeless = (mask & NSWindowStyleMaskFullSizeContentView) && [_delegate titlebarAppearsTransparent] &&
++                      [_delegate titleVisibility] == NSWindowTitleHidden &&
++                      !(mask & (NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable));
++    [(id) _cgsWindow lbSetDecorated: !chromeless];
++}
++
+ - (void) ensureMapped {
+     if (!_mapped) {
++        [self lb_updateHostChrome];
+         [_cgsWindow orderWindow: kCGSOrderIn relativeTo: nil];
+         _mapped = YES;
+         _damageAll = YES;
+@@ -475,7 +549,7 @@
+     if (fullDamage < 0)
+         fullDamage = getenv("LB_FULL_DAMAGE") != NULL;
+     CGRect whole = CGRectMake(0, 0, width, height);
+-    BOOL newSize = rowBytes * height > _compositeSize && _softSubWindows != NULL;
++    BOOL newSize = !LBGpuCompositing() && rowBytes * height > _compositeSize && _softSubWindows != NULL;
+     LBDamage damage = {.count = 0};
+     if (_damageAll || fullDamage || newSize)
+         lbDamageAdd(&damage, whole);
+@@ -484,6 +558,16 @@
+             lbDamageAdd(&damage, CGRectIntersection(CGRectIntegral(_damage.rects[i]), whole));
+     _damageAll = NO;
+     _damage.count = 0;
++    if (LBGpuCompositing()) {
++        if (damage.count == 0 && !_gpuFrameNeeded && surface == _gpuBacking)
++            return;
++        _gpuFrameNeeded = NO;
++        [self lb_gpuFlush: surface damage: &damage];
++        if (perf)
++            fprintf(stderr, "LB_PERF flushBuffer gpu %zux%zu damage %d rects %.1fms\n", width, height, damage.count,
++                    (CFAbsoluteTimeGetCurrent() - perfStarted) * 1000.0);
++        return;
++    }
+     if (damage.count == 0) {
+         if (perf)
+             fprintf(stderr, "LB_PERF flushBuffer %zux%zu nothing changed\n", width, height);
+@@ -581,6 +665,95 @@
+     _damageAll = YES;
+ }
+ 
++- (void) lb_gpuFrameNeeded {
++    _gpuFrameNeeded = YES;
++}
++
++// A layer tree was shown, hidden, moved or clipped: the GPU draws a new frame from what it has; the CPU path
++// composites everything again.
++- (void) lb_subWindowLayoutChanged {
++    if (LBGpuCompositing())
++        _gpuFrameNeeded = YES;
++    else
++        _damageAll = YES;
++}
++
++// One frame on the GPU: the backing store (the views' own drawing) as a texture, updated in the damaged rows only,
++// then the layer trees of the sub-windows over it, as their quads. Pixels of the window, y down.
++- (void) lb_gpuFlush: (O2Surface *) surface damage: (const LBDamage *) damage {
++    size_t width = O2SurfaceGetWidth(surface), height = O2SurfaceGetHeight(surface);
++    const void *bytes = O2SurfaceGetPixelBytes(surface);
++    size_t rowBytes = O2SurfaceGetBytesPerRow(surface);
++    uint64_t host = [self lb_hostHandle];
++    if (bytes == NULL || width == 0 || height == 0 || host == 0)
++        return;
++    const uint64_t backingId = 0xFF00000000000000ull | (uint64_t) (uintptr_t) self;
++    if (surface != _gpuBacking || width != _gpuBackingWidth || height != _gpuBackingHeight) {
++        lbws_gpu_texture_update(backingId, bytes, (uint32_t) width, (uint32_t) height, (uint32_t) rowBytes, 0, 0, 0, 0);
++        _gpuBacking = surface;
++        _gpuBackingWidth = width;
++        _gpuBackingHeight = height;
++    } else {
++        for (int i = 0; i < damage->count; i++) {
++            CGRect r = CGRectIntegral(damage->rects[i]);
++            if (getenv("LB_TRACE_GPU_UPLOADS") != NULL)
++                fprintf(stderr, "LB_GPU_UPLOAD backing %s %.0f,%.0f %.0fx%.0f\n", object_getClassName(_delegate), r.origin.x, r.origin.y,
++                        r.size.width, r.size.height);
++            lbws_gpu_texture_update(backingId, bytes, (uint32_t) width, (uint32_t) height, (uint32_t) rowBytes, (int32_t) r.origin.x,
++                                    (int32_t) (height - CGRectGetMaxY(r)), (int32_t) r.size.width, (int32_t) r.size.height);
++        }
++    }
++    if (_gpuQuads == nil)
++        _gpuQuads = [[NSMutableData alloc] initWithCapacity: 256 * 1024];
++    [_gpuQuads setLength: 0];
++    LBGpuQuad backing;
++    memset(&backing, 0, sizeof(backing));
++    backing.tex = backingId;
++    backing.m[0] = width; backing.m[3] = height;
++    backing.uv[2] = backing.uv[3] = 1;
++    backing.color[0] = backing.color[1] = backing.color[2] = backing.color[3] = 1;
++    backing.clip[2] = width; backing.clip[3] = height;
++    backing.flags = 1;
++    [_gpuQuads appendBytes: &backing length: sizeof(backing)];
++    CGFloat scale = [self backingScaleFactor];
++    float H = (float) height;
++    for (CFIndex i = 0, n = _softSubWindows != NULL ? CFArrayGetCount(_softSubWindows) : 0; i < n; i++) {
++        LBSoftSubWindow *sub = (LBSoftSubWindow *) CFArrayGetValueAtIndex(_softSubWindows, i);
++        if (!sub->_shown || sub->_gpuQuads == nil)
++            continue;
++        float ox = (float) round(sub->_frame.origin.x * scale), oy = (float) round(sub->_frame.origin.y * scale);
++        // The sub-window's picture and its clip, in window pixels, y up.
++        CGRect area = CGRectMake(ox, oy, sub->_gpuSize.width, sub->_gpuSize.height);
++        if (!CGRectIsInfinite(sub->_clip) && !CGRectIsNull(sub->_clip))
++            area = CGRectIntersection(area, CGRectMake(sub->_clip.origin.x * scale, sub->_clip.origin.y * scale,
++                                                       sub->_clip.size.width * scale, sub->_clip.size.height * scale));
++        if (CGRectIsNull(area) || CGRectIsEmpty(area))
++            continue;
++        float ax0 = CGRectGetMinX(area), ax1 = CGRectGetMaxX(area), ay0 = H - CGRectGetMaxY(area), ay1 = H - CGRectGetMinY(area);
++        const LBGpuQuad *q = [sub->_gpuQuads bytes];
++        size_t count = [sub->_gpuQuads length] / sizeof(LBGpuQuad);
++        for (size_t k = 0; k < count; k++) {
++            LBGpuQuad t = q[k];
++            t.m[1] = -t.m[1]; t.m[3] = -t.m[3];
++            t.m[4] += ox; t.m[5] = H - (t.m[5] + oy);
++            float r[4];
++            #define LB_FLIP_RECT(a) do { r[0] = a[0] + ox; r[1] = H - (a[3] + oy); r[2] = a[2] + ox; r[3] = H - (a[1] + oy); \
++                                        memcpy(a, r, sizeof(r)); } while (0)
++            LB_FLIP_RECT(t.clip);
++            LB_FLIP_RECT(t.shape);
++            LB_FLIP_RECT(t.rclip);
++            #undef LB_FLIP_RECT
++            t.clip[0] = fmaxf(t.clip[0], ax0); t.clip[1] = fmaxf(t.clip[1], ay0);
++            t.clip[2] = fminf(t.clip[2], ax1); t.clip[3] = fminf(t.clip[3], ay1);
++            if (t.clip[2] <= t.clip[0] || t.clip[3] <= t.clip[1])
++                continue;
++            [_gpuQuads appendBytes: &t length: sizeof(t)];
++        }
++    }
++    lbws_gpu_frame(host, (uint32_t) width, (uint32_t) height, [_gpuQuads bytes], (uint32_t) ([_gpuQuads length] / sizeof(LBGpuQuad)),
++                   (uint32_t) sizeof(LBGpuQuad));
++}
++
+ - (NSPoint) mouseLocationOutsideOfEventStream {
+     CGEventRef now = CGEventCreate(NULL);
+     CGPoint global = now != NULL ? CGEventGetLocation(now) : CGPointZero;
+@@ -1235,6 +1408,15 @@
+ #define LB_TRACE_SLOTS 16
+ static struct { IMP original; const char *cls; const char *sel; int objectArgument; int objectResult; } LBTraceSlots[LB_TRACE_SLOTS];
+ static int LBTraceSlotCount;
++// Seconds since the process started (approximately: since this image was first asked), for LB_TRACE_MSG lines.
++static CFAbsoluteTime LBTraceStartTime(void) {
++    static CFAbsoluteTime start;
++    if (start == 0) {
++        const char *s = getenv("LB_PROCESS_START");
++        start = s != NULL ? atof(s) : CFAbsoluteTimeGetCurrent();
++    }
++    return start;
++}
+ static void *LBTraceCall(int slot, void *caller, id self, SEL sel, void *a, void *b, void *c, void *d)
+ {
+     Dl_info from; const char *image = "?"; unsigned long long offset = 0;
+@@ -1243,8 +1425,8 @@
+         image = slash > back ? slash + 1 : back != NULL ? back + 1 : from.dli_fname;
+         offset = (unsigned long long)((uintptr_t)caller - (uintptr_t)from.dli_fbase);
+     }
+-    fprintf(stderr, "LB_MSG > -[%s %s] self=%p(%s) args=%p %p %p %p from=%s+0x%llx\n", LBTraceSlots[slot].cls, LBTraceSlots[slot].sel, self,
+-            object_getClassName(self), a, b, c, d, image, offset);
++    fprintf(stderr, "LB_MSG > -[%s %s] self=%p(%s) args=%p %p %p %p from=%s+0x%llx t=%.2f\n", LBTraceSlots[slot].cls, LBTraceSlots[slot].sel, self,
++            object_getClassName(self), a, b, c, d, image, offset, CFAbsoluteTimeGetCurrent() - LBTraceStartTime());
+     void *objects[3] = {a, b, c};
+     static const char *const ordinal[3] = {"first", "second", "third"};
+     for (int i = 0; i < LBTraceSlots[slot].objectArgument && i < 3; i++)

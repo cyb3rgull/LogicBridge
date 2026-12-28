@@ -1,0 +1,8 @@
+# LogicBridge: shared flags for darling-corefoundation (dcfbuild.sh, dcflink.sh)
+SRC=$HOME/src/darling-corefoundation; DF=$HOME/src/darling-foundation; OUT=$HOME/src/dcf-obj
+SDK=$HOME/src/LBMacSDK
+CFLAGS="-target x86_64-macos.13.0 -isysroot $SDK -idirafter $SDK/usr/include -O2 -g0 -fblocks -fconstant-cfstrings -fexceptions -fobjc-exceptions
+ -include $HOME/src/dcf-shim/lb_dcf_prefix.h -include $SRC/CoreFoundation_Prefix.h -include $SRC/macros.h -w
+ -DCF_BUILDING_CF -DDEPLOYMENT_TARGET_MACOSX=1 -DU_SHOW_DRAFT_API=1 -DU_SHOW_CPLUSPLUS_API=0 -DINCLUDE_OBJC
+ -DDISPATCH_SUPPORT=1 -D__CONSTANT_CFSTRINGS__=1 -D__CONSTANT_STRINGS__=1 -DOBJC_OLD_DISPATCH_PROTOTYPES=1 -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types -Wno-error=incompatible-pointer-types -DLOGICBRIDGE=1 -DDARLING=1 -D_dispatch_get_main_queue_port_4CF=_lb_dispatch_get_main_queue_mach_port_4CF
+ -I$HOME/src/dcf-shim -I$SRC -I$SRC/include -I$DF/include -I$DF/include/Foundation -I$HOME/src/darling-cfnetwork/include -I$HOME/src/darling-cocotron/CoreGraphics/include -I$HOME/src/darling-cocotron/QuartzCore/include -I$HOME/src/darling-cocotron/CoreText/include -I$HOME/src/darling-cocotron/AppKit/include -I$HOME/src/darling-cocotron/Onyx2D/include -I$HOME/src/darling-cocotron/CoreData/include -I$HOME/src/darling-cocotron/Cocoa/include -I$DF/src -I$HOME/src/foundation-icu/icuSources/include -idirafter $HOME/src/darling/framework-include -idirafter $HOME/src/darling/framework-private-include -iframework $SDK/System/Library/Frameworks -iframework $HOME/src/darling/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks"

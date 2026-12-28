@@ -1,0 +1,94 @@
+--- /tmp/NSAppearance.m.orig
++++ NSAppearance.m
+@@ -23,6 +23,9 @@
+ #import <Foundation/NSDictionary.h>
+ #import <Foundation/NSException.h>
+ #import <Foundation/NSThread.h>
++#import <Foundation/NSBundle.h>
++#import <Foundation/NSSet.h>
++#import <Foundation/NSString.h>
+ #import <AppKit/NSColor.h>
+ #import <AppKit/NSColorSpace.h>
+ #import <CoreGraphics/CoreGraphics.h>
+@@ -83,10 +86,48 @@
+     }
+ }
+ 
++// LogicBridge: appearances of an application's own. macOS draws controls in such an appearance from the renditions
++// in its file (CoreUI); here the file is located and remembered, and controls are still drawn with the system's dark
++// appearance: the application's colors and control artwork from that file are NOT used yet (reported once per name).
++- (instancetype) initWithAppearanceNamed: (NSAppearanceName) name bundle: (NSBundle *) bundle {
++    NSAppearance *standard = [NSAppearance appearanceNamed: name];
++    if (standard != nil) {
++        [self release];
++        return [standard retain];
++    }
++    NSString *path = name == nil ? nil : [(bundle != nil ? bundle : [NSBundle mainBundle]) pathForResource: name ofType: @"car"];
++    if (path == nil) {
++        [self release];
++        return nil;
++    }
++    self = [super init];
++    if (self == nil)
++        return nil;
++    _name = [name copy];
++    NS_EXTRA(NSAppearance, self)->_catalogPath = [path copy];
++    static NSMutableSet *reported = nil;
++    @synchronized([NSAppearance class]) {
++        if (reported == nil)
++            reported = [[NSMutableSet alloc] init];
++        if (![reported containsObject: name]) {
++            [reported addObject: name];
++            NSLog(@"LB_APPEARANCE custom appearance \"%@\" (%@): its control renditions are not drawn yet; the "
++                  @"system's dark appearance is used in its place", name, path);
++        }
++    }
++    return self;
++}
++
++- (NSString *) _catalogPath {
++    return NS_EXTRA_ALLOCATED(NSAppearance, self) ? NS_EXTRA(NSAppearance, self)->_catalogPath : nil;
++}
++
+ - (void) dealloc {
+     [_name release];
+-    if (NS_EXTRA_ALLOCATED(NSAppearance, self))
++    if (NS_EXTRA_ALLOCATED(NSAppearance, self)) {
+         [NS_EXTRA(NSAppearance, self)->_tintColor release];
++        [NS_EXTRA(NSAppearance, self)->_catalogPath release];
++    }
+     NS_EXTRA_FREE(NSAppearance, self);
+     [super dealloc];
+ }
+@@ -162,6 +203,11 @@
+ BOOL NSAccessibilityDisplayShouldIncreaseContrast(void);
+ 
+ static BOOL isDarkAppearanceName(NSAppearanceName name) {
++    // LogicBridge: an application's own appearance (see initWithAppearanceNamed:bundle:) counts as dark. Whether such
++    // an appearance is light or dark is stored in its file, which is not parsed for that yet; the ones met so far
++    // (Logic's MALogicAppearance family) are dark. To be replaced by the file's own value.
++    if (name != nil && ![name hasPrefix: @"NSAppearanceName"])
++        return YES;
+     return [name isEqualToString: NSAppearanceNameDarkAqua] ||
+            [name isEqualToString: NSAppearanceNameVibrantDark] ||
+            [name isEqualToString:
+--- /tmp/NSAppearance.h.orig
++++ include/AppKit/NSAppearance.h
+@@ -50,9 +50,17 @@
+     NS_EXTRA_IVARS_BEGIN(NSAppearance)
+         BOOL _hasTintColor;
+         NSColor *_tintColor;
++        // LogicBridge: an appearance of an application's own (initWithAppearanceNamed:bundle:): the compiled
++        // appearance file it was made from.
++        NSString *_catalogPath;
+     NS_EXTRA_IVARS_END(NSAppearance)
+ }
+ 
++// LogicBridge: an appearance stored as <name>.car in a bundle (the main bundle for nil). nil when there is no such file.
++- (nullable instancetype) initWithAppearanceNamed: (NSAppearanceName) name bundle: (nullable NSBundle *) bundle;
++// The compiled appearance file of an application's own appearance, nil for the system's.
++- (nullable NSString *) _catalogPath;
++
+ // One shared appearance per known name; nil for any other name.
+ + (nullable NSAppearance *) appearanceNamed: (NSAppearanceName) name;
+ 

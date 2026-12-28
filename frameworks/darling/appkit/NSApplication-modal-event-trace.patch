@@ -1,0 +1,20 @@
+diff --git a/AppKit/NSApplication.m b/AppKit/NSApplication.m
+index 7adddc7..76f20ba 100644
+--- a/AppKit/NSApplication.m
++++ b/AppKit/NSApplication.m
+@@ -2760,6 +2760,15 @@ static BOOL isModalWindowOrItsSheet(NSWindow *window, NSWindow *modalWindow) {
+ 
+         NSWindow *window = [event window];
+ 
++        // LogicBridge diagnostic (LB_TRACE_EVENTS): what the modal loop receives and whether it dispatches it.
++        static int traceEvents = -1;
++        if (traceEvents < 0)
++            traceEvents = getenv("LB_TRACE_EVENTS") != NULL;
++        if (traceEvents && [event type] != NSMouseMoved && [event type] != NSPeriodic)
++            fprintf(stderr, "LB_EVENT modal type=%d window=%s modalWindow=%s dispatch=%d\n", (int) [event type],
++                    [[window title] UTF8String] ?: "(none)", [[[session modalWindow] title] UTF8String] ?: "(none)",
++                    isModalWindowOrItsSheet(window, [session modalWindow]) || [window worksWhenModal]);
++
+         // In theory this could get weird, but all we want is the ESC-cancel
+         // keybinding, afaik NSApp doesn't respond to any other
+         // doCommandBySelectors...

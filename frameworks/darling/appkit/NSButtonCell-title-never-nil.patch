@@ -1,0 +1,18 @@
+--- a/AppKit/NSButtonCell.m
++++ b/AppKit/NSButtonCell.m
+@@ -634,11 +634,13 @@
+     if ([NS_EXTRA(NSCell, self)->_titleOrAttributedTitle isKindOfClass: [NSAttributedString class]])
+         return [NS_EXTRA(NSCell, self)->_titleOrAttributedTitle string];
+     else
+-        return NS_EXTRA(NSCell, self)->_titleOrAttributedTitle;
++        // Never nil (NSButtonCell.title is nonnull on macOS): a button without a title has an empty one. Logic's
++        // MAButtonCell passes it straight to -[NSAttributedString initWithString:attributes:].
++        return NS_EXTRA(NSCell, self)->_titleOrAttributedTitle ?: @"";
+ }
+ 
+ - (NSString *) alternateTitle {
+-    return _alternateTitle;
++    return _alternateTitle ?: @"";
+ }
+ 
+ - (NSImage *) alternateImage {

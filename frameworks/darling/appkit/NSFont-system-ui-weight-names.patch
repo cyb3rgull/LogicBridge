@@ -1,0 +1,36 @@
+--- a/NSFont.m
++++ b/darling-cocotron/AppKit/NSFont.m
+@@ -727,6 +727,23 @@
+ 
+     size = sizeOrDefault(size, 12.0);
+ 
++    // LogicBridge: the weights of the system UI font are asked for by private names (Logic's library asks for
++    // ".AppleSystemUIFontMedium"). The font backend only knows ".AppleSystemUIFont" and its Bold name and took the
++    // others for an unknown family, which fontconfig answered with an arbitrary face (a monospaced one here). Each
++    // such name is the system font of that weight. [ASSUMPTION, not yet checked on macOS: that these names exist there
++    // with these weights; to be compared with +fontWithName: on a Mac.]
++    if ([name hasPrefix: @".AppleSystemUIFont"]) {
++        static const struct { const char *suffix; const NSFontWeight *weight; } weights[] = {
++            { "Medium", &NSFontWeightMedium }, { "Semibold", &NSFontWeightSemibold }, { "Demi", &NSFontWeightSemibold },
++            { "Heavy", &NSFontWeightHeavy }, { "Black", &NSFontWeightBlack }, { "Light", &NSFontWeightLight },
++            { "Thin", &NSFontWeightThin }, { "UltraLight", &NSFontWeightUltraLight }, { "Emphasized", &NSFontWeightBold },
++        };
++        NSString *rest = [name substringFromIndex: [@".AppleSystemUIFont" length]];
++        for (size_t i = 0; i < sizeof(weights) / sizeof(weights[0]); i++)
++            if ([rest isEqualToString: [NSString stringWithUTF8String: weights[i].suffix]])
++                return [self systemFontOfSize: size weight: *weights[i].weight];
++    }
++
+     // Name can be PS name or a display name - internally we want a PS name -
+     // that's what Cocoa is doing
+     name = [O2Font postscriptNameForFontName: name];
+@@ -735,6 +752,9 @@
+ 
+     if (result == nil) {
+         result = [[[NSFont alloc] initWithName: name size: size] autorelease];
++        if (getenv("LB_TRACE_FONT") != NULL)
++            fprintf(stderr, "LB_FONT made \"%s\" %.1f -> family \"%s\"\n", [name UTF8String], size,
++                    [[result familyName] UTF8String]);
+     }
+ 
+     return result;

@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<!-- LogicBridge: the guest's fontconfig sees the Windows fonts (C:\Windows\Fonts) and the prefix's own. -->
+<fontconfig>
+  <dir>/Volumes/C/Windows/Fonts</dir>
+  <dir>/System/Library/Fonts</dir>
+  <dir>/Library/Fonts</dir>
+  <cachedir>/private/var/cache/fontconfig</cachedir>
+  <alias><family>sans-serif</family><prefer><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></prefer></alias>
+  <alias><family>serif</family><prefer><family>Times New Roman</family></prefer></alias>
+  <!-- Generic families behind the system font designs (NSFontDescriptorSystemDesignRounded/Serif/Monospaced). Apple's
+       rounded and serif system fonts (SF Pro Rounded, New York) are used when installed; otherwise the nearest font a
+       Windows installation has. Without a rounded font the rounded design is drawn with the plain system font. -->
+  <alias><family>ui-rounded</family><prefer><family>SF Pro Rounded</family><family>Nunito</family><family>Arial Rounded MT Bold</family><family>Segoe UI</family></prefer></alias>
+  <alias><family>ui-serif</family><prefer><family>New York Medium</family><family>New York</family><family>Georgia</family><family>Times New Roman</family></prefer></alias>
+  <alias><family>serif</family><prefer><family>Georgia</family><family>Times New Roman</family></prefer></alias>
+  <alias><family>ui-monospace</family><prefer><family>SF Mono</family><family>Cascadia Mono</family><family>Consolas</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>Consolas</family><family>Courier New</family></prefer></alias>
+  <alias><family>Helvetica</family><prefer><family>Arial</family></prefer></alias>
+  <alias><family>Helvetica Neue</family><prefer><family>Segoe UI</family><family>Arial</family></prefer></alias>
+  <alias><family>Lucida Grande</family><prefer><family>Segoe UI</family></prefer></alias>
+  <!-- The macOS system font. AppKit asks for it as "San Francisco" (cocotron's name), ".AppleSystemUIFont" or an SF
+       family name. Apple's SF fonts are not part of this project; if the user has installed them they are used,
+       then Inter (free, close in metrics), then Segoe UI. -->
+  <alias><family>San Francisco</family><prefer><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></prefer></alias>
+  <alias><family>.AppleSystemUIFont</family><prefer><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></prefer></alias>
+  <alias><family>.SF NS</family><prefer><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></prefer></alias>
+  <alias><family>SF Pro Display</family><default><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></default></alias>
+  <alias><family>SF Pro Rounded</family><default><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></default></alias>
+  <alias><family>SF Compact</family><default><family>SF Pro Text</family><family>SF Pro</family><family>Inter</family><family>Segoe UI</family><family>Arial</family></default></alias>
+  <alias><family>SF Mono</family><default><family>Cascadia Mono</family><family>Consolas</family></default></alias>
+  <alias><family>.AppleSystemUIFontMonospaced</family><prefer><family>SF Mono</family><family>Cascadia Mono</family><family>Consolas</family></prefer></alias>
+  <!-- A named SF family that is installed is used itself; these stand-ins apply only when it is not (default, not
+       prefer: "prefer" would put the stand-in before the installed original). -->
+  <alias><family>SF Pro Text</family><default><family>SF Pro</family><family>Inter</family><family>Segoe UI</family></default></alias>
+  <alias><family>Menlo</family><default><family>SF Mono</family><family>Consolas</family></default></alias>
+</fontconfig>

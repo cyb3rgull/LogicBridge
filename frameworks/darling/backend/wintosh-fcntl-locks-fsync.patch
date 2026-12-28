@@ -1,0 +1,46 @@
+--- a/darling_windows_stdio.cpp
++++ $LOGICBRIDGE/work/Wintosh/wintosh-windows/platform/darling_windows_stdio.cpp
+@@ -1996,6 +1996,8 @@
+ 	}
+ }
+ 
++extern "C" int darling_windows_fsync(int descriptor);
++
+ extern "C" int darling_windows_fcntl(int descriptor, int command, ...)
+ {
+ 	constexpr int get_fd = 1;
+@@ -2041,6 +2043,34 @@
+ 			global_syscalls.SetDescriptorFlags(descriptor, flags);
+ 			return 0;
+ 		}
++		// LogicBridge: POSIX record locks (F_GETLK 7, F_SETLK 8, F_SETLKW 9; SQLite takes them on every database).
++		// POSIX locks of one process never conflict with each other, and the guest is one process: no other
++		// process takes these locks, so a lock is always granted and F_GETLK reports the range unlocked.
++		// [ASSUMPTION: no second process shares the guest's files. Locks across processes would need
++		// LockFileEx with per-process bookkeeping.] Darwin struct flock: l_start, l_len (off_t), l_pid, l_type,
++		// l_whence; F_UNLCK is 2.
++		if (command == 7 || command == 8 || command == 9) {
++			struct DarwinFlock { std::int64_t l_start; std::int64_t l_len; std::int32_t l_pid; std::int16_t l_type; std::int16_t l_whence; };
++			auto* lock = va_arg(arguments, DarwinFlock*);
++			va_end(arguments);
++			if (lock == nullptr) {
++				darling::windows_host::DarwinErrno::Set(14);
++				return -1;
++			}
++			if (command == 7)
++				lock->l_type = 2;
++			return 0;
++		}
++		// F_FULLFSYNC (51) and F_BARRIERFSYNC (85) flush the file like fsync; F_NOCACHE (48), F_RDAHEAD (45) and
++		// F_SETNOSIGPIPE (73) are hints without effect here.
++		if (command == 51 || command == 85) {
++			va_end(arguments);
++			return darling_windows_fsync(descriptor);
++		}
++		if (command == 48 || command == 45 || command == 73) {
++			va_end(arguments);
++			return 0;
++		}
+ 		va_end(arguments);
+ 		darling::windows_host::DarwinErrno::Set(22);
+ 		return -1;

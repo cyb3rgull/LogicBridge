@@ -1,0 +1,343 @@
+--- backup/lb_winsrv.hpp.pre-nativemenu
++++ runtime/lb_winsrv.hpp
+@@ -32,7 +32,7 @@
+ enum : std::uint32_t {
+ 	kEvNone = 0, kEvMouseMove = 1, kEvMouseDown = 2, kEvMouseUp = 3, kEvScroll = 4, kEvKeyDown = 5,
+ 	kEvKeyUp = 6, kEvFlags = 7, kEvFocus = 8, kEvUnfocus = 9, kEvClose = 10, kEvFrame = 11, kEvExpose = 12,
+-	kEvMouseExit = 13,
++	kEvMouseExit = 13, kEvMenuOpen = 14, kEvMenuCommand = 15,   // flags: menu handle; button: item identifier
+ };
+ struct Event {
+ 	std::uint32_t type, window;           // window: guest window id
+@@ -56,6 +56,8 @@
+ 	std::mutex pixels_lock;
+ 	HBITMAP dib = nullptr; void* bits = nullptr; int bw = 0, bh = 0;
+ 	bool tracking = false;
++	HMENU menu = nullptr;                  // native menu bar (main windows)
++	int top_gap = 0;                       // client rows between the menu bar and the guest's content
+ };
+ 
+ struct State {
+@@ -70,9 +72,15 @@
+ 	std::uint32_t wake_port = 0;
+ 	std::atomic<bool> wake_pending{false};
+ 	std::uint64_t next_handle = 1;
++	HANDLE menu_ready = nullptr;          // set by the guest when it has refreshed an opening menu
++	std::atomic<bool> menu_tracking{false};
++	std::atomic<std::uint32_t> stat_paints{0}, stat_presents{0}; std::atomic<std::uint64_t> stat_paint_us{0}; ULONGLONG stat_since = 0;
++	std::atomic<bool> in_popup{false};    // the guest's main thread is waiting inside MenuPopup
++	HBRUSH menu_back = nullptr, menu_hot = nullptr;
+ };
+ inline State& S() { static State s; return s; }
+ 
++constexpr UINT kMsgMenu = WM_APP + 7, kMsgPopup = WM_APP + 8;
+ constexpr UINT kMsgCreate = WM_APP + 1, kMsgDestroy = WM_APP + 2, kMsgFrame = WM_APP + 3,
+ 	kMsgShow = WM_APP + 4, kMsgTitle = WM_APP + 5, kMsgInvalidate = WM_APP + 6;
+ 
+@@ -149,9 +157,30 @@
+ 	e.window = w->guest_id;
+ 	e.x = GET_X_LPARAM(lp); e.y = GET_Y_LPARAM(lp);
+ 	POINT p{static_cast<LONG>(e.x), static_cast<LONG>(e.y)}; ClientToScreen(h, &p);
++	e.y -= w->top_gap;
+ 	e.sx = p.x; e.sy = p.y; e.flags = Flags(); e.time_ns = NowNs();
+ }
+ 
++// A decorated window keeps its title bar (and menu bar) inside the work area of its monitor: the guest asks for
++// where its content goes, and a content area at the very top of the screen would put them above the screen's edge.
++// A window that then does not fit is shortened; the guest learns its real frame from the frame event.
++inline bool ClampToWorkArea(RECT& rc)
++{
++	MONITORINFO mi{}; mi.cbSize = sizeof(mi);
++	if (!GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi)) return false;
++	const RECT& work = mi.rcWork; bool changed = false;
++	if (rc.top < work.top) { OffsetRect(&rc, 0, work.top - rc.top); changed = true; }
++	const LONG border = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
++	if (changed && rc.bottom > work.bottom + border) rc.bottom = work.bottom + border;
++	return changed;
++}
++inline void PushFrame(Win* w)
++{
++	RECT rc; GetClientRect(w->hwnd, &rc); POINT p{0, 0}; ClientToScreen(w->hwnd, &p);
++	Event e{}; e.type = kEvFrame; e.window = w->guest_id; e.fx = p.x; e.fy = p.y + w->top_gap; e.fw = rc.right; e.fh = (std::max)(0L, rc.bottom - w->top_gap);
++	Push(e);
++}
++
+ inline LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+ {
+ 	Win* w = FindHwnd(h);
+@@ -159,12 +188,19 @@
+ 	Event e{};
+ 	switch (msg) {
+ 	case WM_PAINT: {
++		struct PaintClock { std::uint64_t t0 = NowNs(); ~PaintClock() { S().stat_paints++; S().stat_paint_us += (NowNs() - t0) / 1000; } } paint_clock;
+ 		PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
+ 		std::lock_guard l(w->pixels_lock);
+ 		if (w->dib) {
+ 			HDC mem = CreateCompatibleDC(dc); HGDIOBJ old = SelectObject(mem, w->dib);
+ 			BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left,
+-				ps.rcPaint.bottom - ps.rcPaint.top, mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
++				ps.rcPaint.bottom - ps.rcPaint.top, mem, ps.rcPaint.left, ps.rcPaint.top - w->top_gap, SRCCOPY);
++			if (w->top_gap > 0 && ps.rcPaint.top < w->top_gap && w->bits && w->bw > 8) {
++				// The strip between menu bar and content continues the colour of the content's top left corner.
++				const std::uint32_t px = static_cast<const std::uint32_t*>(w->bits)[8];
++				HBRUSH b = CreateSolidBrush(RGB((px >> 16) & 0xFF, (px >> 8) & 0xFF, px & 0xFF));
++				RECT gap{ps.rcPaint.left, 0, ps.rcPaint.right, w->top_gap}; FillRect(dc, &gap, b); DeleteObject(b);
++			}
+ 			SelectObject(mem, old); DeleteDC(mem);
+ 		} else {
+ 			FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+@@ -193,7 +229,7 @@
+ 		Push(e); return 0;
+ 	case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
+ 		e.type = kEvScroll; e.window = w->guest_id;
+-		POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; e.sx = p.x; e.sy = p.y; ScreenToClient(h, &p); e.x = p.x; e.y = p.y;
++		POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; e.sx = p.x; e.sy = p.y; ScreenToClient(h, &p); e.x = p.x; e.y = p.y - w->top_gap;
+ 		const double lines = GET_WHEEL_DELTA_WPARAM(wp) / static_cast<double>(WHEEL_DELTA);
+ 		if (msg == WM_MOUSEWHEEL) e.dy = lines; else e.dx = -lines;
+ 		e.flags = Flags(); e.time_ns = NowNs(); Push(e); return 0;
+@@ -201,6 +237,16 @@
+ 	case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
+ 		const bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+ 		WPARAM vk = wp;
++		// Alt pressed and released by itself opens the menu bar for the keyboard, as in any Windows program. Alt with
++		// another key or a mouse button stays the guest's Option modifier.
++		static bool alt_alone = false;
++		if (vk == VK_MENU) {
++			if (down) { if (!(lp & (1 << 30))) alt_alone = true; }
++			else if (alt_alone) {
++				alt_alone = false;
++				if (w->menu && !(GetKeyState(VK_LBUTTON) & 0x8000) && !(GetKeyState(VK_RBUTTON) & 0x8000)) PostMessageW(h, WM_SYSCOMMAND, SC_KEYMENU, 0);
++			}
++		} else if (down) alt_alone = false;
+ 		if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) {
+ 			e.type = kEvFlags; e.window = w->guest_id; e.keycode = MacKeyCode(vk); e.flags = Flags(); e.time_ns = NowNs();
+ 			Push(e); return 0;
+@@ -228,9 +274,68 @@
+ 	case WM_CLOSE: e.type = kEvClose; e.window = w->guest_id; Push(e); return 0;
+ 	case WM_MOVE: case WM_SIZE: {
+ 		RECT rc; GetClientRect(h, &rc); POINT p{0, 0}; ClientToScreen(h, &p);
+-		e.type = kEvFrame; e.window = w->guest_id; e.fx = p.x; e.fy = p.y; e.fw = rc.right; e.fh = rc.bottom;
++		e.type = kEvFrame; e.window = w->guest_id; e.fx = p.x; e.fy = p.y + w->top_gap; e.fw = rc.right; e.fh = (std::max)(0L, rc.bottom - w->top_gap);
+ 		Push(e); return 0;
+ 	}
++	// ---- native menus ----
++	case WM_ENTERMENULOOP: S().menu_tracking = true; S().stat_since = GetTickCount64(); S().stat_paints = 0; S().stat_presents = 0; S().stat_paint_us = 0; break;
++	case WM_EXITMENULOOP:
++		S().menu_tracking = false;
++		if (std::getenv("LB_TRACE_MENU"))
++			std::fprintf(stderr, "LB_MENU host: tracked %llu ms; meanwhile %u window paints (%llu ms), %u presents by the guest\n",
++				GetTickCount64() - S().stat_since, S().stat_paints.load(), S().stat_paint_us.load() / 1000, S().stat_presents.load());
++		break;
++	case WM_INITMENUPOPUP: {
++		if (HIWORD(lp) == 0 && !S().in_popup.load()) {
++			// The guest refreshes the menu that is about to open (validation, dynamic contents); wait briefly for it.
++			ResetEvent(S().menu_ready);
++			e.type = kEvMenuOpen; e.window = w->guest_id; e.flags = reinterpret_cast<std::uint64_t>(reinterpret_cast<HMENU>(wp)); Push(e);
++			WaitForSingleObject(S().menu_ready, 400);
++		}
++		return 0;
++	}
++	case WM_MENUCOMMAND: {
++		const UINT id = GetMenuItemID(reinterpret_cast<HMENU>(lp), static_cast<int>(wp));
++		if (id != static_cast<UINT>(-1) && id != 0) { e.type = kEvMenuCommand; e.window = w->guest_id; e.button = id; e.flags = static_cast<std::uint64_t>(lp); Push(e); }
++		return 0;
++	}
++	case 0x0091 /* WM_UAHDRAWMENU */: {
++		if (!S().menu_back) break;
++		struct UahMenu { HMENU hmenu; HDC hdc; DWORD flags; };
++		auto* um = reinterpret_cast<UahMenu*>(lp);
++		MENUBARINFO mbi{}; mbi.cbSize = sizeof(mbi);
++		if (GetMenuBarInfo(h, OBJID_MENU, 0, &mbi)) {
++			RECT wr; GetWindowRect(h, &wr); RECT rc = mbi.rcBar; OffsetRect(&rc, -wr.left, -wr.top); rc.bottom += 1;
++			FillRect(um->hdc, &rc, S().menu_back);
++		}
++		return TRUE;
++	}
++	case 0x0092 /* WM_UAHDRAWMENUITEM */: {
++		if (!S().menu_back) break;
++		struct UahMenu { HMENU hmenu; HDC hdc; DWORD flags; };
++		struct UahMenuItem { int position; DWORD metrics[8]; DWORD popup[5]; };
++		struct UahDrawMenuItem { DRAWITEMSTRUCT dis; UahMenu um; UahMenuItem umi; };
++		auto* p = reinterpret_cast<UahDrawMenuItem*>(lp);
++		wchar_t text[256] = L""; MENUITEMINFOW mii{}; mii.cbSize = sizeof(mii); mii.fMask = MIIM_STRING; mii.dwTypeData = text; mii.cch = 255;
++		GetMenuItemInfoW(p->um.hmenu, static_cast<UINT>(p->umi.position), TRUE, &mii);
++		const bool hot = (p->dis.itemState & (ODS_HOTLIGHT | ODS_SELECTED)) != 0;
++		const bool off = (p->dis.itemState & (ODS_GRAYED | ODS_DISABLED | ODS_INACTIVE)) != 0;
++		FillRect(p->um.hdc, &p->dis.rcItem, hot ? S().menu_hot : S().menu_back);
++		SetBkMode(p->um.hdc, TRANSPARENT); SetTextColor(p->um.hdc, (p->dis.itemState & (ODS_GRAYED | ODS_DISABLED)) ? RGB(120, 120, 120) : off ? RGB(165, 165, 165) : RGB(228, 228, 228));
++		DrawTextW(p->um.hdc, text, -1, &p->dis.rcItem, DT_CENTER | DT_SINGLELINE | DT_VCENTER | ((p->dis.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0));
++		return TRUE;
++	}
++	case WM_NCPAINT: case WM_NCACTIVATE: {
++		const LRESULT r = DefWindowProcW(h, msg, wp, lp);
++		if (w->menu && S().menu_back) {
++			// The light line Windows draws under a menu bar, in the bar's colour.
++			RECT cr; GetClientRect(h, &cr); MapWindowPoints(h, nullptr, reinterpret_cast<POINT*>(&cr), 2);
++			RECT wr; GetWindowRect(h, &wr); OffsetRect(&cr, -wr.left, -wr.top);
++			RECT line{cr.left, cr.top - 1, cr.right, cr.top};
++			HDC dc = GetWindowDC(h); FillRect(dc, &line, S().menu_back); ReleaseDC(h, dc);
++		}
++		return r;
++	}
+ 	default: break;
+ 	}
+ 	return DefWindowProcW(h, msg, wp, lp);
+@@ -251,6 +356,7 @@
+ 		RECT rc{static_cast<LONG>(r->x), static_cast<LONG>(r->y), static_cast<LONG>(r->x + r->w), static_cast<LONG>(r->y + r->h)};
+ 		const DWORD style = StyleFor(w->decorated);
+ 		AdjustWindowRectEx(&rc, style, FALSE, 0);
++		const bool clamped = w->decorated && ClampToWorkArea(rc);
+ 		{ std::lock_guard l(S().lock); }
+ 		w->hwnd = CreateWindowExW(0, L"LogicBridgeWindow", L"", style, rc.left, rc.top,
+ 			rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+@@ -269,6 +375,7 @@
+ 			std::lock_guard l(S().lock);
+ 			S().by_hwnd[w->hwnd] = w;
+ 		}
++		if (clamped && w->hwnd) PushFrame(w);
+ 		r->out = w;
+ 		return 0;
+ 	}
+@@ -283,8 +390,38 @@
+ 	case kMsgFrame: {
+ 		auto* r = reinterpret_cast<FrameReq*>(lp);
+ 		RECT rc{static_cast<LONG>(r->x), static_cast<LONG>(r->y), static_cast<LONG>(r->x + r->cw), static_cast<LONG>(r->y + r->ch)};
+-		AdjustWindowRectEx(&rc, StyleFor(r->w->decorated), FALSE, 0);
++		rc.top -= r->w->top_gap;
++		AdjustWindowRectEx(&rc, StyleFor(r->w->decorated), r->w->menu != nullptr, 0);
++		const bool clamped = r->w->decorated && !IsZoomed(r->w->hwnd) && ClampToWorkArea(rc);
+ 		SetWindowPos(r->w->hwnd, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
++		if (clamped) PushFrame(r->w);
++		return 0;
++	}
++	case kMsgMenu: {
++		// Attach the menu bar: the client area keeps its place and size; menu bar and gap are added above it.
++		auto* w = reinterpret_cast<Win*>(lp); HMENU menu = reinterpret_cast<HMENU>(wp);
++		if (w->menu == menu) { DrawMenuBar(w->hwnd); return 0; }
++		RECT rc; GetClientRect(w->hwnd, &rc); MapWindowPoints(w->hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
++		rc.top += w->top_gap;
++		w->menu = menu; SetMenu(w->hwnd, menu);
++		const UINT dpi = GetDpiForWindow(w->hwnd);
++		w->top_gap = menu ? MulDiv(6, dpi ? dpi : 96, 96) : 0;
++		rc.top -= w->top_gap;
++		AdjustWindowRectEx(&rc, StyleFor(w->decorated), menu != nullptr, 0);
++		const bool clamped = w->decorated && ClampToWorkArea(rc);
++		SetWindowPos(w->hwnd, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
++		if (clamped) PushFrame(w);
++		DrawMenuBar(w->hwnd); InvalidateRect(w->hwnd, nullptr, FALSE);
++		return 0;
++	}
++	case kMsgPopup: {
++		struct PopupReq { Win* w; HMENU menu; int x, y; UINT result; };
++		auto* r = reinterpret_cast<PopupReq*>(lp);
++		SetForegroundWindow(r->w->hwnd);
++		S().in_popup = true;
++		r->result = static_cast<UINT>(TrackPopupMenu(r->menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, r->x, r->y, 0, r->w->hwnd, nullptr));
++		S().in_popup = false;
++		PostMessageW(r->w->hwnd, WM_NULL, 0, 0);
+ 		return 0;
+ 	}
+ 	case kMsgShow: {
+@@ -402,6 +539,16 @@
+ 		visible[0] = wa.left; visible[1] = wa.top; visible[2] = wa.right - wa.left; visible[3] = wa.bottom - wa.top;
+ 	}
+ }
++// The part of the primary screen where the content of a decorated window with a menu bar can go: the work area
++// (without the taskbar) less the title bar, menu bar and gap that the window gets above its content.
++LB_SYSV inline void ScreenContentArea(std::uint32_t, double* area)
++{
++	RECT wa{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
++	RECT rc{0, 0, 100, 100}; AdjustWindowRectEx(&rc, StyleFor(true), TRUE, 0);
++	const HDC dc = GetDC(nullptr); const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96; if (dc) ReleaseDC(nullptr, dc);
++	const LONG top = -rc.top + MulDiv(6, dpi, 96);
++	area[0] = wa.left; area[1] = wa.top + top; area[2] = wa.right - wa.left; area[3] = (std::max)(0L, wa.bottom - wa.top - top);
++}
+ LB_SYSV inline std::uint64_t WindowCreate(double x, double y, double w, double h, std::uint32_t style, std::uint32_t guest_id)
+ {
+ 	EnsureThread();
+@@ -442,6 +589,7 @@
+ {
+ 	Win* win = Lookup(handle);
+ 	if (!win || !bytes || width == 0 || height == 0) return;
++	S().stat_presents++;
+ 	{
+ 		std::lock_guard l(win->pixels_lock);
+ 		if (!win->dib || win->bw != static_cast<int>(width) || win->bh != static_cast<int>(height)) {
+@@ -461,10 +609,66 @@
+ 			std::memcpy(static_cast<std::uint8_t*>(win->bits) + static_cast<std::size_t>(row) * width * 4 + x0 * 4,
+ 				static_cast<const std::uint8_t*>(bytes) + static_cast<std::size_t>(row) * row_bytes + x0 * 4,
+ 				static_cast<std::size_t>(x1 - x0) * 4);
+-		RECT r{x0, y0, x1, y1};
++		RECT r{x0, y0 + win->top_gap, x1, y1 + win->top_gap};
++		if (y0 == 0 && win->top_gap > 0) r.top = 0;
+ 		InvalidateRect(win->hwnd, &r, FALSE);
+ 	}
+ }
++// ---- native menus (guest: darling/backend/Win32Display.m). A menu handle is its HMENU. ----
++inline void DarkMenus()
++{
++	// Dark pop-up menus (Windows 10 1903 and later) through uxtheme's unnamed exports, as other dark Win32
++	// programs do; without them the menus stay light. The bar itself is painted in WndProc (WM_UAH*).
++	static bool done = false; if (done) return; done = true;
++	if (std::getenv("LB_LIGHT_TITLEBAR") != nullptr) return;
++	if (HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
++		using SetMode = int (WINAPI*)(int); using Flush = void (WINAPI*)();
++		if (auto set_mode = reinterpret_cast<SetMode>(GetProcAddress(ux, MAKEINTRESOURCEA(135)))) set_mode(2 /* ForceDark */);
++		if (auto flush = reinterpret_cast<Flush>(GetProcAddress(ux, MAKEINTRESOURCEA(136)))) flush();
++	}
++	S().menu_back = CreateSolidBrush(RGB(44, 44, 44)); S().menu_hot = CreateSolidBrush(RGB(70, 70, 70));
++}
++LB_SYSV inline std::uint64_t MenuCreate(std::uint32_t bar)
++{
++	DarkMenus();
++	if (!S().menu_ready) S().menu_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++	HMENU m = bar ? CreateMenu() : CreatePopupMenu();
++	MENUINFO mi{}; mi.cbSize = sizeof(mi); mi.fMask = MIM_STYLE; mi.dwStyle = MNS_NOTIFYBYPOS; SetMenuInfo(m, &mi);
++	return reinterpret_cast<std::uint64_t>(m);
++}
++LB_SYSV inline void MenuDestroy(std::uint64_t menu) { if (menu) DestroyMenu(reinterpret_cast<HMENU>(menu)); }
++LB_SYSV inline void MenuReset(std::uint64_t menu)
++{
++	HMENU m = reinterpret_cast<HMENU>(menu);
++	for (int n = GetMenuItemCount(m); n > 0; --n) RemoveMenu(m, static_cast<UINT>(n - 1), MF_BYPOSITION);
++}
++// flags: 1 separator, 2 disabled, 4 checked, 8 has submenu
++LB_SYSV inline void MenuAppend(std::uint64_t menu, std::uint32_t ident, std::uint32_t flags, const char* utf8, std::uint64_t submenu)
++{
++	HMENU m = reinterpret_cast<HMENU>(menu);
++	if (flags & 1) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); return; }
++	std::wstring title;
++	if (utf8) { const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0); title.resize(n > 0 ? n - 1 : 0); if (n > 1) MultiByteToWideChar(CP_UTF8, 0, utf8, -1, title.data(), n); }
++	MENUITEMINFOW mii{}; mii.cbSize = sizeof(mii);
++	mii.fMask = MIIM_STRING | MIIM_ID | MIIM_STATE | ((flags & 8) ? MIIM_SUBMENU : 0);
++	mii.wID = ident; mii.dwTypeData = title.data(); mii.hSubMenu = reinterpret_cast<HMENU>(submenu);
++	mii.fState = ((flags & 2) ? MFS_DISABLED : MFS_ENABLED) | ((flags & 4) ? MFS_CHECKED : 0);
++	InsertMenuItemW(m, static_cast<UINT>(GetMenuItemCount(m)), TRUE, &mii);
++}
++LB_SYSV inline void WindowSetMenu(std::uint64_t handle, std::uint64_t menu)
++{
++	if (Win* win = Lookup(handle)) SendMessageW(S().msg_window, kMsgMenu, static_cast<WPARAM>(menu), reinterpret_cast<LPARAM>(win));
++}
++// Shows a context menu at a screen position and waits; answers the chosen item's identifier, 0 for none.
++LB_SYSV inline std::uint32_t MenuPopup(std::uint64_t handle, std::uint64_t menu, double sx, double sy)
++{
++	Win* win = Lookup(handle); if (!win || !menu) return 0;
++	struct PopupReq { Win* w; HMENU menu; int x, y; UINT result; } r{win, reinterpret_cast<HMENU>(menu), static_cast<int>(sx), static_cast<int>(sy), 0};
++	SendMessageW(S().msg_window, kMsgPopup, 0, reinterpret_cast<LPARAM>(&r));
++	return r.result;
++}
++LB_SYSV inline std::uint32_t MenuTracking() { return S().menu_tracking.load() ? 1 : 0; }
++LB_SYSV inline void MenuReady() { if (S().menu_ready) SetEvent(S().menu_ready); }
+ LB_SYSV inline std::uint32_t NextEvent(Event* out)
+ {
+ 	auto& s = S();
+@@ -492,6 +696,9 @@
+ 		LB_E("lbws_window_set_title", WindowSetTitle), LB_E("lbws_window_present", WindowPresent),
+ 		LB_E("lbws_next_event", NextEvent), LB_E("lbws_mouse_location", MouseLocation), LB_E("lbws_beep", Beep),
+ 		LB_E("lbws_double_click_interval", DoubleClickInterval),
++		LB_E("lbws_menu_create", MenuCreate), LB_E("lbws_menu_destroy", MenuDestroy), LB_E("lbws_menu_reset", MenuReset),
++		LB_E("lbws_menu_append", MenuAppend), LB_E("lbws_window_set_menu", WindowSetMenu), LB_E("lbws_menu_popup", MenuPopup),
++		LB_E("lbws_menu_ready", MenuReady), LB_E("lbws_menu_tracking", MenuTracking), LB_E("lbws_screen_content_area", ScreenContentArea),
+ 		LB_E("lbws_key_symbol", KeySymbol), LB_E("lbws_compose", Compose), LB_E("lbws_keyboard_layout_name", KeyboardLayoutName),
+ 	};
+ #undef LB_E

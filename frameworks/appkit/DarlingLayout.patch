@@ -1,0 +1,828 @@
+--- a/DarlingLayout.mm
++++ b/DarlingLayout.mm
+@@ -1,4 +1,6 @@
++#include <dlfcn.h>
+ #import "DarlingLayout.h"
++#import <AppKit/NSPopUpButton.h>
+ #import <AppKit/NSClipView.h>
+ #import <AppKit/NSLayoutConstraint.h>
+ #import <AppKit/NSLayoutGuide.h>
+@@ -9,10 +11,14 @@
+ #include "third_party/kiwi/kiwi.h"
+ #include "DarlingLayoutCatch.h"
+ #include <map>
++#include <memory>
+ #include <set>
+ #include <vector>
+ #include <cmath>
+ #include <algorithm>
++#include <pthread.h>
++#include <cstdio>
++#include <cstdlib>
+ 
+ // Layout guides take part as rectangles without a view. The solved frame
+ // is set on the guide, measured from its owning view's own origin.
+@@ -20,7 +26,82 @@
+ - (void) setFrame: (NSRect) frame;
+ @end
+ 
++// LogicBridge: a pass used to solve the constraints of the whole window again when anything in it changed: a table row that
++// came into sight, a value in a mixer strip. The subtree of a view whose own size no constraint can change is a problem of its
++// own ("island"): the views in it are placed from its size, and nothing outside depends on them. Such views are those whose
++// autoresizing mask is translated (their frame is given by required constraints) and
++//   - whose size is not flexible: the translated constraints state its width and height as numbers; or
++//   - that are tables: a table gives its rows their frames itself.
++// A constraint between a view in the subtree and one outside of it makes the subtree part of the outer problem again. Every
++// island has the engine of its root view, as if -layoutSubtreeIfNeeded had been sent to it, after the outer problem was solved
++// (its size is known then). The records below say which problem a change belongs to, so that only that one is looked at again.
++// LB_NO_LAYOUT_ISLANDS=1: one problem for the window, as before.
++namespace {
++struct Record {
++    NSView *view = nil;           // a view that has engines (never retained; the entry goes with the view's engines)
++    uint64_t changed = 0;         // generation of the latest change of the problem of this view
++    uint64_t invalidated = 0;     // the same for intrinsic sizes and for frames of views that the solver sizes
++    uint64_t below = 0;           // the latest change in an island below
++    bool island = false;          // the last outer pass took the view for an island
++    bool refused = false;         // a constraint held in the subtree names a view outside: never an island
++};
++class Records {
++    std::vector<Record> slots;
++    size_t used = 0; // entries and tombstones
++    static NSView *gone() { return (NSView *)(uintptr_t)1; }
++    static size_t hash(const void *p) { uintptr_t v = (uintptr_t)p >> 4; return (size_t)(v ^ (v >> 15) * 31); }
++    size_t place(NSView *view) const {
++        size_t mask = slots.size() - 1, i = hash(view) & mask, free = SIZE_MAX;
++        for (;; i = (i + 1) & mask) {
++            if (slots[i].view == view) return i;
++            if (slots[i].view == gone()) { if (free == SIZE_MAX) free = i; }
++            else if (slots[i].view == nil) return free == SIZE_MAX ? i : free;
++        }
++    }
++public:
++    Record *find(NSView *view) {
++        if (slots.empty()) return nullptr;
++        Record &r = slots[place(view)];
++        return r.view == view ? &r : nullptr;
++    }
++    void add(NSView *view) {
++        if (slots.empty() || used * 2 >= slots.size()) {
++            size_t live = 0, room = 1024; // (tombstones need no room)
++            for (const Record &r : slots) live += r.view != nil && r.view != gone();
++            while (room < live * 4) room *= 2;
++            std::vector<Record> old(room);
++            old.swap(slots);
++            used = 0;
++            for (const Record &r : old)
++                if (r.view != nil && r.view != gone()) { slots[place(r.view)] = r; ++used; }
++        }
++        size_t i = place(view);
++        if (slots[i].view == view) return;
++        if (slots[i].view == nil) ++used;
++        slots[i] = Record();
++        slots[i].view = view;
++    }
++    void remove(NSView *view) {
++        if (Record *r = find(view)) { *r = Record(); r->view = gone(); }
++    }
++};
++}
++static pthread_mutex_t recordLock = PTHREAD_MUTEX_INITIALIZER;
++static Records *allRecords; // (used with the lock held; never freed)
++static Records &records() { if (allRecords == nullptr) allRecords = new Records(); return *allRecords; }
++static bool islandsOn() { static int on = -1; if (on < 0) on = getenv("LB_NO_LAYOUT_ISLANDS") == NULL; return on; }
++static void setIsland(NSView *view, bool island) {
++    pthread_mutex_lock(&recordLock);
++    if (Record *r = records().find(view)) r->island = island;
++    pthread_mutex_unlock(&recordLock);
++}
++static Class tableClass() { static Class table; if (table == Nil) table = objc_getClass("NSTableView"); return table; }
++static void registerView(NSView *view); // gives the view engines, and with them a record
++static uint64_t islandPasses, islandSkips, outerPasses, outerSkips; // for LB_TRACE_LAYOUT
++
+ static uint64_t layoutGeneration = 1;
++// The generation of the latest change that is in every view tree (DarlingLayoutInputsChanged).
++static uint64_t everywhereGeneration = 1;
+ // The generation of the latest change that was not only an invalidated intrinsic size: a pass that began
+ // before it has to be made again.
+ static uint64_t structuralGeneration = 1;
+@@ -41,6 +122,33 @@
+     uint64_t generation = __atomic_add_fetch(&layoutGeneration, 1, __ATOMIC_RELAXED);
+     advance(&structuralGeneration, generation);
+     advance(&fitStructuralGeneration, generation);
++    advance(&everywhereGeneration, generation);
++}
++
++// Something of the view changed that a pass reads: its frame, its constraints, its subviews (structural), or only its intrinsic
++// size, or the frame of a view the solver sizes. The generation was advanced for it. The change belongs to the problem the view
++// is an item of and, if the view is the root of an island, to that one too.
++extern "C" __attribute__((visibility("hidden"))) void DarlingLayoutViewChanged(NSView *view, BOOL structural) {
++    uint64_t generation = DarlingLayoutGeneration();
++    static int trace = -1;
++    if (trace < 0) trace = getenv("LB_TRACE_PASSES") != NULL;
++    if (trace) {
++        Dl_info a = {0}, b = {0}, c = {0};
++        dladdr(__builtin_return_address(0), &a); dladdr(__builtin_return_address(1), &b); dladdr(__builtin_return_address(2), &c);
++        fprintf(stderr, "LB_CHANGED %llu %s %p structural %d by %s < %s < %s\n", (unsigned long long)generation, object_getClassName(view), view, structural, a.dli_sname ?: "?", b.dli_sname ?: "?", c.dli_sname ?: "?");
++    }
++    pthread_mutex_lock(&recordLock);
++    Records &all = records();
++    bool own = true;
++    for (NSView *v = view; v != nil; v = [v superview]) {
++        Record *r = all.find(v);
++        if (r == nullptr) continue;
++        if (!own) r->below = generation;
++        else if (structural) r->changed = generation;
++        else r->invalidated = generation;
++        if (v != view && r->island) own = false;
++    }
++    pthread_mutex_unlock(&recordLock);
+ }
+ 
+ uint64_t DarlingLayoutFrameChanged(void) {
+@@ -143,11 +251,25 @@
+ 
+     bool busy = false;
+ 
++    // The roots of the islands the last pass left out, in the order of the view tree, and the size the root had then.
++    std::vector<NSView *> islands;
++    NSSize laidOutSize = NSMakeSize(-1, -1);
++    // A constraint held in the subtree names an item outside of it (the root is no island then).
++    bool escapes = false;
++
+     // Solves with the root held at its bounds and sets the frames of the views laid out with
+-    // constraints, and of layout guides.
+-    void layout(NSView *view) {
++    // constraints, and of layout guides. An island without constraints still has the views that are to be laid out with
++    // constraints but have none: they were part of the window's pass.
++    void layout(NSView *view, bool island = false) {
+         Pass pass(*this, view);
+-        if ([constraints count] == 0) { pass.done = true; return; }
++        laidOutSize = [view bounds].size;
++        if (island && escapes) { pass.done = true; return; }
++        if ([constraints count] == 0) {
++            bool any = false;
++            if (island || !islands.empty())
++                for (NSView *v : traversal) if (v != root && ![v translatesAutoresizingMaskIntoConstraints]) { any = true; break; }
++            if (!any) { pass.done = true; return; }
++        }
+         solve();
+         applyResults();
+         pass.done = true;
+@@ -197,26 +319,15 @@
+ 
+ private:
+     Mode mode;
+-    kiwi::Solver solver;
+     // The views and layout guides of the subtree, each a rectangle in the solver's coordinates.
+     std::map<id, Geometry> geometry;
+     // The optional constraints of one priority, and what the solver holds for them once they are solved:
+     // satisfied ones as required constraints, unsatisfied ones as equalities at the residual they were left with.
+     struct Soft { Key key; kiwi::Constraint constraint; };
+     struct Tier { double priority; std::vector<Soft> items; std::vector<kiwi::Constraint> frozen; };
+-    // The solved priorities, highest first; the solver holds them on top of the last rebuild's required constraints.
+-    std::vector<Tier> tiers;
+-    bool solved = false;
+     DarlingLayoutSolveCounts counts = {0, 0, 0, 0};
+     // Whether the reads in the geometry are those of the last pass, which ran to its end.
+     bool intrinsicSizesKnown = false;
+-    // The required constraints the last full rebuild had to break, and all the required constraints
+-    // it was given. While a pass is given the same ones the broken ones stay out of the solver and
+-    // the solver is kept, as a required constraint that conflicts is broken once, not again each
+-    // time the layout runs.
+-    std::map<Key, kiwi::Constraint> broken, scratchRequired;
+-    NSSize scratchRootSize = NSZeroSize; // the root's size then: a constraint that conflicted with it may not now
+-
+     // Per pass.
+     NSView *root = nil;
+     std::vector<NSView *> traversal;
+@@ -225,7 +336,28 @@
+     NSMutableArray *constraints = nil;
+     struct Item { Key key; kiwi::Constraint constraint; NSLayoutConstraint *source; };
+     std::vector<Item> required;
+-    std::vector<kiwi::Constraint> rootSize;
++    // LogicBridge (R559): constraints that share variables, those of the root (which are held at given values) left out.
++    struct Part {
++        kiwi::Solver solver;
++        // The solved priorities, highest first; the solver holds them on top of the last rebuild's required constraints.
++        std::vector<Tier> tiers;
++        bool solved = false;
++        // The required constraints the last full rebuild had to break, and all the required constraints
++        // it was given. While a pass is given the same ones the broken ones stay out of the solver and
++        // the solver is kept, as a required constraint that conflicts is broken once, not again each
++        // time the layout runs.
++        std::map<Key, kiwi::Constraint> broken, scratchRequired;
++        // What the root was held at then, of the values it uses (x, y, width, height): a constraint that conflicted with them may not now.
++        double scratchHeld[4] = {0, 0, 0, 0};
++        // Per pass.
++        bool inUse = false;
++        unsigned uses = 0;
++        std::vector<const Item *> required;
++        std::map<double, std::vector<Soft>, std::greater<double>> optional;
++    };
++    // By the first of its variables (by address; the constraints of the part keep it).
++    std::map<kiwi::Variable, std::unique_ptr<Part>> parts;
++    std::unique_ptr<Part> rootPart; // constraints on nothing but the root
+     std::map<double, std::vector<Soft>, std::greater<double>> optional;
+     id generatedOwner = nil;
+     int generatedOrdinal = 0;
+@@ -255,7 +387,10 @@
+         for (auto &entry : geometry) entry.second.reads = ViewReads();
+         root = view;
+         constraints = [[NSMutableArray alloc] init];
++        islands.clear();
++        escapes = false;
+         collect(root);
++        settleIslands();
+     }
+ 
+     void end() {
+@@ -269,7 +404,7 @@
+         constraints = nil;
+         root = nil;
+         traversal.clear(); guides.clear(); seen.clear();
+-        required.clear(); rootSize.clear(); optional.clear();
++        required.clear(); optional.clear();
+     }
+ 
+     // Whether the view still answers what the last pass read from it (nothing, if the pass did not use it).
+@@ -321,6 +456,9 @@
+             if (!readsUnchanged(view, read))
+                 return false;
+         }
++        // What is in an island is no input of this pass.
++        if (view != root && isIsland(view))
++            return true;
+         NSArray *children = [view subviews];
+         for (NSUInteger i = 0; i < [children count]; i++)
+             if (!unchangedSince([children objectAtIndex:i], since))
+@@ -328,14 +466,84 @@
+         return true;
+     }
+ 
++    bool isIsland(NSView *view) const { return std::binary_search(sortedIslands.begin(), sortedIslands.end(), view); }
++    std::vector<NSView *> sortedIslands;
++
++    static bool canBeIsland(NSView *view) {
++        if (!islandsOn() || ![view translatesAutoresizingMaskIntoConstraints] || [[view subviews] count] == 0)
++            return false;
++        if (([view autoresizingMask] & (NSViewWidthSizable | NSViewHeightSizable)) != 0 && ![view isKindOfClass:tableClass()])
++            return false;
++        pthread_mutex_lock(&recordLock);
++        Record *r = records().find(view);
++        bool refused = r != nullptr && r->refused;
++        pthread_mutex_unlock(&recordLock);
++        return !refused;
++    }
++
++    static NSView *viewOf(id item) {
++        return [item isKindOfClass:[NSLayoutGuide class]] ? [(NSLayoutGuide *)item owningView] : (NSView *)item;
++    }
++
++    // Takes the subtrees that a collected constraint reaches into back into this problem, and notes the islands that are left.
++    void settleIslands() {
++        std::vector<NSView *> inside(traversal);
++        std::sort(inside.begin(), inside.end());
++        std::set<NSView *> candidates(islands.begin(), islands.end());
++        for (NSUInteger i = 0; i < [constraints count]; i++) {
++            NSLayoutConstraint *constraint = [constraints objectAtIndex:i];
++            if (![constraint isActive]) continue;
++            id items[2] = {[constraint firstItem], [constraint secondItem]};
++            for (id item : items) {
++                if (item == nil) continue;
++                NSView *view = viewOf(item);
++                // The edges of an island's root are known outside; its guides are inside.
++                if (view == nil || (std::binary_search(inside.begin(), inside.end(), view) && (view == item || !candidates.count(view))))
++                    continue;
++                NSView *v = view;
++                while (v != nil && v != root) {
++                    if (candidates.count(v) && !(v == view && view == item)) {
++                        candidates.erase(v);
++                        if (mode == LayoutMode) setIsland(v, false);
++                        islands.erase(std::find(islands.begin(), islands.end(), v));
++                        size_t before = traversal.size(), known = islands.size();
++                        collectContents(v);
++                        inside.insert(inside.end(), traversal.begin() + before, traversal.end());
++                        std::sort(inside.begin(), inside.end());
++                        candidates.insert(islands.begin() + known, islands.end());
++                        v = view; // (it may be inside an island of the subtree just opened)
++                        continue;
++                    }
++                    v = [v superview];
++                }
++                if (v == nil) escapes = true;
++            }
++        }
++        sortedIslands = islands;
++        std::sort(sortedIslands.begin(), sortedIslands.end());
++        if (mode == LayoutMode)
++            for (NSView *view : islands) {
++                registerView(view);
++                setIsland(view, true);
++            }
++    }
++
+     void reset() {
+-        solver.reset();
+-        tiers.clear();
+-        solved = false;
++        parts.clear();
++        rootPart.reset();
+     }
+ 
+     void collect(NSView *view) {
+         traversal.push_back(view);
++        if (view != root && canBeIsland(view)) {
++            islands.push_back(view);
++            return;
++        }
++        if (view != root && mode == LayoutMode) setIsland(view, false);
++        collectContents(view);
++    }
++
++    void collectContents(NSView *view) {
+         [constraints addObjectsFromArray:[view constraints]];
+         NSArray *viewGuides = [view layoutGuides];
+         for (NSUInteger i = 0; i < [viewGuides count]; i++) {
+@@ -437,6 +645,10 @@
+                 [NSException raise:NSInvalidArgumentException format:@"Invalid intrinsic size for %@", view];
+             double hugging = [view contentHuggingPriorityForOrientation:(NSLayoutConstraintOrientation)axis];
+             double compression = [view contentCompressionResistancePriorityForOrientation:(NSLayoutConstraintOrientation)axis];
++            // Where a label and a list button resist equally and there is not room for both, the list button gives way: it shortens the
++            // name of its item, a cut label cannot be read. (Audio settings: the names of Windows' devices are longer than a Mac's.)
++            if (axis == 0 && compression > 1 && compression < NSLayoutPriorityRequired && [view isKindOfClass:[NSPopUpButton class]])
++                compression -= 0.5;
+             add((dimensions[axis] <= values[axis]) | hugging);
+             add((dimensions[axis] >= values[axis]) | compression);
+         }
+@@ -694,8 +906,6 @@
+                 } else {
+                     NSRect bounds = [root bounds];
+                     add(g.x == bounds.origin.x); add(g.y == ([root isFlipped] ? bounds.origin.y : 0.0));
+-                    rootSize.push_back(g.width == bounds.size.width);
+-                    rootSize.push_back(g.height == bounds.size.height);
+                 }
+             } else if ([view translatesAutoresizingMaskIntoConstraints] && [view superview] &&
+                        seen.count([view superview])) {
+@@ -745,21 +955,128 @@
+     }
+ 
+     void solve() {
++        static int tracePasses = -1;
++        if (tracePasses < 0) tracePasses = getenv("LB_TRACE_PASSES") != NULL;
++        const double t0 = tracePasses ? CFAbsoluteTimeGetCurrent() : 0;
+         build();
++        const double t1 = tracePasses ? CFAbsoluteTimeGetCurrent() : 0;
+         ++counts.passes;
+-        if (solved && sameRequired())
+-            solveChangedTiers();
+-        else
+-            solveFromScratch();
++        static int whole = -1, verify = -1;
++        if (whole < 0) { whole = getenv("LB_LAYOUT_WHOLE") != NULL; verify = getenv("LB_VERIFY_LAYOUT") != NULL; }
++        const bool one = whole || mode != LayoutMode; // (a root that is not held connects nearly everything)
++        divide(one);
++        bool rebuilt = false, changed = false;
++        const double t2 = tracePasses ? CFAbsoluteTimeGetCurrent() : 0;
++        if (tracePasses) {
++            for (auto &entry : parts) {
++                Part &part = *entry.second;
++                const double from = CFAbsoluteTimeGetCurrent();
++                bool again = false, some = false;
++                solvePart(part, &again, &some);
++                size_t soft = 0, loose = 0;
++                for (const Tier &tier : part.tiers) { soft += tier.items.size(); for (const Soft &item : tier.items) if (!satisfied(item.constraint)) ++loose; }
++                if (again || some) fprintf(stderr, "LB_PASS part of %s %s: uses %x required %zu soft %zu tiers %zu unsatisfied %zu broken %zu: %.0f us\n", object_getClassName(root), again ? "again" : "tiers", part.uses, part.required.size(), soft, part.tiers.size(), loose, part.broken.size(), (CFAbsoluteTimeGetCurrent() - from) * 1e6);
++            }
++            fprintf(stderr, "LB_PASS %s mode %d %.0fx%.0f views %zu parts %zu: build %.0f divide %.0f solve %.0f us\n", object_getClassName(root), (int)mode, [root bounds].size.width, [root bounds].size.height, traversal.size(), parts.size(), (t1 - t0) * 1e6, (t2 - t1) * 1e6, (CFAbsoluteTimeGetCurrent() - t2) * 1e6);
++        }
++        if (rootPart) solvePart(*rootPart, &rebuilt, &changed);
++        for (auto &entry : parts) solvePart(*entry.second, &rebuilt, &changed);
++        if (mode == LayoutMode) { // (no part may have used one of them: the frames are made from them all the same)
++            double values[4];
++            heldValues(values);
++            Geometry &g = geometry.at(root);
++            g.x.setValue(values[0]); g.y.setValue(values[1]); g.width.setValue(values[2]); g.height.setValue(values[3]);
++        }
++        if (rebuilt) ++counts.rebuilds;
++        else if (!changed) ++counts.unchanged;
++        if (verify && !one) compareWithWhole();
++    }
++
++    static const std::vector<kiwi::Term> &termsOf(const kiwi::Constraint &constraint) { return constraint.expression().terms(); }
++
++    // Gives every constraint to its part.
++    void divide(bool one) {
++        for (auto &entry : parts) entry.second->inUse = false;
++        if (rootPart) rootPart->inUse = false;
++        std::vector<kiwi::Variable> held;
++        const bool holds = mode == LayoutMode;
++        if (holds) { Geometry &g = geometry.at(root); held = {g.x, g.y, g.width, g.height}; }
++        auto heldAt = [&](const kiwi::Variable &v) { for (unsigned i = 0; i < held.size(); ++i) if (held[i].equals(v)) return (int)i; return -1; };
++        std::vector<kiwi::Variable> all;
++        auto note = [&](const kiwi::Constraint &constraint) { for (const kiwi::Term &term : termsOf(constraint)) if (heldAt(term.variable()) < 0) all.push_back(term.variable()); };
++        for (const Item &item : required) note(item.constraint);
++        for (const auto &tier : optional) for (const Soft &item : tier.second) note(item.constraint);
++        std::sort(all.begin(), all.end());
++        all.erase(std::unique(all.begin(), all.end(), [](const kiwi::Variable &a, const kiwi::Variable &b) { return a.equals(b); }), all.end());
++        // The first variable of each set stands for it.
++        std::vector<size_t> first(all.size());
++        for (size_t i = 0; i < all.size(); ++i) first[i] = one ? 0 : i;
++        auto placeOf = [&](const kiwi::Variable &v) { return (size_t)(std::lower_bound(all.begin(), all.end(), v) - all.begin()); };
++        auto top = [&](size_t i) { while (first[i] != i) i = first[i] = first[first[i]]; return i; };
++        auto join = [&](const kiwi::Constraint &constraint) {
++            size_t known = SIZE_MAX;
++            for (const kiwi::Term &term : termsOf(constraint)) {
++                if (heldAt(term.variable()) >= 0) continue;
++                size_t i = top(placeOf(term.variable()));
++                if (known == SIZE_MAX) known = i;
++                else if (i < known) { first[known] = i; known = i; }
++                else first[i] = known;
++            }
++        };
++        if (!one) {
++            for (const Item &item : required) join(item.constraint);
++            for (const auto &tier : optional) for (const Soft &item : tier.second) join(item.constraint);
++        }
++        auto partOf = [&](const kiwi::Constraint &constraint) -> Part & {
++            Part *part = nullptr;
++            unsigned uses = 0;
++            for (const kiwi::Term &term : termsOf(constraint)) {
++                int at = heldAt(term.variable());
++                if (at >= 0) { uses |= 1u << at; continue; }
++                if (part != nullptr) continue;
++                std::unique_ptr<Part> &found = parts[all[top(placeOf(term.variable()))]];
++                if (!found) found.reset(new Part());
++                part = found.get();
++            }
++            if (part == nullptr) {
++                if (one && !all.empty()) { std::unique_ptr<Part> &found = parts[all[0]]; if (!found) found.reset(new Part()); part = found.get(); }
++                else { if (!rootPart) rootPart.reset(new Part()); part = rootPart.get(); }
++            }
++            if (!part->inUse) { part->inUse = true; part->uses = 0; part->required.clear(); part->optional.clear(); }
++            part->uses |= one ? (holds ? 15u : 0u) : uses;
++            return *part;
++        };
++        for (const Item &item : required) partOf(item.constraint).required.push_back(&item);
++        for (const auto &tier : optional) for (const Soft &item : tier.second) partOf(item.constraint).optional[tier.first].push_back(item);
++        for (auto entry = parts.begin(); entry != parts.end();) if (entry->second->inUse) ++entry; else entry = parts.erase(entry);
++        if (rootPart && !rootPart->inUse) rootPart.reset();
++    }
++
++    void heldValues(double values[4]) const {
++        NSRect bounds = [root bounds];
++        values[0] = bounds.origin.x; values[1] = [root isFlipped] ? bounds.origin.y : 0.0; values[2] = bounds.size.width; values[3] = bounds.size.height;
++    }
++
++    void solvePart(Part &part, bool *rebuilt, bool *changed) {
++        if (part.solved && sameRequired(part)) {
++            if (solveChangedTiers(part)) *changed = true;
++        } else {
++            *rebuilt = true;
++            solveFromScratch(part);
++        }
+     }
+ 
+     // Whether this pass's required constraints are those of the last full rebuild.
+-    bool sameRequired() const {
+-        if (required.size() != scratchRequired.size()) return false;
+-        if (mode == LayoutMode && !NSEqualSizes([root bounds].size, scratchRootSize)) return false;
+-        for (const Item &item : required) {
+-            auto found = scratchRequired.find(item.key);
+-            if (found == scratchRequired.end() || !sameConstraint(found->second, item.constraint)) return false;
++    bool sameRequired(const Part &part) const {
++        if (part.required.size() != part.scratchRequired.size()) return false;
++        if (mode == LayoutMode) {
++            double now[4];
++            heldValues(now);
++            for (int i = 0; i < 4; ++i) if ((part.uses >> i & 1) && now[i] != part.scratchHeld[i]) return false;
++        }
++        for (const Item *item : part.required) {
++            auto found = part.scratchRequired.find(item->key);
++            if (found == part.scratchRequired.end() || !sameConstraint(found->second, item->constraint)) return false;
+         }
+         return true;
+     }
+@@ -774,61 +1091,66 @@
+     }
+ 
+     // The required constraints are those the solver was made with: keeps the priorities above the
+-    // first one that changed, and solves that one and the ones below it again.
+-    void solveChangedTiers() {
+-        auto next = optional.begin();
++    // first one that changed, and solves that one and the ones below it again. NO: nothing changed.
++    bool solveChangedTiers(Part &part) {
++        auto next = part.optional.begin();
+         size_t keep = 0;
+-        while (keep < tiers.size() && next != optional.end() && sameTier(tiers[keep], *next)) {
++        while (keep < part.tiers.size() && next != part.optional.end() && sameTier(part.tiers[keep], *next)) {
+             ++keep;
+             ++next;
+         }
+-        if (keep == tiers.size() && next == optional.end()) {
+-            ++counts.unchanged;
+-            return;
+-        }
+-        for (size_t i = tiers.size(); i-- > keep;)
+-            for (const auto &constraint : tiers[i].frozen) solver.removeConstraint(constraint);
+-        tiers.resize(keep);
+-        solvePriorities(next);
++        if (keep == part.tiers.size() && next == part.optional.end()) return false;
++        for (size_t i = part.tiers.size(); i-- > keep;)
++            for (const auto &constraint : part.tiers[i].frozen) part.solver.removeConstraint(constraint);
++        part.tiers.resize(keep);
++        solvePriorities(part, next);
++        return true;
+     }
+ 
+     // Adds every constraint to an empty solver in order. A required constraint that conflicts
+     // with the ones added before it is broken: the layout goes on without it and the conflict is
+     // logged, rather than the whole layout being abandoned.
+-    void solveFromScratch() {
+-        reset();
+-        ++counts.rebuilds;
++    void solveFromScratch(Part &part, bool quiet = false) {
++        part.solver.reset();
++        part.tiers.clear();
++        part.solved = false;
+         std::map<Key, kiwi::Constraint> previouslyBroken;
+-        previouslyBroken.swap(broken);
+-        scratchRequired.clear();
+-        scratchRootSize = [root bounds].size;
+-        for (const Item &item : required) scratchRequired.emplace(item.key, item.constraint);
++        previouslyBroken.swap(part.broken);
++        part.scratchRequired.clear();
++        heldValues(part.scratchHeld);
++        for (const Item *item : part.required) part.scratchRequired.emplace(item->key, item->constraint);
+         auto addRequired = [&](const kiwi::Constraint &constraint, const Item *item) {
+-            if (!DarlingLayoutUnlessUnsatisfiable([&] { solver.addConstraint(constraint); })) {
++            if (!DarlingLayoutUnlessUnsatisfiable([&] { part.solver.addConstraint(constraint); })) {
+                 // The root's size is added first, to an empty solver: only a constraint of the item can conflict.
+-                broken.emplace(item->key, constraint);
++                part.broken.emplace(item->key, constraint);
+                 auto known = previouslyBroken.find(item->key);
+-                if (known != previouslyBroken.end() && sameConstraint(known->second, constraint)) return;
++                if (quiet || (known != previouslyBroken.end() && sameConstraint(known->second, constraint))) return;
+                 NSLog(@"Unable to simultaneously satisfy constraints. Will attempt to recover by breaking constraint %@",
+                       item->source ? [item->source description] : @"(a view frame)");
+             }
+         };
+-        for (const kiwi::Constraint &constraint : rootSize)
+-            solver.addConstraint(constraint);
+-        for (const Item &item : required)
+-            addRequired(item.constraint, &item);
+-        solvePriorities(optional.begin());
+-        solved = true;
++        if (mode == LayoutMode) {
++            Geometry &g = geometry.at(root);
++            const kiwi::Variable held[4] = {g.x, g.y, g.width, g.height};
++            // (Its place comes with the root's own constraints where those are.)
++            for (int i : {2, 3, 0, 1})
++                if (part.uses >> i & 1) part.solver.addConstraint(held[i] == part.scratchHeld[i]);
++        }
++        for (const Item *item : part.required)
++            addRequired(item->constraint, item);
++        solvePriorities(part, part.optional.begin());
++        part.solved = true;
+     }
+ 
+     // Solves the optional constraints from the given priority down. Each priority is solved with
+     // the higher ones fixed at what they reached: satisfied ones become required, and unsatisfied
+     // ones keep the residual they were left with. Those fixes stay in the solver with their tier.
+-    void solvePriorities(std::map<double, std::vector<Soft>, std::greater<double>>::const_iterator from) {
+-        for (; from != optional.end(); ++from) {
++    void solvePriorities(Part &part, std::map<double, std::vector<Soft>, std::greater<double>>::const_iterator from) {
++        kiwi::Solver &solver = part.solver;
++        for (; from != part.optional.end(); ++from) {
+             ++counts.tierSolves;
+-            tiers.push_back(Tier{from->first, from->second, {}});
+-            Tier &tier = tiers.back();
++            part.tiers.push_back(Tier{from->first, from->second, {}});
++            Tier &tier = part.tiers.back();
+             std::vector<kiwi::Constraint> soft;
+             soft.reserve(tier.items.size());
+             for (const Soft &item : tier.items) {
+@@ -846,6 +1168,39 @@
+             for (const auto &constraint : tier.frozen) solver.addConstraint(constraint);
+         }
+         solver.updateVariables();
++    }
++
++    // LB_VERIFY_LAYOUT: everything in one part, against what the parts gave.
++    void compareWithWhole() {
++        static unsigned passes, different;
++        std::vector<std::pair<kiwi::Variable, double>> made;
++        for (id item : seen) { Geometry &g = geometry.at(item); for (kiwi::Variable *v : {&g.x, &g.y, &g.width, &g.height}) made.push_back({*v, v->value()}); }
++        Part all;
++        for (const Item &item : required) all.required.push_back(&item);
++        all.optional = optional;
++        all.uses = 15;
++        const DarlingLayoutSolveCounts kept = counts;
++        solveFromScratch(all, true);
++        counts = kept;
++        size_t bad = 0, broken = all.broken.size(), brokenHere = rootPart ? rootPart->broken.size() : 0;
++        for (auto &entry : parts) brokenHere += entry.second->broken.size();
++        for (id item : seen) {
++            Geometry &g = geometry.at(item);
++            const char *names[] = {"x", "y", "width", "height"};
++            kiwi::Variable *of[] = {&g.x, &g.y, &g.width, &g.height};
++            for (int i = 0; i < 4; ++i)
++                for (size_t k = 0; k < made.size(); ++k)
++                    if (made[k].first.equals(*of[i])) {
++                        if (std::fabs(made[k].second - of[i]->value()) > 1e-6 && bad++ < 4)
++                            fprintf(stderr, "LB_VERIFY_LAYOUT %s %s: %g in its part, %g in the whole\n", object_getClassName(item), names[i], made[k].second, of[i]->value());
++                        break;
++                    }
++        }
++        for (auto &entry : made) entry.first.setValue(entry.second);
++        ++passes;
++        if (bad || broken != brokenHere) ++different;
++        if (bad || broken != brokenHere || passes % 100 == 0)
++            fprintf(stderr, "LB_VERIFY_LAYOUT pass %u (%u different): root %s, %zu parts, %zu variables, %zu differ, broken %zu / %zu\n", passes, different, object_getClassName(root), parts.size(), made.size(), bad, brokenHere, broken);
+     }
+ 
+     void applyResults() {
+@@ -913,13 +1268,16 @@
+     Engine *layout;
+     Engine *fit;
+     uint64_t generations[2];
+-    // The generation of the latest change in this content view's window that the window fit reads.
++    // The address of the view, for its record (the name and type are those of the base build, whose class layout is kept).
+     uint64_t windowFitStructural;
+ }
+ @end
+ 
+ @implementation _NSViewLayoutEngines
+ - (void) dealloc {
++    pthread_mutex_lock(&recordLock);
++    records().remove((NSView *)(uintptr_t)windowFitStructural);
++    pthread_mutex_unlock(&recordLock);
+     delete layout;
+     delete fit;
+     [super dealloc];
+@@ -932,11 +1290,17 @@
+     _NSViewLayoutEngines *engines = objc_getAssociatedObject(view, &layoutEnginesKey);
+     if (engines == nil && create) {
+         engines = [[_NSViewLayoutEngines alloc] init];
++        engines->windowFitStructural = (uint64_t)(uintptr_t)view;
++        pthread_mutex_lock(&recordLock);
++        records().add(view);
++        pthread_mutex_unlock(&recordLock);
+         objc_setAssociatedObject(view, &layoutEnginesKey, engines, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+         [engines release];
+     }
+     return engines;
+ }
++
++static void registerView(NSView *view) { layoutEngines(view, true); }
+ 
+ // The view's engine of the given kind, or a temporary one (deleted by the caller) when the
+ // persistent one is in the middle of a pass further up the stack.
+@@ -952,10 +1316,7 @@
+ void DarlingLayoutInputsChangedInWindow(NSWindow *window) {
+     uint64_t generation = __atomic_add_fetch(&layoutGeneration, 1, __ATOMIC_RELAXED);
+     advance(&structuralGeneration, generation);
+-    // A view in no window is in no window's fit. A window whose content view has no engines has not been fitted yet.
+-    _NSViewLayoutEngines *engines = window ? layoutEngines([window contentView], false) : nil;
+-    if (engines != nil)
+-        advance(&engines->windowFitStructural, generation);
++    (void)window; // the view that changed says which problem it belongs to (DarlingLayoutViewChanged)
+ }
+ 
+ uint64_t DarlingLayoutLastGeneration(NSView *root, DarlingLayoutKind kind) {
+@@ -972,6 +1333,23 @@
+     Engine *engine = engines ? (kind == DarlingLayoutKindLayout ? engines->layout : engines->fit) : nullptr;
+     DarlingLayoutSolveCounts none = {0, 0, 0, 0};
+     return engine ? engine->solveCounts() : none;
++}
++
++static Record recordOf(NSView *view) {
++    pthread_mutex_lock(&recordLock);
++    Record *r = records().find(view);
++    Record copy = r ? *r : Record();
++    pthread_mutex_unlock(&recordLock);
++    return copy;
++}
++
++// Whether the problem of the root itself (without the islands in it) has to be solved again.
++static bool problemNeeded(NSView *root, _NSViewLayoutEngines *engines, DarlingLayoutKind kind, const Record &record) {
++    Engine *engine = engines ? (kind == DarlingLayoutKindLayout ? engines->layout : engines->fit) : nullptr;
++    if (engine == nullptr) return true;
++    uint64_t last = engines->generations[kind];
++    if (record.changed > last || __atomic_load_n(&everywhereGeneration, __ATOMIC_RELAXED) > last) return true;
++    return record.invalidated > last && !engine->intrinsicSizesUnchanged(root, last);
+ }
+ 
+ BOOL DarlingLayoutPassNeeded(NSView *root, DarlingLayoutKind kind) {
+@@ -980,20 +1358,19 @@
+     uint64_t last = engines ? engines->generations[kind] : 0;
+     if (last == current)
+         return NO;
+-    Engine *engine = engines ? (kind == DarlingLayoutKindLayout ? engines->layout : engines->fit) : nullptr;
+-    uint64_t structural = __atomic_load_n(kind == DarlingLayoutKindLayout ? &structuralGeneration : &fitStructuralGeneration,
+-                                          __ATOMIC_RELAXED);
+-    if (kind == DarlingLayoutKindWindowFit && engines != nil)
+-        structural = std::max(structural, __atomic_load_n(&engines->windowFitStructural, __ATOMIC_RELAXED));
+-    if (engine == nullptr || structural > last ||
+-        !engine->intrinsicSizesUnchanged(root, last))
++    Record record = recordOf(root);
++    if (problemNeeded(root, engines, kind, record) || (kind == DarlingLayoutKindLayout && record.below > last))
+         return YES;
+     engines->generations[kind] = current;
+     return NO;
+ }
+ 
+ BOOL DarlingLayoutViewAnswersAsRead(NSView *view, NSView *root) {
+-    _NSViewLayoutEngines *engines = layoutEngines(root, false);
++    // The problem the view is an item of.
++    NSView *owner = root;
++    for (NSView *v = [view superview]; v != nil && v != root; v = [v superview])
++        if (recordOf(v).island) { owner = v; break; }
++    _NSViewLayoutEngines *engines = layoutEngines(owner, false);
+     return engines != nil && engines->layout != nullptr && engines->layout->answerOf(view) == Engine::Same;
+ }
+ 
+@@ -1013,13 +1390,80 @@
+     return result;
+ }
+ 
+-void DarlingLayoutSubtree(NSView *root) {
++// Whether the latest change below the root is in one of the islands of its problem. A pass for a view in between can take a view
++// for an island that is none for this root (a constraint held further up reaches into it); a change in there is noted as one below
++// an island, but it is this problem's own.
++static bool changeIsInIslands(Engine *engine, uint64_t below) {
++    bool found = false;
++    pthread_mutex_lock(&recordLock);
++    for (NSView *view : engine->islands)
++        if (Record *r = records().find(view))
++            if (r->changed == below || r->invalidated == below || r->below == below) { found = true; break; }
++    pthread_mutex_unlock(&recordLock);
++    return found;
++}
++
++// Solves the problem of the root if it has to be, then those of its islands. Returns NO when an island turned out to be none.
++static BOOL runProblem(NSView *root, bool island) {
+     bool temporary;
+     Engine *engine = engineFor(root, Engine::LayoutMode, &temporary);
+-    std::string message;
+-    if (!DarlingLayoutUnlessException([&] { engine->layout(root); }, &message))
+-        NSLog(@"Unable to simultaneously satisfy constraints: %s", message.c_str());
++    _NSViewLayoutEngines *engines = layoutEngines(root, true);
++    uint64_t last = engines->generations[DarlingLayoutKindLayout], generation = DarlingLayoutGeneration();
++    Record record = recordOf(root);
++    bool own = temporary || !NSEqualSizes([root bounds].size, engine->laidOutSize) ||
++               problemNeeded(root, engines, DarlingLayoutKindLayout, record) ||
++               (record.below > last && !changeIsInIslands(engine, record.below));
++    static int traceOwn = -1;
++    if (traceOwn < 0) traceOwn = getenv("LB_TRACE_PASSES") != NULL;
++    if (own && traceOwn)
++        fprintf(stderr, "LB_OWN %s last %llu changed %llu invalidated %llu below %llu size %d\n", object_getClassName(root), (unsigned long long)last, (unsigned long long)record.changed, (unsigned long long)record.invalidated, (unsigned long long)record.below, !NSEqualSizes([root bounds].size, engine->laidOutSize));
++    if (own) {
++        ++(island ? islandPasses : outerPasses);
++        std::string message;
++        if (!DarlingLayoutUnlessException([&] { engine->layout(root, island); }, &message))
++            NSLog(@"Unable to simultaneously satisfy constraints: %s", message.c_str());
++        if (island && engine->escapes) {
++            pthread_mutex_lock(&recordLock);
++            if (Record *r = records().find(root)) { r->refused = true; r->island = false; }
++            pthread_mutex_unlock(&recordLock);
++            if (temporary) delete engine;
++            return NO;
++        }
++    } else
++        ++(island ? islandSkips : outerSkips);
++    // The views may go while the frames of others are set.
++    std::vector<NSView *> islands(engine->islands);
+     if (temporary) delete engine;
++    BOOL good = YES;
++    if (own || record.below > last || record.changed > last) {
++        for (NSView *view : islands) {
++            pthread_mutex_lock(&recordLock);
++            bool there = records().find(view) != nullptr;
++            pthread_mutex_unlock(&recordLock);
++            if (!there) continue; // gone while the frames of others were set
++            NSView *kept = [view retain];
++            if ([kept superview] != nil && !runProblem(kept, true)) {
++                good = NO; // its contents belong to this problem now: solved again in the next turn
++                _NSViewLayoutEngines *mine = temporary ? nil : layoutEngines(root, false);
++                if (mine != nil && mine->layout != nullptr) mine->layout->laidOutSize = NSMakeSize(-1, -1);
++            }
++            [kept release];
++        }
++    }
++    if (!temporary) engines->generations[DarlingLayoutKindLayout] = generation;
++    return good;
++}
++
++void DarlingLayoutSubtree(NSView *root) {
++    // An island a constraint leads out of is refused and part of the outer problem from then on: solved again at once.
++    for (int turn = 0; turn < 4 && !runProblem(root, false); ++turn)
++        if (Engine *engine = layoutEngines(root, true)->layout) engine->laidOutSize = NSMakeSize(-1, -1);
++    static int trace = -1;
++    if (trace < 0) trace = getenv("LB_TRACE_LAYOUT") != NULL;
++    static uint64_t calls;
++    if (trace && ++calls % 50 == 0)
++        fprintf(stderr, "LB_LAYOUT calls %llu outer %llu skipped %llu islands %llu skipped %llu\n", (unsigned long long)calls,
++                (unsigned long long)outerPasses, (unsigned long long)outerSkips, (unsigned long long)islandPasses, (unsigned long long)islandSkips);
+ }
+ 
+ NSSize DarlingLayoutPreferredSize(NSView *root, NSSize currentSize) {

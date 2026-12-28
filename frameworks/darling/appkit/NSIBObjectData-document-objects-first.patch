@@ -1,0 +1,19 @@
+--- a/NSIBObjectData.m
++++ b/darling-cocotron/AppKit/nib.subproj/NSIBObjectData.m
+@@ -171,6 +171,16 @@
+         [nameTable setObject: [NSFontManager sharedFontManager]
+                       forKey: @"Font Manager"];
+ 
++        // LogicBridge: the objects of the document are decoded first, in document order (containers before what they
++        // contain), then the named objects. The names list may begin with a leaf (the clip view of a scroll view); a
++        // view decoded before its ancestors decodes them nested inside its own -initWithCoder:, so whatever an
++        // ancestor's initializer set on that view was overwritten when the view's own decoding went on (Logic's
++        // MAKitScrollView sets the background colour of its clip view in -initWithCoder:; the clip view then took the
++        // nib's placeholder green again: the green rows of the inspector).
++        // [INFERRED: macOS's order is not documented; root and document objects before names is also the order of
++        // GNUstep's reimplementation. Placeholder objects met this early are replaced by the loops below.]
++        [keyed decodeObjectForKey: @"NSObjectsKeys"];
++
+         NSArray *namesValues = [keyed decodeObjectForKey: @"NSNamesValues"];
+         NSArray *namedObjects = [keyed decodeObjectForKey: @"NSNamesKeys"];
+         count = [namesValues count];

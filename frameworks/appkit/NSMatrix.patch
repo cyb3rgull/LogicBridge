@@ -1,0 +1,64 @@
+--- a/NSMatrix.m
++++ b/NSMatrix.m
+@@ -810,10 +810,12 @@
+     if ([self mode] == NSRadioModeMatrix && [self allowsEmptySelection] == NO)
+         return;
+ 
+-    [self lockFocus];
+-    [self _deselectAllCellsInLockFocus];
+-    [self unlockFocus];
+-    [[self window] flushWindow];
++    // LogicBridge (R565): drawn with the next picture, not in between
++    for (NSCell *cell in _cells) {
++        [cell setState: NSOffState];
++        [cell setHighlighted: NO];
++    }
++    [self setNeedsDisplay: YES];
+ 
+     NS_EXTRA(NSMatrix, self)->_selectedIndex = -1;
+     NS_EXTRA(NSMatrix, self)->_keyCellIndex = -1;
+@@ -1077,9 +1079,11 @@
+         }
+         [self unlockFocus];
+         [[self window] flushWindow];
+-        event = [[self window] nextEventMatchingMask: NSLeftMouseUpMask |
+-                                                      NSLeftMouseDraggedMask |
+-                                                      NSPeriodicMask];
++        // LogicBridge (R565): (a matrix that waits for the release itself, to see if it is a drag, hands that on: there is no other)
++        if ([event type] != NSLeftMouseUp)
++            event = [[self window] nextEventMatchingMask: NSLeftMouseUpMask |
++                                                          NSLeftMouseDraggedMask |
++                                                          NSPeriodicMask];
+         if ([event type] != NSPeriodic)
+             lastMouse = event;
+ 
+@@ -1131,9 +1135,11 @@
+         }
+         [self unlockFocus];
+         [[self window] flushWindow];
+-        event = [[self window] nextEventMatchingMask: NSLeftMouseUpMask |
+-                                                      NSLeftMouseDraggedMask |
+-                                                      NSPeriodicMask];
++        // LogicBridge (R565): (a matrix that waits for the release itself, to see if it is a drag, hands that on: there is no other)
++        if ([event type] != NSLeftMouseUp)
++            event = [[self window] nextEventMatchingMask: NSLeftMouseUpMask |
++                                                          NSLeftMouseDraggedMask |
++                                                          NSPeriodicMask];
+         if ([event type] != NSPeriodic)
+             lastMouse = event;
+     } while ([event type] != NSLeftMouseUp);
+@@ -1213,9 +1219,11 @@
+             previousColumn = column;
+         }
+ 
+-        event = [[self window] nextEventMatchingMask: NSLeftMouseUpMask |
+-                                                      NSLeftMouseDraggedMask |
+-                                                      NSPeriodicMask];
++        // LogicBridge (R565): (a matrix that waits for the release itself, to see if it is a drag, hands that on: there is no other)
++        if ([event type] != NSLeftMouseUp)
++            event = [[self window] nextEventMatchingMask: NSLeftMouseUpMask |
++                                                          NSLeftMouseDraggedMask |
++                                                          NSPeriodicMask];
+         if ([event type] != NSPeriodic)
+             lastMouse = event;
+     } while ([event type] != NSLeftMouseUp);

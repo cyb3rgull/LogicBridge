@@ -1,0 +1,86 @@
+--- a/AppKit/NSPopover.m
++++ b/AppKit/NSPopover.m
+@@ -29,6 +29,24 @@
+ NSNotificationName const NSPopoverWillShowNotification = @"NSPopoverWillShowNotification";
+ NSNotificationName const NSPopoverDidShowNotification = @"NSPopoverDidShowNotification";
+ 
++// The popover's window: borderless, but it can become key (text fields, the keyboard and the scroll wheel reach
++// its content as on macOS) and never main; Escape asks the popover to close.
++@interface NSPopoverWindow : NSPanel {
++@public
++    NSPopover *_popover;
++}
++@end
++
++@implementation NSPopoverWindow
++- (BOOL) canBecomeKeyWindow { return YES; }
++- (BOOL) canBecomeMainWindow { return NO; }
++- (void) cancelOperation: (id) sender { [_popover performClose: sender]; }
++@end
++
++@interface NSPopover (LBTransient)
++- (void) _lbPanelDidResignKey: (NSNotification *) note;
++@end
++
+ @implementation NSPopover
+ 
+ @synthesize behavior = _behavior;
+@@ -77,6 +95,10 @@
+ 
+ - (void) dealloc {
+     [self setDelegate: nil];
++    if (_panel != nil) {
++        [[NSNotificationCenter defaultCenter] removeObserver: self name: NSWindowDidResignKeyNotification object: _panel];
++        ((NSPopoverWindow *) _panel)->_popover = nil;
++    }
+     [_panel orderOut: nil];
+     [_panel release];
+     [_appearance release];
+@@ -165,19 +187,26 @@
+     }
+ 
+     if (_panel == nil) {
+-        _panel = [[NSPanel alloc] initWithContentRect: NSMakeRect(0, 0, size.width, size.height)
+-                                            styleMask: NSWindowStyleMaskBorderless
+-                                              backing: NSBackingStoreBuffered
+-                                                defer: NO];
++        NSPopoverWindow *panel = [[NSPopoverWindow alloc] initWithContentRect: NSMakeRect(0, 0, size.width, size.height)
++                                                                    styleMask: NSWindowStyleMaskBorderless
++                                                                      backing: NSBackingStoreBuffered
++                                                                        defer: NO];
++        panel->_popover = self;
++        _panel = panel;
+         [_panel setReleasedWhenClosed: NO];
+         [_panel setLevel: NSPopUpMenuWindowLevel];
++        [[NSNotificationCenter defaultCenter] addObserver: self
++                                                 selector: @selector(_lbPanelDidResignKey:)
++                                                     name: NSWindowDidResignKeyNotification
++                                                   object: _panel];
+     }
+     [_panel setAppearance: [self effectiveAppearance]];
+     [_panel setContentView: content];
+     [_panel setFrame: NSMakeRect(origin.x, origin.y, size.width, size.height) display: NO];
+ 
+     [self _notify: NSPopoverWillShowNotification delegateSelector: @selector(popoverWillShow:)];
+-    [_panel orderFront: nil];
++    // A shown popover is the key window, so its content gets the keyboard and the scroll wheel.
++    [_panel makeKeyAndOrderFront: nil];
+     [self _notify: NSPopoverDidShowNotification delegateSelector: @selector(popoverDidShow:)];
+ }
+ 
+@@ -198,4 +227,15 @@
+ 
+ @end
+ 
++@implementation NSPopover (LBTransient)
++// NSPopoverBehaviorTransient closes when the user works anywhere else; NSPopoverBehaviorSemitransient only when the
++// user works elsewhere in this application (not when another application becomes active).
++- (void) _lbPanelDidResignKey: (NSNotification *) note {
++    if (![self isShown])
++        return;
++    if (_behavior == NSPopoverBehaviorTransient || (_behavior == NSPopoverBehaviorSemitransient && [NSApp isActive]))
++        [self performClose: nil];
++}
++@end
++
+ NSString * const NSPopoverCloseReasonKey = @"NSPopoverCloseReasonKey";

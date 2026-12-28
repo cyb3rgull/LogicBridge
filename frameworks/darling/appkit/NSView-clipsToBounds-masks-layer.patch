@@ -1,0 +1,47 @@
+--- a/NSView.m
++++ b/darling-cocotron/AppKit/NSView.m
+@@ -3367,6 +3367,8 @@
+         createdBackingLayer = (_layer != nil);
+         NS_EXTRA(NSView, self)->_NSViewOwnsBackingLayer = createdBackingLayer;
+         [_layer setOpacity: NS_EXTRA(NSView, self)->_alphaValue];
++        if (NS_EXTRA(NSView, self)->_clipsToBounds)
++            [_layer setMasksToBounds: YES];
+         configureLayerGeometry(self);
+         configureLayerMask(self);
+     }
+@@ -3446,6 +3448,8 @@
+         if (_layer == nil) {
+             if (value != nil) {
+                 _layer = value;
++                if (NS_EXTRA(NSView, self)->_clipsToBounds)
++                    [_layer setMasksToBounds: YES];
+                 [self _addLayerToSuperlayer];
+             }
+         } else if (value == nil) {
+@@ -3458,6 +3462,8 @@
+             clearOwnedBackingLayerDelegate(self);
+             [_layer release];
+             _layer = value;
++            if (NS_EXTRA(NSView, self)->_clipsToBounds)
++                [_layer setMasksToBounds: YES];
+ 
+             // The new layout puts a layer set in place of another one where the view is at once; the old one leaves it
+             // unplaced until the view is next placed (observed on 10.14.4 with SDK 10.7 and SDK 10.14).
+@@ -5264,8 +5270,17 @@
+     return NS_EXTRA(NSView, self)->_clipsToBounds;
+ }
+ 
++// LogicBridge: a view that clips to its bounds clips its layer tree as well (on macOS content of sublayers that lie
++// outside the view is cut off); the property used to be stored only. Logic's inspector relies on it: the channel
++// strip view holds a layer as tall as the whole inspector, which covered the Region and Track boxes above it.
++// A layer the application installed itself and masks on its own account is left alone when the flag is cleared.
+ - (void) setClipsToBounds: (BOOL) flag {
++    BOOL was = NS_EXTRA(NSView, self)->_clipsToBounds;
+     NS_EXTRA(NSView, self)->_clipsToBounds = flag;
++    if (_layer != nil && (flag || was))
++        [_layer setMasksToBounds: flag];
++    if (was != flag)
++        [self setNeedsDisplay: YES];
+ }
+ 
+ - (NSRect) preparedContentRect {

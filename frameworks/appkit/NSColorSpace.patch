@@ -1,0 +1,267 @@
+--- a/NSColorSpace.m
++++ b/NSColorSpace.m
+@@ -21,6 +21,9 @@
+ #import <Foundation/NSRaise.h>
+ #import <dispatch/dispatch.h>
+ #include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#import <objc/runtime.h>
+ 
+ // not sure where these belong
+ NSString *const _NSColorCoreUICatalogMainBundleID =
+@@ -28,104 +31,154 @@
+ NSString *const _NSColorCoreUICatalogNamePrefix =
+         @"_NSColorCoreUICatalogNamePrefix";
+ 
+-@implementation NSColorSpace
+-
+-+ (NSColorSpace *) displayP3ColorSpace {
+-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+-    if (space == NULL)
+-        return nil;
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: space] autorelease];
++// Standard color spaces (R529). On macOS the class methods below return process-lifetime singletons, and the
++// CGColorSpace each one carries stays valid for the whole process: applications keep the CGColorSpace of
++// [NSColorSpace sRGBColorSpace] without retaining it, and some release it later as if they owned it (Logic Pro's
++// piano-roll palette does both). Each standard space is therefore made once, kept by its singleton, and its
++// CGColorSpace is made immortal: an object of a runtime subclass of its class whose retain, release and
++// autorelease have no effect and whose -class reports the original class (the pattern KVO uses), so value equality
++// and descriptions of the space are unchanged.
++static id immortalRetain(id self, SEL _cmd) { (void) _cmd; return self; }
++static void immortalRelease(id self, SEL _cmd) { (void) self; (void) _cmd; }
++static id immortalAutorelease(id self, SEL _cmd) { (void) _cmd; return self; }
++static NSUInteger immortalRetainCount(id self, SEL _cmd) { (void) self; (void) _cmd; return NSUIntegerMax; }
++static Class immortalClass(id self, SEL _cmd) { (void) _cmd; return class_getSuperclass(object_getClass(self)); }
++static const char immortalPrefix[] = "LBImmortal_";
++
++// Called only for a CGColorSpace this file has just created and not yet handed out (CoreGraphics returns a new
++// object for every create call), so no other thread can be messaging it while its class changes.
++static void makeImmortal(CGColorSpaceRef space) {
++    id object = (id) space;
++    Class cls = object_getClass(object);
++    if (strncmp(class_getName(cls), immortalPrefix, sizeof immortalPrefix - 1) == 0)
++        return;
++    char name[256];
++    snprintf(name, sizeof name, "%s%s", immortalPrefix, class_getName(cls));
++    Class immortal = objc_getClass(name);
++    if (immortal == Nil) {
++        immortal = objc_allocateClassPair(cls, name, 0);
++        if (immortal == Nil) {
++            // the singleton's own reference still keeps the space; an unbalanced release by a client can free it
++            NSLog(@"LB_COLORSPACE could not make the standard color space %@ immortal", (id) space);
++            return;
++        }
++        class_addMethod(immortal, @selector(retain), (IMP) immortalRetain, "@@:");
++        class_addMethod(immortal, @selector(release), (IMP) immortalRelease, "v@:");
++        class_addMethod(immortal, @selector(autorelease), (IMP) immortalAutorelease, "@@:");
++        class_addMethod(immortal, @selector(retainCount), (IMP) immortalRetainCount, "Q@:");
++        class_addMethod(immortal, @selector(class), (IMP) immortalClass, "#@:");
++        objc_registerClassPair(immortal);
++    }
++    object_setClass(object, immortal);
++}
++
++enum { sharedDisplayP3, sharedSRGB, sharedExtendedSRGB, sharedGenericRGB, sharedGenericGray, sharedGamma22Gray,
++       sharedDeviceRGB, sharedDeviceGray, sharedDeviceCMYK, sharedGenericCMYK, sharedAdobeRGB1998, sharedCount };
++static NSColorSpace *sharedSpaces[sharedCount];
++static BOOL sharedMade[sharedCount];
++static pthread_mutex_t sharedLock = PTHREAD_MUTEX_INITIALIZER;
++
++static CGColorSpaceRef createShared(int which) {
++    switch (which) {
++    case sharedDisplayP3: return CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
++    case sharedSRGB: return CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    case sharedExtendedSRGB: return CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
++    case sharedGenericRGB: return CGColorSpaceCreateWithName(kCGColorSpaceGenericRGB);
++    case sharedGenericGray: {
++        CGColorSpaceRef gray = CGColorSpaceCreateWithName(kCGColorSpaceGenericGray);
++        return gray != NULL ? gray : CGColorSpaceCreateDeviceGray();
++    }
++    case sharedGamma22Gray: return CGColorSpaceCreateWithName(kCGColorSpaceGenericGrayGamma2_2);
++    case sharedDeviceRGB: return CGColorSpaceCreateDeviceRGB();
++    case sharedDeviceGray: return CGColorSpaceCreateDeviceGray();
++    case sharedDeviceCMYK: return CGColorSpaceCreateDeviceCMYK();
++    case sharedGenericCMYK: return CGColorSpaceCreateWithName(kCGColorSpaceGenericCMYK);
++    case sharedAdobeRGB1998: return CGColorSpaceCreateWithName(kCGColorSpaceAdobeRGB1998);
++    default: return NULL;
++    }
++}
++
++// The shared space, made once; nil if CoreGraphics cannot make it. It is made outside the lock, because
++// -initWithCGColorSpace: looks the shared spaces up (a freshly made CGColorSpace matches none of them).
++static NSColorSpace *sharedSpace(int which) {
++    pthread_mutex_lock(&sharedLock);
++    BOOL made = sharedMade[which];
++    NSColorSpace *result = sharedSpaces[which];
++    pthread_mutex_unlock(&sharedLock);
++    if (made)
++        return result;
++    CGColorSpaceRef space = createShared(which);
++    NSColorSpace *candidate = space != NULL ? [[NSColorSpace alloc] initWithCGColorSpace: space] : nil;
++    pthread_mutex_lock(&sharedLock);
++    if (!sharedMade[which]) {
++        sharedMade[which] = YES;
++        sharedSpaces[which] = candidate;
++        if (space != NULL)
++            makeImmortal(space);
++        candidate = nil;
++    }
++    result = sharedSpaces[which];
++    pthread_mutex_unlock(&sharedLock);
++    [candidate release];   // another thread made it first
+     CGColorSpaceRelease(space);
+     return result;
+ }
+ 
++// The shared NSColorSpace whose CGColorSpace is this space or equal to it (same model, name and profile), nil for
++// any other space. On macOS the named and device CGColorSpaces are themselves cached, so a space made by name is the
++// standard space; here CoreGraphics makes a new object per call, and value equality stands in for that identity.
++static NSColorSpace *sharedSpaceForCGColorSpace(CGColorSpaceRef space) {
++    NSColorSpace *result = nil;
++    pthread_mutex_lock(&sharedLock);
++    for (int i = 0; i < sharedCount && result == nil; i++)
++        if (sharedSpaces[i] != nil && [sharedSpaces[i] CGColorSpace] == space)
++            result = sharedSpaces[i];
++    for (int i = 0; i < sharedCount && result == nil; i++)
++        if (sharedSpaces[i] != nil && CFEqual([sharedSpaces[i] CGColorSpace], space))
++            result = sharedSpaces[i];
++    pthread_mutex_unlock(&sharedLock);
++    return result;
++}
++
++@implementation NSColorSpace
++
+++ (NSColorSpace *) displayP3ColorSpace {
++    return sharedSpace(sharedDisplayP3);
++}
++
+ + (NSColorSpace *) sRGBColorSpace {
+-    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+-    NSColorSpace *colorSpace =
+-            [[[self alloc] initWithCGColorSpace: srgb] autorelease];
+-    CGColorSpaceRelease(srgb);
+-    return colorSpace;
++    return sharedSpace(sharedSRGB);
+ }
+ 
+ + (NSColorSpace *) extendedSRGBColorSpace {
+-    static NSColorSpace *shared = nil;
+-    static BOOL made;
+-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+-
+-    // made once, by the class first asked
+-    pthread_mutex_lock(&lock);
+-    if (!made) {
+-      made = YES;
+-      CGColorSpaceRef space =
+-              CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+-      if (space != NULL) {
+-          shared = [[self alloc] initWithCGColorSpace: space];
+-          CGColorSpaceRelease(space);
+-      }
+-    }
+-    pthread_mutex_unlock(&lock);
+-    return shared;
++    return sharedSpace(sharedExtendedSRGB);
+ }
+ 
+ // The generic spaces fall back to sRGB / device gray if the named space cannot be created.
+ + (NSColorSpace *) genericRGBColorSpace {
+-    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceGenericRGB);
+-    if (rgb == NULL)
+-        return [self sRGBColorSpace];
+-
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: rgb] autorelease];
+-    CGColorSpaceRelease(rgb);
+-    return result;
++    NSColorSpace *space = sharedSpace(sharedGenericRGB);
++    return space != nil ? space : [self sRGBColorSpace];
+ }
+ 
+ + (NSColorSpace *) genericGrayColorSpace {
+-    CGColorSpaceRef gray = CGColorSpaceCreateWithName(kCGColorSpaceGenericGray);
+-    if (gray == NULL)
+-        gray = CGColorSpaceCreateDeviceGray();
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: gray] autorelease];
+-    CGColorSpaceRelease(gray);
+-    return result;
++    return sharedSpace(sharedGenericGray);
+ }
+ 
+ + (NSColorSpace *) genericGamma22GrayColorSpace {
+-    CGColorSpaceRef gray =
+-            CGColorSpaceCreateWithName(kCGColorSpaceGenericGrayGamma2_2);
+-    if (gray == NULL)
+-        return [self genericGrayColorSpace];
+-
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: gray] autorelease];
+-    CGColorSpaceRelease(gray);
+-    return result;
++    NSColorSpace *space = sharedSpace(sharedGamma22Gray);
++    return space != nil ? space : [self genericGrayColorSpace];
+ }
+ 
+ + (NSColorSpace *) deviceRGBColorSpace {
+-    CGColorSpaceRef device = CGColorSpaceCreateDeviceRGB();
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: device] autorelease];
+-
+-    CGColorSpaceRelease(device);
+-
+-    return result;
++    return sharedSpace(sharedDeviceRGB);
+ }
+ 
+ + (NSColorSpace *) deviceGrayColorSpace {
+-    CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: space] autorelease];
+-    CGColorSpaceRelease(space);
+-    return result;
++    return sharedSpace(sharedDeviceGray);
+ }
+ 
+ + (NSColorSpace *) deviceCMYKColorSpace {
+-    CGColorSpaceRef space = CGColorSpaceCreateDeviceCMYK();
+-    NSColorSpace *result =
+-            [[[self alloc] initWithCGColorSpace: space] autorelease];
+-    CGColorSpaceRelease(space);
+-    return result;
++    return sharedSpace(sharedDeviceCMYK);
+ }
+ 
+ + (NSColorSpace *) _colorSpaceWithCGName: (CFStringRef) name {
+@@ -139,14 +192,24 @@
+ }
+ 
+ + (NSColorSpace *) genericCMYKColorSpace {
+-    return [self _colorSpaceWithCGName: kCGColorSpaceGenericCMYK];
++    return sharedSpace(sharedGenericCMYK);
+ }
+ 
+ + (NSColorSpace *) adobeRGB1998ColorSpace {
+-    return [self _colorSpaceWithCGName: kCGColorSpaceAdobeRGB1998];
+-}
+-
++    return sharedSpace(sharedAdobeRGB1998);
++}
++
++// A standard space (its CGColorSpace or one equal to it) gives the shared instance, so that the colorSpace of a
++// color, a bitmap or a screen in that space is the instance the class method returns, with a CGColorSpace that stays
++// valid for the whole process, as on macOS.
+ - initWithCGColorSpace: (CGColorSpaceRef) cgColorSpace {
++    if (cgColorSpace != NULL && [self class] == [NSColorSpace class]) {
++        NSColorSpace *shared = sharedSpaceForCGColorSpace(cgColorSpace);
++        if (shared != nil && shared != self) {
++            [self release];
++            return [shared retain];
++        }
++    }
+     _cgColorSpace = CGColorSpaceRetain(cgColorSpace);
+     return self;
+ }

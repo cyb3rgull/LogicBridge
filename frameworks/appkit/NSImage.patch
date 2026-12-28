@@ -1,0 +1,94 @@
+--- a/NSImage.m
++++ b/NSImage.m
+@@ -49,6 +49,7 @@
+ - (CGFloat) _requestedWeight;
+ - (NSImageSymbolScale) _requestedScale;
+ - (NSFontTextStyle) _requestedTextStyle;
++- (NSColor *) _lbColorForSymbolNamed: (NSString *) name;
+ @end
+ 
+ static CGFloat symbolTextStylePointSize(NSFontTextStyle style);
+@@ -2565,6 +2566,28 @@
+     NS_EXTRA(NSImage, self)->_accessibilityDescription = description;
+ }
+ 
++// LogicBridge (R562): a configuration with colours gives an image in those colours, whoever draws it. (They were kept and not drawn: the locks of
++// Logic's Project Audio were black on dark.) R574: of the application's own symbols too (the buttons of Logic's control bar turned black at the first
++// change of their state).
++static NSImage *LBSymbolInColor(NSImage *shape, NSColor *color) {
++#if __BLOCKS__
++    if (color != nil) {
++        NSSize size = [shape size];
++        NSImage *image = [[[[shape class] alloc] initWithSize: size] autorelease];
++        NSCustomImageRep *colored = [[NSCustomImageRep alloc] initWithSize: size
++                                                                   flipped: NO
++                                                            drawingHandler: ^BOOL(NSRect rect) {
++                                                                [shape _drawTemplateInRect: rect color: color fraction: 1.0];
++                                                                return YES;
++                                                            }];
++        [image addRepresentation: colored];
++        [colored release];
++        return image;
++    }
++#endif
++    return shape;
++}
++
+ // Darling does not ship SF Symbols artwork (it is Apple's proprietary asset
+ // catalog). A few symbols that apps commonly use have simple drawings of our
+ // own (NSImageSymbolGlyphs.m), sized like a symbol at the configured point
+@@ -2632,6 +2655,7 @@
+     [image unlockFocus];
+ #endif /* __BLOCKS__ */
+     [image setTemplate: YES];
++    image = LBSymbolInColor(image, [configuration _lbColorForSymbolNamed: glyph]);
+     [image setAccessibilityDescription: description];
+     NS_EXTRA(NSImage, image)->_symbolConfiguration = [configuration retain];
+     NS_EXTRA(NSImage, image)->_symbolName = [glyph copy];
+@@ -2709,6 +2733,14 @@
+     // configuration of any other kind does not change its size.
+     // Test: tests/appkit-nsimage-symbol-name-catalog-actool.m
+     NSAssetCatalog *source = NS_EXTRA(NSImage, self)->_catalogSymbolSource;
++    static int trace = -1;
++    if (trace < 0)
++        trace = getenv("LB_TRACE_SYMBOLS") != NULL;
++    if (trace)
++        fprintf(stderr, "LB_SYMBOLS configure %p \"%s\" catalog %p template %d has configuration %d; asked: size %g weight %g scale %ld color %s\n", (void *) self,
++                [NS_EXTRA(NSImage, self)->_symbolName UTF8String], (void *) source, [self isTemplate], NS_EXTRA(NSImage, self)->_symbolConfiguration != nil,
++                [configuration _requestedPointSize], [configuration _requestedWeight], (long) [configuration _requestedScale],
++                [[[configuration _lbColorForSymbolNamed: @""] description] UTF8String]);
+     if (source != nil) {
+         CGFloat pointSize = [configuration _requestedPointSize];
+         if (pointSize <= 0 && [configuration _requestedTextStyle] != nil)
+@@ -2718,6 +2750,11 @@
+                                            weight: [configuration _requestedWeight]
+                                             scale: [configuration _requestedScale]];
+         if (image != nil) {
++            NSColor *color = [configuration _lbColorForSymbolNamed: NS_EXTRA(NSImage, self)->_symbolName];
++            if (color != nil) {
++                image = LBSymbolInColor(image, color);
++                [image _setCatalogSymbolSource: source name: NS_EXTRA(NSImage, self)->_symbolName];
++            }
+             [NS_EXTRA(NSImage, image)->_symbolConfiguration release];
+             NS_EXTRA(NSImage, image)->_symbolConfiguration =
+                     [(configuration != nil ? configuration : [NSImageSymbolConfiguration configurationWithScale: 0]) retain];
+@@ -2799,9 +2836,18 @@
+ 
+ + (instancetype) configurationWithHierarchicalColor: (NSColor *) color {
+     NSImageSymbolConfiguration *result = [[[self alloc] init] autorelease];
+-    // Like the palette, kept but not drawn: the placeholder has one layer.
+     result->_hierarchicalColor = [color retain];
+     return result;
++}
++
++// LogicBridge (R562): the colour of a symbol here, whose artwork is one layer: the one of the hierarchy, or of the palette the one of the layer that
++// makes the shape (the last one where a filled shape encloses the sign, else the first).
++- (NSColor *) _lbColorForSymbolNamed: (NSString *) name {
++    if (_prefersMonochrome || _prefersMulticolor)
++        return nil;
++    if ([_paletteColors count] > 0)
++        return [name rangeOfString: @".fill"].location != NSNotFound ? [_paletteColors lastObject] : [_paletteColors objectAtIndex: 0];
++    return _hierarchicalColor;
+ }
+ 
+ + (instancetype) configurationPreferringMulticolor {

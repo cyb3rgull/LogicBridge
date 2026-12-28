@@ -1,0 +1,64 @@
+diff --git a/AppKit/NSOutlineView.m b/AppKit/NSOutlineView.m
+index aee29ac..33b6771 100644
+--- a/AppKit/NSOutlineView.m
++++ b/AppKit/NSOutlineView.m
+@@ -1,3 +1,4 @@
++#import <objc/message.h>
+ /* Copyright (c) 2006-2007 Christopher J. W. Lloyd <cjwl@objc.net>
+ 
+ Permission is hereby granted, free of charge, to any person obtaining a copy of
+@@ -692,6 +693,19 @@ static inline id childOfItemAtIndex(NSOutlineView *self, id item,
+     NSResetMapTable(NS_EXTRA(NSOutlineView, self)->_itemToNumberOfChildren);
+ }
+ 
++// LogicBridge: variable row heights of an outline view come from -outlineView:heightOfRowByItem: (macOS behaviour).
++- (BOOL) _delegateGivesRowHeights {
++    return _delegate != nil && [_delegate respondsToSelector: @selector(outlineView:heightOfRowByItem:)];
++}
++
++- (CGFloat) _delegateHeightOfRow: (NSInteger) row {
++    CGFloat (*height)(id, SEL, NSOutlineView *, id) = (CGFloat (*)(id, SEL, NSOutlineView *, id)) objc_msgSend;
++    CGFloat result = height(_delegate, @selector(outlineView:heightOfRowByItem:), self, [self itemAtRow: row]);
++    if (getenv("LB_TRACE_ROWHEIGHT") != NULL)
++        fprintf(stderr, "LB_ROWHEIGHT %s %p row %ld height %g\n", object_getClassName(self), self, (long) row, result);
++    return result;
++}
++
+ - (void) noteNumberOfRowsChanged {
+     [self invalidateRowCache];
+     // Expanding or collapsing moves items to other rows; cell views are kept
+diff --git a/AppKit/NSTableView.m b/AppKit/NSTableView.m
+index 5933d1a..ad65043 100644
+--- a/AppKit/NSTableView.m
++++ b/AppKit/NSTableView.m
+@@ -1593,6 +1593,16 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
+     [self scrollRectToVisible: [self rectOfColumn: index]];
+ }
+ 
++// LogicBridge: where a row's height comes from. NSOutlineView overrides these to ask its delegate through
++// -outlineView:heightOfRowByItem:, as on macOS (Logic's inspectors hide parameter rows by giving them a height there).
++- (BOOL) _delegateGivesRowHeights {
++    return _delegate != nil && [_delegate respondsToSelector: @selector(tableView:heightOfRow:)];
++}
++
++- (CGFloat) _delegateHeightOfRow: (NSInteger) row {
++    return [_delegate tableView: self heightOfRow: row];
++}
++
+ // This also resizes the row heights cache size as appropriate.
+ - (void) noteHeightOfRowsWithIndexesChanged: (NSIndexSet *) indexSet {
+     NSInteger numberOfRows = [self numberOfRows];
+@@ -1626,11 +1636,10 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
+     NS_EXTRA(NSTableView, self)->_rowHeightsCount = numberOfRows;
+ 
+     row = first;
+-    if (_delegate != nil && [_delegate respondsToSelector: @selector
+-                                       (tableView:heightOfRow:)] == YES) {
++    if ([self _delegateGivesRowHeights]) {
+         while (row != NSNotFound) {
+             if (row < (NSUInteger) numberOfRows)
+-                NS_EXTRA(NSTableView, self)->_rowHeights[row] = [_delegate tableView: self heightOfRow: (NSInteger) row];
++                NS_EXTRA(NSTableView, self)->_rowHeights[row] = [self _delegateHeightOfRow: (NSInteger) row];
+             row = [indexSet indexGreaterThanIndex: row];
+         }
+     } else {

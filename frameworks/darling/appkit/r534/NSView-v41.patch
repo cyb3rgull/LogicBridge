@@ -1,0 +1,591 @@
+--- a/NSView.m
++++ b/NSView.m
+@@ -20,6 +20,7 @@
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
+ #include <stdarg.h>
++#include <dlfcn.h>
+ #import <AppKit/NSApplication.h>
+ #import <AppKit/NSViewController-Private.h>
+ #import <AppKit/NSClipView.h>
+@@ -259,18 +260,158 @@
+ // layer itself, otherwise its drawing of what it shows, into the bitmap it keeps. Without this the layer drew an
+ // empty bitmap of its own (the size of the whole view, 124 MB for Logic's arrange area at 4K) over the view's
+ // drawing: tracks vanished while scrolling, and every such display took over 60 ms.
++// LogicBridge: a view is also the delegate of layers it adds itself (a graph view's curve and point layers, for
++// example), which it draws in -drawLayer:inContext:. Since a delegate answering -displayLayer: takes over the layer's
++// display, those layers are displayed here as -[CALayer display] does without such a delegate: the layer's
++// -drawInContext: (the delegate's -drawLayer:inContext:) into a bitmap of its bounds at its contentsScale, which then
++// becomes its contents. Without this they stayed empty (Retro Synth's filter, envelope and LFO graphs).
++
++// LogicBridge diagnostic (LB_TRACE_DELEGATED_LAYERS=1): who marks such a layer as needing display.
++static IMP LBOriginalSetNeedsDisplay;
++static void LBPrintCallers(const char *tag) {
++    void **fp = (void **) __builtin_frame_address(1);
++    for (int i = 0; i < 6 && fp != NULL; i++) {
++        void *ret = fp[1];
++        Dl_info info;
++        if (ret != NULL && dladdr(ret, &info) && info.dli_fname != NULL) {
++            const char *name = strrchr(info.dli_fname, '/');
++            fprintf(stderr, "%s %d %s+0x%lx %s\n", tag, i, name ? name + 1 : info.dli_fname,
++                    (unsigned long) ((char *) ret - (char *) info.dli_fbase), info.dli_sname ? info.dli_sname : "?");
++        }
++        void **next = (void **) fp[0];
++        if (next <= fp)
++            break;
++        fp = next;
++    }
++}
++static void LBTracingSetNeedsDisplay(CALayer *layer, SEL cmd) {
++    id delegate = [layer delegate];
++    if (delegate != nil && [delegate isKindOfClass: [NSView class]] && [(NSView *) delegate layer] != layer &&
++        [delegate respondsToSelector: @selector(drawLayer:inContext:)]) {
++        fprintf(stderr, "LB_DELEGATED_LAYER_DIRTY %p delegate=%s\n", layer, object_getClassName(delegate));
++        LBPrintCallers("LB_DELEGATED_LAYER_DIRTY_CALLER");
++    }
++    ((void (*)(id, SEL)) LBOriginalSetNeedsDisplay)(layer, cmd);
++}
++static void LBDisplayDelegatedLayer(CALayer *layer) {
++    CGRect bounds = [layer bounds];
++    CGFloat scale = [layer contentsScale];
++    if (!(scale > 0))
++        scale = 1;
++    size_t width = (size_t) ceil(MAX(bounds.size.width, 0) * scale);
++    size_t height = (size_t) ceil(MAX(bounds.size.height, 0) * scale);
++    if (width == 0 || height == 0) {
++        [layer setContents: nil];
++        return;
++    }
++    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, colorSpace,
++                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++    CGColorSpaceRelease(colorSpace);
++    if (context == NULL)
++        return;
++    CGContextClearRect(context, CGRectMake(0, 0, width, height));
++    // Layer coordinates: the bounds origin is the bitmap's bottom-left corner, or its top-left corner when the
++    // layer's content is flipped.
++    if ([layer contentsAreFlipped]) {
++        CGContextTranslateCTM(context, 0, height);
++        CGContextScaleCTM(context, 1, -1);
++    }
++    CGContextScaleCTM(context, scale, scale);
++    CGContextTranslateCTM(context, -bounds.origin.x, -bounds.origin.y);
++    [layer drawInContext: context];
++    CGImageRef image = CGBitmapContextCreateImage(context);
++    // LogicBridge diagnostic (LB_TRACE_DELEGATED_LAYERS=1): each such display, with the layer's place in the tree.
++    static int trace = -1;
++    if (trace < 0) {
++        trace = getenv("LB_TRACE_DELEGATED_LAYERS") != NULL;
++        if (trace) {
++            Method method = class_getInstanceMethod(objc_getClass("CALayer"), @selector(setNeedsDisplay));
++            LBOriginalSetNeedsDisplay = method_setImplementation(method, (IMP) LBTracingSetNeedsDisplay);
++        }
++    }
++    if (trace) {
++        CALayer *superlayer = [layer superlayer];
++        CALayer *top = layer;
++        int depth = 0;
++        while ([top superlayer] != nil && depth < 64) {
++            top = [top superlayer];
++            depth++;
++        }
++        {
++            void **fp = (void **) __builtin_frame_address(0);
++            for (int i = 0; i < 12 && fp != NULL; i++) {
++                void *ret = fp[1];
++                Dl_info info;
++                if (ret != NULL && dladdr(ret, &info) && info.dli_fname != NULL) {
++                    const char *name = strrchr(info.dli_fname, '/');
++                    fprintf(stderr, "LB_DELEGATED_LAYER_CALLER %d %s+0x%lx %s\n", i, name ? name + 1 : info.dli_fname,
++                            (unsigned long) ((char *) ret - (char *) info.dli_fbase), info.dli_sname ? info.dli_sname : "?");
++                }
++                void **next = (void **) fp[0];
++                if (next <= fp)
++                    break;
++                fp = next;
++            }
++        }
++        fprintf(stderr, "LB_DELEGATED_LAYER_TREE depth=%d top=%s(%s) topContents=%d\n", depth, object_getClassName(top),
++                [top delegate] != nil ? object_getClassName([top delegate]) : "-", [top contents] != nil);
++        for (NSString *key in [layer animationKeys]) {
++            id animation = [layer animationForKey: key];
++            NSString *path = [animation respondsToSelector: @selector(keyPath)] ? [animation performSelector: @selector(keyPath)] : @"-";
++            fprintf(stderr, "LB_DELEGATED_LAYER_ANIMATION key=%s class=%s keyPath=%s begin=%.3f duration=%.3f speed=%.2f repeat=%.1f "
++                    "removedOnCompletion=%d now=%.3f layerNow=%.3f\n", [key UTF8String], object_getClassName(animation),
++                    [path UTF8String], [(CAAnimation *) animation beginTime], [(CAAnimation *) animation duration],
++                    [(CAAnimation *) animation speed], [(CAAnimation *) animation repeatCount],
++                    [(CAAnimation *) animation isRemovedOnCompletion], CACurrentMediaTime(), [layer convertTime: CACurrentMediaTime() fromLayer: nil]);
++        }
++        CATransform3D t = [layer transform], st = [superlayer sublayerTransform];
++        CGPoint anchor = [layer anchorPoint];
++        CGRect superBounds = [superlayer bounds];
++        fprintf(stderr, "LB_DELEGATED_LAYER_GEOMETRY transform=%.3f,%.3f,%.3f,%.3f,%.1f,%.1f superSublayerTransform=%.3f,%.3f anchor=%.2f,%.2f "
++                "frame=%.0f,%.0f %.0fx%.0f superBounds=%.0f,%.0f %.0fx%.0f\n", t.m11, t.m12, t.m21, t.m22, t.m41, t.m42,
++                st.m11, st.m22, anchor.x, anchor.y, [layer frame].origin.x, [layer frame].origin.y, [layer frame].size.width,
++                [layer frame].size.height, superBounds.origin.x, superBounds.origin.y, superBounds.size.width, superBounds.size.height);
++        fprintf(stderr, "LB_DELEGATED_LAYER %s %p delegate=%s bounds=%.0fx%.0f at %.0f,%.0f scale=%.2f %zux%zu hidden=%d "
++                "opacity=%.2f super=%s(%s) superHidden=%d\n", object_getClassName(layer), layer,
++                object_getClassName([layer delegate]), bounds.size.width, bounds.size.height, [layer position].x,
++                [layer position].y, scale, width, height, [layer isHidden], [layer opacity], object_getClassName(superlayer),
++                superlayer != nil ? object_getClassName([superlayer delegate]) : "-", [superlayer isHidden]);
++        fflush(stderr);
++    }
++    [layer setContents: (id) image];
++    if (image != NULL)
++        CGImageRelease(image);
++    CGContextRelease(context);
++}
++
+ - (void) displayLayer: (CALayer *) layer {
+-    if (layer != _layer)
++    if (layer != _layer) {
++        // Only a view that draws such layers (it implements -drawLayer:inContext:; NSView does not) gets them drawn;
++        // the contents of any other layer it is the delegate of stay as the client set them.
++        if (layer != nil && [self respondsToSelector: @selector(drawLayer:inContext:)])
++            LBDisplayDelegatedLayer(layer);
+         return;
++    }
+     if ([self wantsUpdateLayer]) {
+         [self updateLayer];
+         return;
+     }
++    // LogicBridge: the view is marked with NSView's own invalidation, not through the public methods a subclass may
++    // override. Logic's MAPlgGraphControl overrides -setNeedsDisplay: to mark its layer and its graph sublayers as
++    // needing display (without calling super): through the override every display of its layer asked for the next
++    // one, and the layer and its graphs were redrawn on every frame (about 1300 times per graph in 20 s).
++    static void (*markAll)(id, SEL, BOOL);
++    static void (*markRect)(id, SEL, NSRect);
++    if (markAll == NULL) {
++        markRect = (void (*)(id, SEL, NSRect)) class_getMethodImplementation([NSView class], @selector(setNeedsDisplayInRect:));
++        markAll = (void (*)(id, SEL, BOOL)) class_getMethodImplementation([NSView class], @selector(setNeedsDisplay:));
++    }
+     NSValue *partial = objc_getAssociatedObject(self, &LBBackingPartialKey);
+     if (partial != nil)
+-        [self setNeedsDisplayInRect: [partial rectValue]];
++        markRect(self, @selector(setNeedsDisplayInRect:), [partial rectValue]);
+     else
+-        [self setNeedsDisplay: YES];
++        markAll(self, @selector(setNeedsDisplay:), YES);
+     [self displayIfNeeded];
+ }
+ @end
+@@ -329,6 +470,32 @@
+ static char LBBackingContextKey;
+ // LogicBridge: the part of a very large layer-backed view that has a bitmap (see -_lockFocusInContext:).
+ static char LBBackingPartialKey;
++// LogicBridge: what a layer-backed view has drawn (see LBStillDrawn): the area known to be drawn, and the area marked since
++// then, as it was marked - a pass draws and clears only the visible part of a mark, so a hidden or scrolled-away part would
++// otherwise pass as drawn. The rest identifies the picture: another bitmap, layer, scale or other bounds is another picture.
++static char LBDrawnStateKey;
++typedef struct {
++    NSRect drawn, marked, bounds;
++    const void *layer;
++    size_t width, height;
++    CGFloat scale;
++    const void *appearance; // compared only, never used
++    int key, usesKey, colors; // whether the window was the key window, whether the drawing depends on that, and the generation of the system colors
++} LBDrawnState;
++static LBDrawnState *LBDrawnStateOf(NSView *view) {
++    return [(NSMutableData *) objc_getAssociatedObject(view, &LBDrawnStateKey) mutableBytes];
++}
++static void LBMarkDrawnStale(NSView *view, NSRect rect) {
++    LBDrawnState *state = LBDrawnStateOf(view);
++    if (state != NULL)
++        state->marked = NSIsEmptyRect(state->marked) ? rect : NSUnionRect(state->marked, rect);
++}
++static BOOL LBStillDrawn(NSView *view, NSRect rect, BOOL updatesLayer);
++static __thread NSView *LBClearBacking; // the view whose bitmap was made just now and has nothing in it yet
++static BOOL LBViewOverridesDrawRect(NSView *view);
++static void LBForgetDrawn(NSView *view) {
++    objc_setAssociatedObject(view, &LBDrawnStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++}
+ static const CGFloat LBMaxBackingSide = 8192, LBMaxBackingPixels = 24.0 * 1024 * 1024, LBBackingMargin = 384;
+ // The part of a very large view that gets a bitmap: what is visible and a margin around it, always of the same size
+ // (moved inside the bounds at their edges instead of cut off), so that scrolling only moves the bitmap and never
+@@ -2567,6 +2734,8 @@
+ 
+ - (void) _setWindow: (NSWindow *) window {
+     if (_window != window) {
++        // LogicBridge: what it drew in another window, or before it was taken out, says nothing about what it would draw now.
++        objc_setAssociatedObject(self, &LBDrawnStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+         NSArray *appearance = nil;
+         if (setWindowDepth == 0) {
+             appearance = [NSViewController
+@@ -3550,6 +3719,20 @@
+     NS_EXTRA(NSView, self)->_allowedTouchTypes = value;
+ }
+ 
++// AppKit is the delegate of the layers of its layer-backed views (and of any layer an app gives a view as
++// delegate) and disables their implicit animations: the action for a property change is NSNull unless the
++// current NSAnimationContext allows implicit animation. Documented in the NSAnimationContext reference
++// (allowsImplicitAnimation: "Layer-backed views ... do not implicitly animate by default") and long relied on
++// by apps that make a view the delegate of a sublayer to keep it from animating. Logic's MAPlgGraphControl
++// relies on this: its graph sublayers would otherwise get a 0.25 s bounds animation from their empty
++// initial bounds on every change.
++- (id<CAAction>) actionForLayer: (CALayer *) layer forKey: (NSString *) event {
++    id context = [objc_getClass("NSAnimationContext") currentContext];
++    if ([context allowsImplicitAnimation])
++        return nil;
++    return [objc_getClass("NSNull") null];
++}
++
+ - (CALayer *) makeBackingLayer {
+     return [NSViewBackingLayer layer];
+ }
+@@ -3666,6 +3849,7 @@
+             clearOwnedBackingLayerDelegate(self);
+             [_layer release];
+             _layer = nil;
++            LBForgetDrawn(self); // another layer may get the same address
+         }
+ 
+         [_subviews makeObjectsPerformSelector: _cmd];
+@@ -3680,6 +3864,7 @@
+     if (_layer == nil) {
+         _layer = [[self makeBackingLayer] retain];
+         createdBackingLayer = (_layer != nil);
++        LBForgetDrawn(self);
+         NS_EXTRA(NSView, self)->_NSViewOwnsBackingLayer = createdBackingLayer;
+         [_layer setOpacity: NS_EXTRA(NSView, self)->_alphaValue];
+         if (NS_EXTRA(NSView, self)->_clipsToBounds)
+@@ -3755,6 +3940,7 @@
+         return;
+ 
+     if (value != _layer) {
++        LBForgetDrawn(self);
+         [_subviews makeObjectsPerformSelector: @selector
+                    (_removeLayerFromSuperlayer)];
+ 
+@@ -4008,6 +4194,8 @@
+ 
+ - (void) setNeedsDisplay: (BOOL) flag {
+     NS_EXTRA(NSView, self)->_needsDisplay = flag;
++    if (flag)
++        LBMarkDrawnStale(self, _bounds);
+ 
+     // We removed them for YES to indicate entire view, and NO for obvious
+     // reasons
+@@ -4025,6 +4213,7 @@
+ }
+ 
+ - (void) setNeedsDisplayInRect: (NSRect) rect {
++    LBMarkDrawnStale(self, rect);
+     // We only add rects if its not the entire view
+     if (!NS_EXTRA(NSView, self)->_needsDisplay || NS_EXTRA(NSView, self)->_invalidRects != NULL) {
+         NSRect visibleRect = [self visibleRect];
+@@ -4209,8 +4398,11 @@
+                     kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+             if (!withoutBacking && [_layer contentsScale] != backingScale)
+                 [_layer setContentsScale: backingScale];
+-            if (kept == NULL && !withoutBacking && graphicsPort != NULL)
++            if (kept == NULL && !withoutBacking && graphicsPort != NULL) {
+                 objc_setAssociatedObject(self, &LBBackingContextKey, (id) graphicsPort, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++                objc_setAssociatedObject(self, &LBDrawnStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++                LBClearBacking = self;
++            }
+             // The layer keeps what the view drew before: drawing (a redisplay
+             // of a dirty rect, or a lockFocus of the view) only changes the
+             // part it draws, as in a window's backing store. The kept bitmap holds it already.
+@@ -4221,7 +4413,7 @@
+                 size_t pixelsWide = CGBitmapContextGetWidth(graphicsPort);
+                 size_t pixelsHigh = CGBitmapContextGetHeight(graphicsPort);
+                 if (CGImageGetWidth(image) == pixelsWide &&
+-                    CGImageGetHeight(image) == pixelsHigh)
++                    CGImageGetHeight(image) == pixelsHigh && ((LBClearBacking = nil), YES))
+                     CGContextDrawImage(graphicsPort,
+                                        CGRectMake(0, 0, pixelsWide, pixelsHigh),
+                                        image);
+@@ -4295,8 +4487,19 @@
+             if (!subview.hidden)
+                 [subview _lbVisibleRectChanged];
+     NSValue *partialValue = objc_getAssociatedObject(self, &LBBackingPartialKey);
+-    if (partialValue == nil)
++    if (partialValue == nil) {
++        // Only the visible part of a view is ever drawn: a view that was partly or wholly out of sight and is moved into it
++        // still has to draw what comes into view.
++        if (_layer != nil && _window != nil && LBViewOverridesDrawRect(self) && ![self wantsUpdateLayer]) {
++            const LBDrawnState *state = LBDrawnStateOf(self);
++            if (state == NULL || !NSIsEmptyRect(state->marked) || !NSContainsRect(state->drawn, _bounds)) {
++                NSRect shown = NSIntersectionRect([self visibleRect], _bounds);
++                if (!NSIsEmptyRect(shown) && !LBStillDrawn(self, shown, NO))
++                    [self setNeedsDisplayInRect: shown];
++            }
++        }
+         return;
++    }
+     NSRect old = [partialValue rectValue];
+     NSRect visible = NSIntersectionRect([self visibleRect], _bounds);
+     if (NSIsEmptyRect(visible) || NSContainsRect(old, visible))
+@@ -4348,6 +4551,10 @@
+         fprintf(stderr, "LB_PERF partial backing moved %s by %ld,%ld px in %.1fms\n", class_getName([self class]), dx, dy,
+                 (CFAbsoluteTimeGetCurrent() - perfMove) * 1000.0);
+     objc_setAssociatedObject(self, &LBBackingPartialKey, [NSValue valueWithRect: moved], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    // What came into the bitmap is blank, also where it is not visible yet.
++    LBDrawnState *drawnState = LBDrawnStateOf(self);
++    if (drawnState != NULL)
++        drawnState->drawn = NSIntersectionRect(drawnState->drawn, NSIntersectionRect(old, moved));
+     if ([_layer isMemberOfClass: [NSViewBackingLayer class]] &&
+         [_layer respondsToSelector: @selector(_lbSetContentsFrame:)] &&
+         [_layer respondsToSelector: @selector(_lbContentsDidChange)])
+@@ -4604,6 +4811,9 @@
+         free(snapshot->views);
+ }
+ 
++// The view a window's display pass is drawing because it is marked, or a subview that it found to be stale.
++static __thread NSView *LBIfNeededView;
++
+ - (void) _displayIfNeededWithoutViewWillDraw {
+     if ([self needsDisplay]) {
+         int count = NS_EXTRA(NSView, self)->_invalidRectCount;
+@@ -4637,9 +4847,12 @@
+                 CGFloat uniArea = uni.size.width * uni.size.height;
+                 if (uniArea > sumArea * 1.5) {
+                     @try {
+-                        for (int i = 0; i < count; i++)
++                        for (int i = 0; i < count; i++) {
++                            LBIfNeededView = self;
+                             [self displayRect: rects[i]];
++                        }
+                     } @finally {
++                        LBIfNeededView = nil;
+                         if (rects != stackRects) free(rects);
+                     }
+                     clearNeedsDisplay(self);
+@@ -4648,7 +4861,12 @@
+             }
+         }
+         if (rects != stackRects) free(rects);
+-        [self displayRect: unionOfInvalidRects(self)];
++        LBIfNeededView = self;
++        @try {
++            [self displayRect: unionOfInvalidRects(self)];
++        } @finally {
++            LBIfNeededView = nil;
++        }
+         clearNeedsDisplay(self);
+     }
+ 
+@@ -4882,7 +5100,149 @@
+     // physical pixel, including these fringe rows and columns.
+ }
+ 
++// LogicBridge: what a layer-backed view has drawn. A view with a layer keeps its picture when its superview draws again;
++// on macOS only views that were marked themselves draw then. Drawing every view below the marked one instead was most of
++// the time of a click in Logic's main window: marking a container redrew the arrange area, the track headers, the
++// inspector and every button in them. So a window's display pass (-displayIfNeeded) leaves a subview alone while the
++// area in question is known to be drawn at the present bounds; the pass visits marked subviews by itself afterwards.
++// An explicit -display still draws everything. LB_DISPLAY_ALL_SUBVIEWS=1 brings the old way back for comparison.
++
++// Views of AppKit that draw themselves differently in the key window. NSWindow marks only its content view when it becomes or
++// stops being the key window, to have these drawn again.
++static BOOL LBShowsKeyWindow(NSView *view) {
++    static Class classes[3];
++    static BOOL looked;
++    if (!looked) {
++        looked = YES;
++        classes[0] = objc_getClass("NSControl"); classes[1] = objc_getClass("NSTabView"); classes[2] = objc_getClass("NSTextView");
++    }
++    for (int i = 0; i < 3; i++)
++        if (classes[i] != Nil && [view isKindOfClass: classes[i]])
++            return YES;
++    return NO;
++}
++// Counts changes of the system's colors, contrast and layout direction, after which only the content views are marked
++// (companion/display_pass.m).
++static int LBColorGeneration(void) {
++    static int (*generation)(void);
++    static BOOL looked;
++    if (!looked) {
++        looked = YES;
++        generation = (int (*)(void)) dlsym(RTLD_DEFAULT, "LBPictureGeneration");
++    }
++    return generation != NULL ? generation() : 0;
++}
++// The picture the view has now, with nothing known about what is drawn in it.
++static LBDrawnState LBPictureOf(NSView *view) {
++    LBDrawnState state = { NSZeroRect, NSZeroRect, view->_bounds, view->_layer, 0, 0, 1, [view effectiveAppearance], 0, 0, LBColorGeneration() };
++    CGContextRef kept = (CGContextRef) objc_getAssociatedObject(view, &LBBackingContextKey);
++    if (kept != NULL) {
++        state.width = CGBitmapContextGetWidth(kept);
++        state.height = CGBitmapContextGetHeight(kept);
++    }
++    if (view->_window != nil)
++        state.scale = [view->_window backingScaleFactor];
++    if (view->_window != nil)
++        state.key = [view->_window isKeyWindow] != NO;
++    state.usesKey = LBShowsKeyWindow(view);
++    return state;
++}
++// (counted by the cells that ask whether their window is the key window while they draw, NSButtonCell.m)
++__attribute__((visibility("hidden"))) unsigned LBKeyWindowAsked;
++static BOOL LBSamePicture(const LBDrawnState *a, const LBDrawnState *b) {
++    return NSEqualRects(a->bounds, b->bounds) && a->layer == b->layer && a->width == b->width && a->height == b->height && a->scale == b->scale &&
++           a->appearance == b->appearance && (a->key == b->key || !(a->usesKey || b->usesKey)) && a->colors == b->colors;
++}
++
++// After a completed draw of `rect`. The known area grows when both parts make up a rectangle, else the larger one counts; where
++// marks reach beyond what was drawn now, only what was drawn now is known.
++static void LBNoteDrawn(NSView *view, NSRect rect, BOOL updatesLayer, BOOL askedForKey) {
++    LBDrawnState state = LBPictureOf(view);
++    if (askedForKey)
++        state.usesKey = 1;
++    state.drawn = updatesLayer ? view->_bounds : rect;
++    LBDrawnState *old = LBDrawnStateOf(view);
++    if (old == NULL) {
++        objc_setAssociatedObject(view, &LBDrawnStateKey, [NSMutableData dataWithBytes: &state length: sizeof(state)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        return;
++    }
++    if (!updatesLayer && LBSamePicture(old, &state) && (NSIsEmptyRect(old->marked) || NSContainsRect(rect, old->marked))) {
++        NSRect a = old->drawn;
++        BOOL rows = NSMinX(a) == NSMinX(rect) && NSMaxX(a) == NSMaxX(rect) && NSMinY(a) <= NSMaxY(rect) && NSMinY(rect) <= NSMaxY(a);
++        BOOL columns = NSMinY(a) == NSMinY(rect) && NSMaxY(a) == NSMaxY(rect) && NSMinX(a) <= NSMaxX(rect) && NSMinX(rect) <= NSMaxX(a);
++        state.usesKey |= old->usesKey; // part of the picture stays
++        if (NSContainsRect(a, rect) || ((rows || columns) && !NSIsEmptyRect(a)))
++            state.drawn = NSUnionRect(a, rect);
++        else if (!NSContainsRect(rect, a) && NSWidth(a) * NSHeight(a) > NSWidth(rect) * NSHeight(rect))
++            state.drawn = a;
++    }
++    *old = state;
++}
++
++static BOOL LBStillDrawn(NSView *view, NSRect rect, BOOL updatesLayer) {
++    const LBDrawnState *state = LBDrawnStateOf(view);
++    if (state == NULL)
++        return NO;
++    LBDrawnState now = LBPictureOf(view);
++    if (!LBSamePicture(state, &now))
++        return NO;
++    if (updatesLayer)
++        return NSIsEmptyRect(state->marked);
++    rect = NSIntersectionRect(rect, [view visibleRect]);
++    NSValue *partial = objc_getAssociatedObject(view, &LBBackingPartialKey);
++    return now.width != 0 && NSContainsRect(state->drawn, rect) && (NSIsEmptyRect(state->marked) || !NSIntersectsRect(state->marked, rect)) &&
++           (partial == nil || NSContainsRect([partial rectValue], rect));
++}
++
++// Whether this display belongs to the event loop's pass, which composites the layer trees right after it
++// (companion/display_pass.m). A program that calls -displayIfNeeded in the middle of its work gets its picture at once.
++static BOOL LBEventLoopRenders(void) {
++    static signed char (*inPass)(void);
++    static BOOL looked;
++    if (!looked) {
++        looked = YES;
++        inPass = (signed char (*)(void)) dlsym(RTLD_DEFAULT, "LBInEventLoopDisplay");
++    }
++    return inPass != NULL && inPass();
++}
++
++// What a marked view's pass does with a subview: nothing where the subview's picture is still good.
++static void LBDisplayStaleSubview(NSView *child, NSRect rect) {
++    if (NSIsEmptyRect(rect) || [child isHidden])
++        return;
++    if (child->_layer == nil) {
++        [child displayRectIgnoringOpacity: rect];
++        return;
++    }
++    BOOL updatesLayer = [child wantsUpdateLayer];
++    if ((updatesLayer || LBViewOverridesDrawRect(child)) && !LBStillDrawn(child, rect, updatesLayer)) {
++        LBIfNeededView = child;
++        @try {
++            [child displayRectIgnoringOpacity: rect];
++        } @finally {
++            LBIfNeededView = nil;
++        }
++        return;
++    }
++    SubviewSnapshot snapshot;
++    takeSubviewSnapshot(child, &snapshot);
++    @try {
++        for (NSUInteger index = 0; index < snapshot.count; ++index) {
++            NSView *view = snapshot.views[index];
++            LBDisplayStaleSubview(view, NSIntersectionRect([child convertRect: rect toView: view], [view bounds]));
++        }
++    } @finally {
++        releaseSubviewSnapshot(&snapshot);
++    }
++}
++
+ - (void) displayRectIgnoringOpacity: (NSRect) rect {
++    static int displayAll = -1;
++    if (displayAll < 0)
++        displayAll = getenv("LB_DISPLAY_ALL_SUBVIEWS") != NULL;
++    BOOL onlyStale = !displayAll && LBIfNeededView == self && _layer != nil && viewBeingPrinted == nil;
++    LBIfNeededView = nil; // for this call only: what a -drawRect: displays by itself is drawn as asked
++    BOOL drawnInParts = NO;
+     NSRect visibleRect = [self visibleRect];
+ 
+     rect = NSIntersectionRect(rect, visibleRect);
+@@ -4908,6 +5268,7 @@
+         if (nothingToDraw)
+             goto subviews;
+         NSRect logicalDamage = rect;
++        unsigned keyWindowAsked = LBKeyWindowAsked;
+         BOOL focusLocked = NO;
+         BOOL drawCompleted = NO;
+         BOOL unlockCompleted = NO;
+@@ -4918,8 +5279,11 @@
+             // This view must be locked/unlocked prior to drawing subviews otherwise
+             // gState changes may affect subviews.
+             CFAbsoluteTime perfLock = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
++            LBClearBacking = nil;
+             [self lockFocus];
+             focusLocked = YES;
++            BOOL clearBacking = LBClearBacking == self;
++            LBClearBacking = nil;
+             if (perfLock != 0)
+                 LBPerfAdd("(lockFocus)", CFAbsoluteTimeGetCurrent() - perfLock, 0);
+ 
+@@ -4971,7 +5335,7 @@
+                 }
+                 if (!covered) {
+                     CGContextClipToRects(graphicsPort, aligned ? aligned : rects, rectsCount);
+-                    additionalClip = YES;
++                    additionalClip = drawnInParts = YES;
+                 }
+                 if (aligned && aligned != local)
+                     free(aligned);
+@@ -4980,7 +5344,7 @@
+             // A layer keeps its earlier contents (see -_lockFocusInContext:), so
+             // the part being redrawn starts out clear, as a new layer does.
+             // An opaque view paints every pixel of what it redraws; clearing first is wasted work for it.
+-            if (_layer != nil && viewBeingPrinted == nil && !updatesLayer && ![self isOpaque]) {
++            if (_layer != nil && viewBeingPrinted == nil && !updatesLayer && ![self isOpaque] && !clearBacking) {
+                 CFAbsoluteTime perfClear = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+                 // Onyx2D uses the enclosing pixel viewport for a rectangular clip.
+                 // Clear complete pixels inside it, even at a fractional ancestor
+@@ -5081,6 +5445,9 @@
+                     clearRectsBeingRedrawn(self);
+             }
+         }
++        // Of several separate parts only their enclosing rectangle is known here: not recorded, the view counts as stale.
++        if (layered && drawCompleted && unlockCompleted && !drawnInParts)
++            LBNoteDrawn(self, rect, updatesLayer, LBKeyWindowAsked != keyWindowAsked);
+         // A child has its own device transform. Propagating the rounded
+         // area would grow the damage at every level of the view tree.
+         rect = logicalDamage;
+@@ -5095,7 +5462,9 @@
+ 
+                 check = NSIntersectionRect(check, [child bounds]);
+ 
+-                if (!NSIsEmptyRect(check))
++                if (onlyStale)
++                    LBDisplayStaleSubview(child, check);
++                else if (!NSIsEmptyRect(check))
+                     [child displayRectIgnoringOpacity: check];
+             }
+         } @finally {
+@@ -5123,7 +5492,12 @@
+         }
+     }
+ 
+-    if (LBPerfEnabled() && NS_EXTRA(NSView, self)->_layerContext != nil) {
++    // In a window's display pass the tree is composited once, after all marked views have drawn (the event loop renders what
++    // was asked for before it waits, see -nextEventMatchingMask:...), not once more for the view at the top.
++    if (onlyStale && NS_EXTRA(NSView, self)->_layerContext != nil && LBEventLoopRenders()) {
++        [(id) NS_EXTRA(NSView, self)->_layerContext startTimerIfNeeded];
++        shouldFlush = NO;
++    } else if (LBPerfEnabled() && NS_EXTRA(NSView, self)->_layerContext != nil) {
+         CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+         [NS_EXTRA(NSView, self)->_layerContext render];
+         LBPerfAdd("(layer tree render)", CFAbsoluteTimeGetCurrent() - started, 0);

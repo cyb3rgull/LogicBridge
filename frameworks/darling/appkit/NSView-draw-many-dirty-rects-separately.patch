@@ -1,0 +1,13 @@
+4396,4397c4396,4400
+<         if (count > 1 && count <= 16) {
+<             NSRect rects[16];
+---
+>         // Many small separate areas (the level meters of all tracks) are drawn one by one, not as their union.
+>         NSRect stackRects[64], *rects = stackRects;
+>         if (count > 64 && count <= 4096)
+>             rects = malloc(sizeof(NSRect) * count);
+>         if (count > 1 && count <= 4096 && rects != NULL) {
+4423a4427
+>                     if (rects != stackRects) free(rects);
+4428a4433
+>         if (rects != stackRects) free(rects);

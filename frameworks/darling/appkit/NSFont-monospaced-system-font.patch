@@ -1,0 +1,15 @@
+--- a/NSFont.m
++++ NSFont.m
+@@ -359,7 +359,11 @@
+ + (NSFont *) monospacedSystemFontOfSize: (CGFloat) size
+                                  weight: (NSFontWeight) weight {
+     size = sizeOrDefault(size, [self systemFontSize]);
+-    NSFont *font = [self userFixedPitchFontOfSize: size];
++    // LogicBridge: the monospaced system font is its own face on macOS (SF Mono, named ".AppleSystemUIFontMonospaced"),
++    // not the user's fixed pitch font; fontconfig maps the name to SF Mono when installed, else to a monospaced font.
++    NSFont *font = [NSFont fontWithName: @".AppleSystemUIFontMonospaced" size: size];
++    if (font == nil)
++        font = [self userFixedPitchFontOfSize: size];
+     if (font == nil || fabs(weight - NSFontWeightRegular) < 1e-6)
+         return font;
+     NSString *family = [(NSString *) CTFontCopyFamilyName((CTFontRef) font) autorelease];

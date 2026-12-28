@@ -1,0 +1,26 @@
+--- a/NSView.m
++++ NSView.m
+@@ -4076,14 +4076,21 @@
+                 [_layer performSelector: @selector(_lbContentsDidChange)];
+             else if ([_layer respondsToSelector: @selector(_startContextTimer)])
+                 [_layer performSelector: @selector(_startContextTimer)];
+-        } else {
++        } else if (context != NULL) {
++            // CGBitmapContextCreateImage(NULL) is NULL on macOS (an invalid-context message, no crash); Onyx2D
++            // dereferences it, so a missing context is not passed on.
+             CGImageRef image = CGBitmapContextCreateImage(context);
+             [_layer setContents:(id)image];
+             CGImageRelease(image);
+         }
+     }
+ 
+-    CGContextRestoreGState(context);
++    if (context == NULL) {
++        static int reported;
++        if (!reported++)
++            fprintf(stderr, "LB_VIEW unlockFocus of %s without a current graphics context (drawing changed it)\n", class_getName([self class]));
++    } else
++        CGContextRestoreGState(context);
+ 
+     [[graphicsContext focusStack] removeLastObject];
+     [NSGraphicsContext restoreGraphicsState];

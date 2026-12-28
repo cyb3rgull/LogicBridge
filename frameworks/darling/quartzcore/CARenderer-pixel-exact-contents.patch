@@ -1,0 +1,30 @@
+--- a/QuartzCore/CARenderer.m
++++ b/QuartzCore/CARenderer.m
+@@ -2030,7 +2030,26 @@
+                     CGContextTranslateCTM(context, 0, 2 * rect.origin.y + rect.size.height);
+                     CGContextScaleCTM(context, 1, -1);
+                 }
+-                CGContextDrawImage(context, rect, drawn);
++                // LogicBridge: on a scaled target (a backing scale factor other than 1) a picture that already has
++                // the pixels of the place it goes to is copied pixel for pixel at the nearest whole pixel instead of
++                // being resampled: sharper, and several times faster in this software path.
++                CGAffineTransform matrix = CGContextGetCTM(context);
++                size_t drawnWide = CGImageGetWidth(drawn), drawnHigh = CGImageGetHeight(drawn);
++                if (matrix.b == 0 && matrix.c == 0 && matrix.a > 0 && matrix.d != 0 &&
++                    (matrix.a != 1 || fabs(matrix.d) != 1) &&
++                    fabs(rect.size.width * matrix.a - drawnWide) < 1.0 &&
++                    fabs(rect.size.height * fabs(matrix.d) - drawnHigh) < 1.0) {
++                    CGPoint p0 = CGPointApplyAffineTransform(rect.origin, matrix);
++                    CGPoint p1 = CGPointApplyAffineTransform(CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect)), matrix);
++                    CGFloat x = round(MIN(p0.x, p1.x)), y = round(MIN(p0.y, p1.y));
++                    CGAffineTransform unit = matrix.d > 0 ? CGAffineTransformMake(1, 0, 0, 1, x, y)
++                                                          : CGAffineTransformMake(1, 0, 0, -1, x, y + drawnHigh);
++                    CGContextConcatCTM(context, CGAffineTransformConcat(unit, CGAffineTransformInvert(matrix)));
++                    CGContextSetInterpolationQuality(context, kCGInterpolationNone);
++                    CGContextDrawImage(context, CGRectMake(0, 0, drawnWide, drawnHigh), drawn);
++                } else {
++                    CGContextDrawImage(context, rect, drawn);
++                }
+                 CGContextRestoreGState(context);
+             }
+             if (drawn != image)

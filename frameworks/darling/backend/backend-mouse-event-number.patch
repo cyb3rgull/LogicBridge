@@ -1,0 +1,16 @@
+--- a/CGSWin32.m
++++ darling/backend/CGSWin32.m
+@@ -604,6 +604,13 @@
+ 	if (event == NULL)
+ 		return;
+ 	CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, button);
++	// The mouse event number, as the window server sets it: each press starts a new number, and the drags and the
++	// release that follow carry the number of their press (programs check it in their tracking loops: Logic's
++	// MAToolKit controls stop tracking when the current event's number is no longer the press's).
++	static int64_t mouseEventNumber = 0;
++	if (e->type == kLbwsMouseDown)
++		mouseEventNumber++;
++	CGEventSetIntegerValueField(event, kCGMouseEventNumber, mouseEventNumber);
+ 	if (clickState >= 0)
+ 		CGEventSetIntegerValueField(event, kCGMouseEventClickState, clickState);
+ 	if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged ||

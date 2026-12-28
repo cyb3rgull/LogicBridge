@@ -1,0 +1,59 @@
+--- a/NSSplitView.m
++++ b/NSSplitView.m
+@@ -422,6 +422,47 @@
+ 
+     for (i = 0; i < count; i++)
+         [result addObject: [NSNumber numberWithDouble: lengths[i]]];
++    return result;
++}
++
++// LogicBridge: the lengths of the visible arranged subviews when the delegate keeps some of them as they are
++// (-splitView:shouldAdjustSizeOfSubview:, which "allows -adjustSubviews to change the size of the subview" or prevents
++// it; NSSplitView.h): the others share what is left in proportion to their lengths. nil when all may change, when none
++// may, or when those that may not do not fit; then all are resized. Without it Logic's bar ruler was squeezed with the
++// tracks below it whenever the mixer or an editor opened.
++static NSArray *LBLengthsKeepingFixed(NSSplitView *self, id delegate, NSArray *arranged, CGFloat space) {
++    if (![delegate respondsToSelector: @selector(splitView:shouldAdjustSizeOfSubview:)])
++        return nil;
++    NSUInteger count = [arranged count], visible = 0, adjustable = 0;
++    CGFloat lengths[count + 1], fixedTotal = 0, freeTotal = 0;
++    BOOL mayChange[count + 1], vertical = [self isVertical];
++    for (NSUInteger i = 0; i < count; i++) {
++        NSView *subview = [arranged objectAtIndex: i];
++        if ([self isSubviewCollapsed: subview])
++            continue;
++        lengths[visible] = MAX(0, vertical ? NSWidth([subview frame]) : NSHeight([subview frame]));
++        mayChange[visible] = [delegate splitView: self shouldAdjustSizeOfSubview: subview];
++        if (mayChange[visible]) {
++            freeTotal += lengths[visible];
++            adjustable++;
++        } else
++            fixedTotal += lengths[visible];
++        visible++;
++    }
++    CGFloat left = space - fixedTotal;
++    if (adjustable == 0 || adjustable == visible || left < 0)
++        return nil;
++    NSMutableArray *result = [NSMutableArray arrayWithCapacity: visible];
++    CGFloat sum = 0, end = 0;
++    for (NSUInteger i = 0, seen = 0; i < visible; i++) {
++        if (mayChange[i]) {
++            sum += freeTotal > 0 ? lengths[i] : 1;
++            CGFloat newEnd = ++seen == adjustable ? left : floor(sum * left / (freeTotal > 0 ? freeTotal : adjustable) + 0.5);
++            lengths[i] = MAX(0, newEnd - end);
++            end = newEnd;
++        }
++        [result addObject: [NSNumber numberWithDouble: lengths[i]]];
++    }
+     return result;
+ }
+ 
+@@ -472,6 +513,8 @@
+ 
+     CGFloat space = MAX(0, (vertical ? NSWidth(bounds) : NSHeight(bounds)) - thickness * (count - 1));
+     NSArray *held = total > 0 ? [self _lengthsByHoldingPriorityForTotal: space] : nil;
++    if (held == nil && total > 0)
++        held = LBLengthsKeepingFixed(self, NS_EXTRA(NSSplitView, self)->_delegate, arranged, space);
+     NSUInteger visibleIndex = 0;
+     CGFloat sum = 0, end = 0, position = start;
+ 

@@ -1,0 +1,14 @@
+--- a/AppKit/NSBrowser.m
++++ b/AppKit/NSBrowser.m
+@@ -1034,6 +1034,11 @@
+         }
+     }
+ 
++    if (getenv("LB_TRACE_BROWSER") != NULL)
++        fprintf(stderr, "LB_BROWSER %s %p reload column %ld: matrix %p %ld rows, delegate %s (%s)\n", class_getName([self class]), self, (long) column,
++                matrix, (long) [matrix numberOfRows], class_getName([_delegate class]),
++                [_delegate respondsToSelector: @selector(browser:createRowsForColumn:inMatrix:)] ? "createRows" :
++                [_delegate respondsToSelector: @selector(browser:numberOfChildrenOfItem:)] ? "items" : "rows");
+     [matrix sizeToFit];
+ 
+     if (preserveSelection)

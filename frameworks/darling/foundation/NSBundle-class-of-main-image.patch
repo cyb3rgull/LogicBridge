@@ -1,0 +1,21 @@
+--- a/NSBundle.m
++++ src/NSBundle.m
+@@ -237,6 +237,18 @@
+         return [self mainBundle];
+     }
+ 
++    // LogicBridge: a class of the main program belongs to the main bundle. On macOS that follows from the paths (the
++    // executable lies inside the application bundle); here the main program image carries the path of the host loader,
++    // which is not inside the application, so the main image is recognised directly.
++    {
++        extern const char *_dyld_get_image_name(uint32_t image_index);
++        const char *mainImage = _dyld_get_image_name(0);
++        if (getenv("LB_TRACE_BUNDLE") != NULL)
++            fprintf(stderr, "LB_BUNDLE bundleForClass %s image=%s main=%s\n", class_getName(aClass), fileName, mainImage ? mainImage : "(null)");
++        if (mainImage != NULL && strcmp(fileName, mainImage) == 0)
++            return [self mainBundle];
++    }
++
+     NSString *filePath = [NSString stringWithUTF8String: fileName];
+     
+     NSString *frameworkPath = _NSFrameworkPathFromLibraryPath(filePath);

@@ -1,0 +1,21 @@
+--- a/MacMemory.cpp
++++ MacMemory.cpp
+@@ -456,6 +456,9 @@
+ 	}
+ 	if (newSize > room)
+ 	{
++		// LogicBridge diagnostic (LB_TRACE_MEMMGR): a block that cannot grow where it is
++		if (getenv("LB_TRACE_MEMMGR") != NULL)
++			fprintf(stderr, "LB_MEMMGR SetPtrSize %p %ld > room %ld -> memFullErr (caller %p)\n", ptr, newSize, room, __builtin_return_address(0));
+ 		setMemErr(memFullErr);
+ 		return;
+ 	}
+@@ -493,6 +496,8 @@
+ 	{
+ 		if (newSize > (long) malloc_size(old))
+ 		{
++			if (getenv("LB_TRACE_MEMMGR") != NULL)
++				fprintf(stderr, "LB_MEMMGR SetHandleSize(locked) %p %ld > room %ld -> memFullErr (caller %p)\n", (void *) h, newSize, (long) malloc_size(old), __builtin_return_address(0));
+ 			setMemErr(memFullErr);
+ 			return;
+ 		}

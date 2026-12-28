@@ -1,0 +1,138 @@
+--- a/AppKit/NSView.m
++++ b/AppKit/NSView.m
+@@ -4245,7 +4245,11 @@
+         fprintf(stderr, "LB_PERF partial backing moved %s by %ld,%ld px in %.1fms\n", class_getName([self class]), dx, dy,
+                 (CFAbsoluteTimeGetCurrent() - perfMove) * 1000.0);
+     objc_setAssociatedObject(self, &LBBackingPartialKey, [NSValue valueWithRect: moved], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-    if ([_layer respondsToSelector: @selector(_lbSetContentsFrame:)])
++    if ([_layer isMemberOfClass: [NSViewBackingLayer class]] &&
++        [_layer respondsToSelector: @selector(_lbSetContentsFrame:)] &&
++        [_layer respondsToSelector: @selector(_lbContentsDidChange)])
++        [(id) _layer _lbMoveRetainedFrame: newLayer];
++    else if ([_layer respondsToSelector: @selector(_lbSetContentsFrame:)])
+         [(id) _layer _lbSetContentsFrame: newLayer];
+     if ([_layer respondsToSelector: @selector(_lbContentsDidChange)])
+         [_layer performSelector: @selector(_lbContentsDidChange)];
+@@ -4386,6 +4390,7 @@
+                     }
+                 }
+                 *rects = NS_EXTRA(NSView, self)->_rectsBeingRedrawn;
++                NS_EXTRA(NSView, self)->_rectsBeingRedrawnCount = rectsCount;
+                 *count = rectsCount;
+             }
+         } else {
+@@ -4614,6 +4619,36 @@
+     [target displayRectIgnoringOpacity: rect];
+ }
+ 
++// Round damage in the target bitmap. Never extend the logical drawing
++// area beyond its supplied limit.
++static NSRect LBLayerDamage(NSRect rect, NSRect bounds, CGAffineTransform device) {
++    CGRect pixels = CGRectApplyAffineTransform(NSRectToCGRect(rect), device);
++    CGRect whole = CGRectIntegral(pixels);
++    if (CGRectEqualToRect(pixels, whole))
++        return rect;
++    CGRect aligned = CGRectApplyAffineTransform(whole, CGAffineTransformInvert(device));
++    return NSIntersectionRect(NSRectFromCGRect(aligned), bounds);
++}
++
++// A round trip through the inverse CTM can turn 41 into 41.000000000000007.
++// The bitmap clear rounds, but the rasterizer takes the enclosing integer
++// viewport. Keep the clip inside the same pixels without changing drawRect:.
++static NSRect LBLayerClip(NSRect rect, CGAffineTransform device) {
++    CGRect p = CGRectApplyAffineTransform(NSRectToCGRect(rect), device);
++    const CGFloat tolerance = 1e-8;
++    CGFloat x0 = CGRectGetMinX(p), x1 = CGRectGetMaxX(p);
++    CGFloat y0 = CGRectGetMinY(p), y1 = CGRectGetMaxY(p);
++    if (x1 - x0 > 2 * tolerance &&
++        (ceil(x0) - x0 > 0 && ceil(x0) - x0 < tolerance ||
++         x1 - floor(x1) > 0 && x1 - floor(x1) < tolerance))
++        rect = NSInsetRect(rect, tolerance / fabs(device.a), 0);
++    if (y1 - y0 > 2 * tolerance &&
++        (ceil(y0) - y0 > 0 && ceil(y0) - y0 < tolerance ||
++         y1 - floor(y1) > 0 && y1 - floor(y1) < tolerance))
++        rect = NSInsetRect(rect, 0, tolerance / fabs(device.d));
++    return rect;
++}
++
+ - (void) displayRectIgnoringOpacity: (NSRect) rect {
+     NSRect visibleRect = [self visibleRect];
+ 
+@@ -4653,22 +4688,63 @@
+ 
+         shouldFlush = [context isDrawingToScreen];
+ 
+-        CGContextClipToRect(graphicsPort, rect);
++        NSRect logicalDamage = rect;
++        // Clearing and repainting fractional pixels accumulates old alpha.
++        BOOL alignDamage = layered && !updatesLayer && [_layer isKindOfClass: [NSViewBackingLayer class]];
++        CGAffineTransform device;
++        if (alignDamage) {
++            device = CGContextGetUserSpaceToDeviceSpaceTransform(graphicsPort);
++            alignDamage = device.b == 0 && device.c == 0 && device.a != 0 && device.d != 0;
++            if (alignDamage && !NSEqualRects(rect, visibleRect))
++                rect = LBLayerDamage(rect, visibleRect, device);
++        }
++        CGContextClipToRect(graphicsPort, alignDamage ? LBLayerClip(rect, device) : rect);
+ 
+         const NSRect *rects;
+         NSInteger rectsCount;
+         [self getRectsBeingDrawn: &rects count: &rectsCount];
+         // If there is only one rect, it's the visible rect - it's already
+         // clipped
+-        if (rectsCount > 1 && !getenv("TOD_NOCLIP"))
+-            CGContextClipToRects(graphicsPort, rects, rectsCount);
++        if (rectsCount > 1 && !getenv("TOD_NOCLIP")) {
++            // The context already clips to this view's visible damage.
++            // Intersecting each inherited rectangle with the viewport again
++            // creates a fractional mask along its edge. Round the original
++            // rectangles in device space, then let the outer clip limit them.
++            BOOL covered = NO;
++            NSRect local[16], *aligned = NULL;
++            if (alignDamage) {
++                for (NSInteger i = 0; i < rectsCount; ++i)
++                    if (NSContainsRect(rects[i], logicalDamage)) {
++                        covered = YES;
++                        break;
++                    }
++                if (!covered) {
++                    aligned = rectsCount <= 16 ? local : calloc(rectsCount, sizeof(NSRect));
++                    if (aligned)
++                        for (NSInteger i = 0; i < rectsCount; ++i) {
++                            CGRect px = CGRectApplyAffineTransform(NSRectToCGRect(rects[i]), device);
++                            CGRect area = CGRectApplyAffineTransform(CGRectIntegral(px), CGAffineTransformInvert(device));
++                            aligned[i] = LBLayerClip(NSRectFromCGRect(area), device);
++                        }
++                }
++            }
++            if (!covered)
++                CGContextClipToRects(graphicsPort, aligned ? aligned : rects, rectsCount);
++            if (aligned && aligned != local)
++                free(aligned);
++        }
+ 
+         // A layer keeps its earlier contents (see -_lockFocusInContext:), so
+         // the part being redrawn starts out clear, as a new layer does.
+         // An opaque view paints every pixel of what it redraws; clearing first is wasted work for it.
+         if (_layer != nil && viewBeingPrinted == nil && !updatesLayer && ![self isOpaque]) {
+             CFAbsoluteTime perfClear = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+-            CGContextClearRect(graphicsPort, rect);
++            // Onyx2D uses the enclosing pixel viewport for a rectangular clip.
++            // Clear complete pixels inside it, even at a fractional ancestor
++            // boundary. Drawing and publishing still use the visible area.
++            NSRect clear = alignDamage && !NSEqualRects(visibleRect, _bounds)
++                         ? LBLayerDamage(rect, _bounds, device) : rect;
++            CGContextClearRect(graphicsPort, clear);
+             if (perfClear != 0)
+                 LBPerfAdd("(clear layer rect)", CFAbsoluteTimeGetCurrent() - perfClear, rect.size.width * rect.size.height);
+         }
+@@ -4735,6 +4811,9 @@
+         LBDrawnRect = previousDrawnRect;
+         if (perfUnlock != 0)
+             LBPerfAdd("(unlockFocus)", CFAbsoluteTimeGetCurrent() - perfUnlock, 0);
++        // A child has its own device transform. Propagating the rounded
++        // area would grow the damage at every level of the view tree.
++        rect = logicalDamage;
+         if (updatesLayer)
+             LBLockFocusWithoutBacking--;
+     subviews:;

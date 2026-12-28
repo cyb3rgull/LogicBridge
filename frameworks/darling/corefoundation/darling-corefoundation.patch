@@ -1,0 +1,13 @@
+diff --git a/CFRunLoop.c b/CFRunLoop.c
+index 3fcdf19..faaf9f9 100644
+--- a/CFRunLoop.c
++++ b/CFRunLoop.c
+@@ -93,7 +93,7 @@ CF_EXPORT pthread_t _CF_pthread_main_thread_np(void);
+ #include <Block.h>
+ #include <Block_private.h>
+ 
+-#if DEPLOYMENT_TARGET_MACOSX && !DARLING_NO_LIBDISPATCH
++#if DEPLOYMENT_TARGET_MACOSX && !DARLING_NO_LIBDISPATCH && !defined(LOGICBRIDGE)
+ #define USE_DISPATCH_SOURCE_FOR_TIMERS 1
+ #define USE_MK_TIMER_TOO 1
+ #else

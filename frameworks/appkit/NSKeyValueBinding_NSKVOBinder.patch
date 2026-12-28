@@ -1,0 +1,50 @@
+--- a/NSKVOBinder.m
++++ b/NSKVOBinder.m
+@@ -46,6 +46,22 @@
+     char type[16];
+     method_getArgumentType(method, 2, type, sizeof(type));
+     return type[0] != '\0' && strchr("cCsSiIlLqQfdB", type[0]) != NULL;
++}
++
++// An object that knows what nil means for its numbers is asked itself (Logic's Auto Sampler: its keyboard keeps its
++// step while nothing is selected; with a step of 0 it divided by zero).
++static BOOL NSKVOBinderObjectMayTakeNil(id object) {
++    return class_getMethodImplementation(object_getClass(object), @selector(setNilValueForKey:)) !=
++           class_getMethodImplementation(objc_getClass("NSObject"), @selector(setNilValueForKey:));
++}
++// NO when it does not know it for this key.
++static BOOL NSKVOBinderObjectTakesNil(id object, NSString *key) {
++    @try {
++        [object setNilValueForKey: key];
++    } @catch (id ex) {
++        return NO;
++    }
++    return YES;
+ }
+ 
+ @implementation _NSKVOBinder
+@@ -311,8 +327,12 @@
+                                          // fake path from non-main peers
+     // Like Cocoa, nil bound to a scalar property such as hidden or enabled
+     // means NO (0); -setNilValueForKey: would raise.
+-    if (value == nil && NSKVOBinderKeyIsScalar(_source, bindingPath))
+-        value = [NSNumber numberWithBool: NO];
++    BOOL asksForNil = NO;
++    if (value == nil && NSKVOBinderKeyIsScalar(_source, bindingPath)) {
++        asksForNil = NSKVOBinderObjectMayTakeNil(_source);
++        if (!asksForNil)
++            value = [NSNumber numberWithBool: NO];
++    }
+ 
+     @try {
+         currentValue = [_source valueForKeyPath: bindingPath];
+@@ -332,7 +352,8 @@
+             [allBinders[i] suspendSourceObservation];
+         }
+         @try {
+-            [_source setValue: value forKeyPath: bindingPath];
++            if (!asksForNil || !NSKVOBinderObjectTakesNil(_source, bindingPath))
++                [_source setValue: asksForNil ? [NSNumber numberWithBool: NO] : value forKeyPath: bindingPath];
+         } @catch (id ex) {
+             if ([self raisesForNotApplicableKeys]) {
+                 for (int i = 0; i < count; ++i) {

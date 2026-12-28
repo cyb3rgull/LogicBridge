@@ -1,0 +1,26 @@
+--- a/O2TIFFImageDirectory.m
++++ O2TIFFImageDirectory.m
+@@ -814,6 +814,23 @@
+                    forKey: kO2ImagePropertyOrientation];
+     }
+ 
++    // LogicBridge: the TIFF dictionary of ImageIO ({TIFF}) with the directory's text and resolution tags. Logic Pro's
++    // "UI catalog" images keep the description of their parts (a property list) in ImageDescription and read it through
++    // kCGImagePropertyTIFFDictionary / kCGImagePropertyTIFFImageDescription.
++    NSMutableDictionary *tiff = [NSMutableDictionary dictionary];
++    if (_imageDescription != nil) [tiff setObject: _imageDescription forKey: @"ImageDescription"];
++    if (_software != nil) [tiff setObject: _software forKey: @"Software"];
++    if (_artist != nil) [tiff setObject: _artist forKey: @"Artist"];
++    if (_dateTime != nil) [tiff setObject: _dateTime forKey: @"DateTime"];
++    [tiff setObject: [NSNumber numberWithDouble: _xResolution] forKey: kO2ImagePropertyTIFFXResolution];
++    [tiff setObject: [NSNumber numberWithDouble: _yResolution] forKey: kO2ImagePropertyTIFFYResolution];
++    if (_orientation >= 1 && _orientation <= 8)
++        [tiff setObject: [NSNumber numberWithUnsignedInt: _orientation] forKey: kO2ImagePropertyTIFFOrientation];
++    [result setObject: tiff forKey: kO2ImagePropertyTIFFDictionary];
++    [result setObject: [NSNumber numberWithBool: _samplesPerPixel == 4 || _samplesPerPixel == 2] forKey: @"HasAlpha"];
++    [result setObject: [NSNumber numberWithInt: 8] forKey: @"Depth"];
++    [result setObject: _samplesPerPixel >= 3 ? @"RGB" : @"Gray" forKey: @"ColorModel"];
++
+     return result;
+ }
+ 

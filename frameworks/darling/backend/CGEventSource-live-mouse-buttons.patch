@@ -1,0 +1,40 @@
+--- a/CoreGraphics/CGEventSource.m
++++ b/CoreGraphics/CGEventSource.m
+@@ -503,6 +503,12 @@
+ bool CGEventSourceButtonState(CGEventSourceStateID stateID, CGMouseButton button) {
+     CGSConnection *connection = hardwareStateConnection(stateID);
+ 
++    // The combined session and HID states are the hardware's on macOS: a window system that knows the buttons as
++    // they are now answers for them, so a loop that polls the buttons sees a release before reading its event.
++    if ((stateID == kCGEventSourceStateCombinedSessionState || stateID == kCGEventSourceStateHIDSystemState) &&
++        [connection reportsLiveMouseButtons])
++        return [connection isMouseButtonDown: button];
++
+     if (_CGEventStateButtonDown(stateID, button, NULL))
+         return true;
+     return [connection isMouseButtonDown: button];
+--- a/CoreGraphics/CGSConnection.m
++++ b/CoreGraphics/CGSConnection.m
+@@ -177,6 +177,11 @@
+ 	}
+ }
+ 
++-(BOOL) reportsLiveMouseButtons
++{
++	return NO;
++}
++
+ -(BOOL) isMouseButtonDown:(CGMouseButton)button
+ {
+ 	return NO;
+--- a/CoreGraphics/include/CoreGraphics/CGSConnection.h
++++ b/CoreGraphics/include/CoreGraphics/CGSConnection.h
+@@ -106,6 +106,8 @@
+ // keys that isKeyDown: reports as down, leaving the other bits as they are.
+ -(void) addKeysDownToBitmap:(uint8_t*)bitmap;
+ -(BOOL) isMouseButtonDown:(CGMouseButton)button;
++// YES when -isMouseButtonDown: reports the buttons as they are now (the hardware), not as the events read so far say
++-(BOOL) reportsLiveMouseButtons;
+ 
+ // Global hot keys, behind CGSSetHotKeyWithExclusion() and the rest of that family. A hot
+ // key is a virtual key code with modifier flags (the kCGEventFlagMask{Shift,Control,

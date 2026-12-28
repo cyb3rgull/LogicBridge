@@ -1,0 +1,129 @@
+--- a/NSManagedObjectContext.m
++++ b/NSManagedObjectContext.m
+@@ -254,4 +254,43 @@
+ }
+ 
++// NSArray hashes by count. An array of [names, values] puts every row in
++// one collision chain. Keep full equality, but mix the components so the
++// dictionary can narrow candidates before it compares both arrays.
++@interface LBBatchConstraintKey : NSObject <NSCopying> {
++    NSArray *_names;
++    NSArray *_values;
++    NSUInteger _componentHash;
++}
++- (id)initWithNames:(NSArray *)names values:(NSArray *)values;
++@end
++
++@implementation LBBatchConstraintKey
++- (id)initWithNames:(NSArray *)names values:(NSArray *)values {
++    if ((self = [super init])) {
++        _names = [names copy];
++        _values = [[NSArray alloc] initWithArray:values copyItems:YES];
++        NSUInteger h = 17;
++        for (id part in _names) h = h * 31 + [part hash];
++        for (id part in _values) h = h * 31 + [part hash];
++        _componentHash = h;
++    }
++    return self;
++}
++- (NSUInteger)hash { return _componentHash; }
++- (BOOL)isEqual:(id)other {
++    if (self == other) return YES;
++    if (![other isKindOfClass:[LBBatchConstraintKey class]]) return NO;
++    LBBatchConstraintKey *key = other;
++    return _componentHash == key->_componentHash &&
++        [_names isEqualToArray:key->_names] && [_values isEqualToArray:key->_values];
++}
++- (id)copyWithZone:(NSZone *)zone { return [self retain]; }
++- (void)dealloc {
++    [_names release];
++    [_values release];
++    [super dealloc];
++}
++@end
++
+ @implementation NSManagedObjectContext
+ 
+@@ -1302,4 +1341,19 @@
+     // Objects of this batch by their constraint values, so a later dictionary with the same values updates them.
+     NSMutableDictionary *batchByKey = [NSMutableDictionary dictionary];
++    NSMutableSet *seen = [NSMutableSet set];
++    // The atomic store does not implement fetches excluding pending changes.
++    // Use a clean context for those lookups and transfer only the matched ID.
++    NSManagedObjectContext *lookup = context;
++    NSArray *stores = [request affectedStores] ?: [[self _coordinator] persistentStores];
++    if ([constraints count]) {
++        for (id store in stores) {
++            if (![store isKindOfClass:[NSSQLitePersistentStore class]] || ![store _isAppleFormat]) {
++                lookup = [[[NSManagedObjectContext alloc] init] autorelease];
++                [lookup setPersistentStoreCoordinator:[self _coordinator]];
++                break;
++            }
++        }
++    }
++    __block NSError *lookupError = nil;
+     NSMutableArray *objects = [NSMutableArray array];
+     NSDictionary *attributes = [entity attributesByName];
+@@ -1316,5 +1370,6 @@
+             }
+             if (parts == nil) continue;
+-            NSArray *batchKey = [NSArray arrayWithObjects: keys, constants, nil];
++            LBBatchConstraintKey *batchKey = [[[LBBatchConstraintKey alloc]
++                initWithNames:keys values:constants] autorelease];
+             [batchKeys addObject: batchKey];
+             if (object == nil) object = [batchByKey objectForKey: batchKey];
+@@ -1324,6 +1379,15 @@
+                 [fetch setPredicate: [NSCompoundPredicate andPredicateWithSubpredicates: parts]];
+                 [fetch setFetchLimit: 1];
+-                [fetch setIncludesPendingChanges: NO];
+-                object = [[context executeFetchRequest: fetch error: NULL] lastObject];
++                [fetch setIncludesPendingChanges:lookup != context];
++                if ([request affectedStores]) [fetch setAffectedStores:stores];
++                NSError *failure = nil;
++                NSArray *matches = [lookup executeFetchRequest:fetch error:&failure];
++                if (!matches) {
++                    lookupError = [(failure ?: [NSError errorWithDomain:NSCocoaErrorDomain
++                        code:NSPersistentStoreOperationError userInfo:nil]) retain];
++                    return;
++                }
++                object = [matches lastObject];
++                if (object && lookup != context) object = [context objectWithID:[object objectID]];
+             }
+         }
+@@ -1335,9 +1399,15 @@
+             [object setValue: value == [NSNull null] ? nil : value forKey: key];
+         }
+-        for (NSArray *batchKey in batchKeys) [batchByKey setObject: object forKey: batchKey];
+-        if (![objects containsObject: object]) [objects addObject: object];
++        for (LBBatchConstraintKey *batchKey in batchKeys) [batchByKey setObject:object forKey:batchKey];
++        if (![seen containsObject:object]) {
++            [seen addObject:object];
++            [objects addObject:object];
++        }
+     };
+     if ([request objectsToInsert] != nil) {
+-        for (NSDictionary *values in [request objectsToInsert]) insert(values);
++        for (NSDictionary *values in [request objectsToInsert]) {
++            insert(values);
++            if (lookupError) break;
++        }
+     } else if ([request _dictionaryHandlerBlock] != nil) {
+         BOOL (^handler)(NSMutableDictionary *) = [request _dictionaryHandlerBlock];
+@@ -1348,5 +1418,5 @@
+             if (!stop) insert(values);
+             [pool release];
+-            if (stop) break;
++            if (stop || lookupError) break;
+         }
+     } else if ([request _managedObjectHandlerBlock] != nil) {
+@@ -1358,4 +1428,10 @@
+         }
+     }
++    if (lookupError) {
++        if (error) *error = lookupError;
++        [lookupError autorelease];
++        return nil;
++    }
++    [seen removeAllObjects]; // temporary object IDs change on save
+     if (getenv("LB_TRACE_COREDATA")) fprintf(stderr, "LB_COREDATA batch insert %s: %lu objects (%lu uniqueness constraints)\n", [[entity name] UTF8String], (unsigned long)[objects count], (unsigned long)[constraints count]);
+     if (![context save: error]) return nil;

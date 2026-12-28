@@ -1,0 +1,14 @@
+--- a/NSWindowController.m
++++ b/NSWindowController.m
+@@ -171,7 +171,11 @@
+ 
+ // The controller keeps its window when it closes: -window, -close and
+ // -showWindow: go on using the same window, which is not released when closed.
++// Called with nil by -[NSWindow close] once the window is closed. The notification itself is only the announcement: the
++// window's delegate may still need the document then (as on macOS, where the controller hears of the close afterwards).
+ - (void) _windowWillClose: (NSNotification *) note {
++    if (note != nil)
++        return;
+     if (_document) {
+         [[self retain] autorelease];
+ 

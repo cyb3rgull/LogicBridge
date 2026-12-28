@@ -1,0 +1,43 @@
+--- a/NSClipView.m
++++ b/NSClipView.m
+@@ -444,6 +444,28 @@
+     }
+ }
+ 
++// LogicBridge: a layer-backed clip view of one plain colour, or of none, looks the same wherever its document is: its
++// layer keeps its picture, the layers of its subviews move, and only what came into view is drawn (macOS: only the
++// exposed part of the document). Marking the clip view drew its background and the whole visible document at every step.
++static BOOL backgroundIsPlain(NSClipView *self) {
++    static IMP own;
++    if (own == NULL)
++        own = [NSClassFromString(@"NSClipView") instanceMethodForSelector: @selector(drawRect:)];
++    if ([self methodForSelector: @selector(drawRect:)] != own || [self wantsUpdateLayer])
++        return NO;
++    if (![self drawsBackground] || self->_backgroundColor == nil)
++        return YES;
++    NSColor *resolved = [(id) self->_backgroundColor _resolvedColor];
++    return resolved != nil && [resolved type] != NSColorTypePattern;
++}
++
++static void markExposed(NSClipView *self, NSRect strip) {
++    if (NSIsEmptyRect(strip))
++        return;
++    for (NSView *view in [self subviews])
++        [view setNeedsDisplayInRect: NSIntersectionRect([self convertRect: strip toView: view], [view bounds])];
++}
++
+ - (void) scrollToPoint: (NSPoint) point {
+     point = [self constrainScrollPoint: point];
+     // Not need for more work and a full redislay if we don't really scroll
+@@ -495,6 +517,11 @@
+                                           oldBounds.origin.x - point.x, newVisible.size.height);
+                 [self setNeedsDisplayInRect: NSIntersectionRect(strip, newVisible)];
+             }
++        } else if (_layer != nil && !NSIsEmptyRect(overlap) && ![self needsDisplay] && backgroundIsPlain(self)) {
++            markExposed(self, NSMakeRect(NSMinX(newVisible), NSMinY(newVisible), NSWidth(newVisible), NSMinY(overlap) - NSMinY(newVisible)));
++            markExposed(self, NSMakeRect(NSMinX(newVisible), NSMaxY(overlap), NSWidth(newVisible), NSMaxY(newVisible) - NSMaxY(overlap)));
++            markExposed(self, NSMakeRect(NSMinX(newVisible), NSMinY(newVisible), NSMinX(overlap) - NSMinX(newVisible), NSHeight(newVisible)));
++            markExposed(self, NSMakeRect(NSMaxX(overlap), NSMinY(newVisible), NSMaxX(newVisible) - NSMaxX(overlap), NSHeight(newVisible)));
+         } else {
+             [self setNeedsDisplay: YES];
+         }

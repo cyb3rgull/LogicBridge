@@ -1,0 +1,67 @@
+// LogicBridge R528 supplement for DiscRecording: dictionary keys, values and notification names Logic 13 imports.
+// Their values follow DiscRecording's naming (the name without the leading k). This build has no disc burner, so the
+// keys only ever label empty device lists and failed burns; they must exist as distinct strings.
+#include <CoreFoundation/CoreFoundation.h>
+const CFStringRef DRDeviceStatusChangedNotification = CFSTR("DRDeviceStatusChangedNotification");
+const CFStringRef kDRBlockSizeKey = CFSTR("DRBlockSizeKey");
+const CFStringRef kDRBlockTypeKey = CFSTR("DRBlockTypeKey");
+const CFStringRef kDRBurnAppendableKey = CFSTR("DRBurnAppendableKey");
+const CFStringRef kDRBurnCompletionActionEject = CFSTR("DRBurnCompletionActionEject");
+const CFStringRef kDRBurnCompletionActionKey = CFSTR("DRBurnCompletionActionKey");
+const CFStringRef kDRBurnRequestedSpeedKey = CFSTR("DRBurnRequestedSpeedKey");
+const CFStringRef kDRBurnStatusChangedNotification = CFSTR("DRBurnStatusChangedNotification");
+const CFStringRef kDRBurnTestingKey = CFSTR("DRBurnTestingKey");
+const CFStringRef kDRBurnUnderrunProtectionKey = CFSTR("DRBurnUnderrunProtectionKey");
+const CFStringRef kDRBurnVerifyDiscKey = CFSTR("DRBurnVerifyDiscKey");
+const CFStringRef kDRDataFormKey = CFSTR("DRDataFormKey");
+// Burn speeds are numbers (kilobytes per second at 1x), as DiscRecording declares them; Logic divides by them.
+const float kDRDeviceBurnSpeedCD1x = 176.4f;
+const float kDRDeviceBurnSpeedDVD1x = 1385.0f;
+const CFStringRef kDRDeviceBurnSpeedsKey = CFSTR("DRDeviceBurnSpeedsKey");
+const CFStringRef kDRDeviceCanWriteCDRKey = CFSTR("DRDeviceCanWriteCDRKey");
+const CFStringRef kDRDeviceCanWriteCDRWKey = CFSTR("DRDeviceCanWriteCDRWKey");
+const CFStringRef kDRDeviceCanWriteDVDRKey = CFSTR("DRDeviceCanWriteDVDRKey");
+const CFStringRef kDRDeviceCanWriteDVDRWKey = CFSTR("DRDeviceCanWriteDVDRWKey");
+const CFStringRef kDRDeviceDisappearedNotification = CFSTR("DRDeviceDisappearedNotification");
+const CFStringRef kDRDeviceMediaBlocksFreeKey = CFSTR("DRDeviceMediaBlocksFreeKey");
+const CFStringRef kDRDeviceMediaClassDVD = CFSTR("DRDeviceMediaClassDVD");
+const CFStringRef kDRDeviceMediaClassKey = CFSTR("DRDeviceMediaClassKey");
+const CFStringRef kDRDeviceMediaInfoKey = CFSTR("DRDeviceMediaInfoKey");
+const CFStringRef kDRDeviceMediaIsAppendableKey = CFSTR("DRDeviceMediaIsAppendableKey");
+const CFStringRef kDRDeviceMediaIsBlankKey = CFSTR("DRDeviceMediaIsBlankKey");
+const CFStringRef kDRDeviceMediaIsReservedKey = CFSTR("DRDeviceMediaIsReservedKey");
+const CFStringRef kDRDeviceMediaStateInTransition = CFSTR("DRDeviceMediaStateInTransition");
+const CFStringRef kDRDeviceMediaStateKey = CFSTR("DRDeviceMediaStateKey");
+const CFStringRef kDRDeviceMediaStateMediaPresent = CFSTR("DRDeviceMediaStateMediaPresent");
+const CFStringRef kDRDeviceMediaStateNone = CFSTR("DRDeviceMediaStateNone");
+const CFStringRef kDRDeviceMediaTypeCDR = CFSTR("DRDeviceMediaTypeCDR");
+const CFStringRef kDRDeviceMediaTypeCDROM = CFSTR("DRDeviceMediaTypeCDROM");
+const CFStringRef kDRDeviceMediaTypeCDRW = CFSTR("DRDeviceMediaTypeCDRW");
+const CFStringRef kDRDeviceMediaTypeDVDPlusR = CFSTR("DRDeviceMediaTypeDVDPlusR");
+const CFStringRef kDRDeviceMediaTypeDVDPlusRDoubleLayer = CFSTR("DRDeviceMediaTypeDVDPlusRDoubleLayer");
+const CFStringRef kDRDeviceMediaTypeDVDPlusRW = CFSTR("DRDeviceMediaTypeDVDPlusRW");
+const CFStringRef kDRDeviceMediaTypeDVDR = CFSTR("DRDeviceMediaTypeDVDR");
+const CFStringRef kDRDeviceMediaTypeDVDRAM = CFSTR("DRDeviceMediaTypeDVDRAM");
+const CFStringRef kDRDeviceMediaTypeDVDROM = CFSTR("DRDeviceMediaTypeDVDROM");
+const CFStringRef kDRDeviceMediaTypeDVDRW = CFSTR("DRDeviceMediaTypeDVDRW");
+const CFStringRef kDRDeviceMediaTypeKey = CFSTR("DRDeviceMediaTypeKey");
+const CFStringRef kDRDeviceProductNameKey = CFSTR("DRDeviceProductNameKey");
+const CFStringRef kDRDeviceStatusChangedNotification = CFSTR("DRDeviceStatusChangedNotification");
+const CFStringRef kDRDeviceVendorNameKey = CFSTR("DRDeviceVendorNameKey");
+const CFStringRef kDRDeviceWriteCapabilitiesKey = CFSTR("DRDeviceWriteCapabilitiesKey");
+const CFStringRef kDRErrorStatusErrorStringKey = CFSTR("DRErrorStatusErrorStringKey");
+const CFStringRef kDRErrorStatusKey = CFSTR("DRErrorStatusKey");
+const CFStringRef kDRSessionFormatKey = CFSTR("DRSessionFormatKey");
+const CFStringRef kDRStatusCurrentTrackKey = CFSTR("DRStatusCurrentTrackKey");
+const CFStringRef kDRStatusPercentCompleteKey = CFSTR("DRStatusPercentCompleteKey");
+const CFStringRef kDRStatusStateDone = CFSTR("DRStatusStateDone");
+const CFStringRef kDRStatusStateErasing = CFSTR("DRStatusStateErasing");
+const CFStringRef kDRStatusStateFailed = CFSTR("DRStatusStateFailed");
+const CFStringRef kDRStatusStateKey = CFSTR("DRStatusStateKey");
+const CFStringRef kDRStatusStatePreparing = CFSTR("DRStatusStatePreparing");
+const CFStringRef kDRStatusStateSessionClose = CFSTR("DRStatusStateSessionClose");
+const CFStringRef kDRStatusStateTrackClose = CFSTR("DRStatusStateTrackClose");
+const CFStringRef kDRStatusStateTrackWrite = CFSTR("DRStatusStateTrackWrite");
+const CFStringRef kDRStatusStateVerifying = CFSTR("DRStatusStateVerifying");
+const CFStringRef kDRTrackLengthKey = CFSTR("DRTrackLengthKey");
+const CFStringRef kDRTrackModeKey = CFSTR("DRTrackModeKey");

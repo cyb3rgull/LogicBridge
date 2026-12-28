@@ -1,0 +1,17 @@
+--- a/NSWindow.m
++++ NSWindow.m
+@@ -5413,6 +5413,14 @@
+            frameChanged: (NSRect) frame
+                 didSize: (BOOL) didSize
+ {
++    // A closed window gets no frame changes from the window system (macOS: it is out of the window list). The host
++    // can still report a size for its hidden native window (Windows does when another window takes the screen);
++    // views of a closed window must not be resized by that - their owners may already be torn down.
++    if (NS_EXTRA(NSWindow, self)->_isClosed) {
++        if (getenv("LB_TRACE_EVENTS") != NULL)
++            fprintf(stderr, "LB_EVENT frame change of closed window %s ignored\n", class_getName([self class]));
++        return;
++    }
+     // Don't allow the platform window changes to violate our window size limits
+     // (if we have them). Windows (for example) likes to make the platform
+     // window very small so it fits in the task bar...

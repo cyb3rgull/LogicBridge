@@ -1,0 +1,32 @@
+--- a/NSManagedObject.m
++++ b/NSManagedObject.m
+@@ -246,9 +246,15 @@
+     _changedValues = [[NSMutableDictionary alloc] init];
+     _isFault = YES;
+     if (![objectID isTemporaryID]) {
+-        [self _committedValues];
+-        if ([[objectID persistentStore] isKindOfClass:[NSSQLitePersistentStore class]])
+-            _storeVersion = [(NSSQLitePersistentStore *)[objectID persistentStore] _versionForObjectID:objectID];
++        NSSQLitePersistentStore *store = (NSSQLitePersistentStore *)[objectID persistentStore];
++        BOOL sqlite = [store isKindOfClass:[NSSQLitePersistentStore class]];
++        // An ID lookup can leave the row in the persistent store. A child
++        // context still takes its parent's snapshot, including unsaved edits.
++        // Preserve the revision at registration for optimistic locking.
++        if (!sqlite || [context parentContext] || !getenv("LB_TEST_DEFERRED_ROWS"))
++            [self _committedValues];
++        if (sqlite)
++            _storeVersion = [store _versionForObjectID:objectID];
+     }
+     return self;
+ }
+@@ -762,6 +768,10 @@
+ }
+ 
+ - (void) willAccessValueForKey: (NSString *) key {
++    // Core Data can already have an in-memory snapshot while the managed
++    // object remains a fault. A persistent getter materializes it.
++    if (_isFault && ![_objectID isTemporaryID] && [self _committedValues])
++        _isFault = NO;
+ }
+ 
+ - (NSString *) description {

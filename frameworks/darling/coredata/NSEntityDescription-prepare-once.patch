@@ -1,0 +1,35 @@
+--- a/NSEntityDescription.m
++++ b/NSEntityDescription.m
+@@ -30,7 +30,7 @@
+ #import "NSEntityDescription-Private.h"
+ #import "NSPropertyDescription-Private.h"
+ #import "NSManagedObjectModel-Private.h"
+-#import <objc/objc-class.h>
++#import <objc/runtime.h>
+ #import <stdint.h>
+ #import <string.h>
+ 
+@@ -155,7 +155,14 @@
+     Class managedClass = NSClassFromString([self managedObjectClassName]);
+     if (!managedClass || ![managedClass isSubclassOfClass:[NSManagedObject class]])
+         [NSException raise:NSInvalidArgumentException format:@"The managed class must exist and inherit NSManagedObject."];
++    // Every object/fault prepares its entity. A coordinator locks the
++    // model for use. Publish completion once per entity under the same
++    // class lock that installs its accessors. Concurrent getters then
++    // see a stable map, even while other contexts materialize objects.
++    static char preparedClassKey;
+     @synchronized(managedClass) {
++        if (_hasBeenInstantiated && objc_getAssociatedObject(self, &preparedClassKey) == managedClass)
++            return;
+         for (NSPropertyDescription *property in [self properties]) {
+             NSString *name = [property name];
+             NSString *upper = [[[name substringToIndex:1] uppercaseString] stringByAppendingString:[name substringFromIndex:1]];
+@@ -213,6 +220,8 @@
+                 }
+             }
+         }
++        if (_hasBeenInstantiated)
++            objc_setAssociatedObject(self, &preparedClassKey, managedClass, OBJC_ASSOCIATION_ASSIGN);
+     }
+ }
+ 

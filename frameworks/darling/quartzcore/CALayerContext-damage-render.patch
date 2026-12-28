@@ -1,0 +1,77 @@
+--- a/QuartzCore/CALayerContext.m
++++ b/QuartzCore/CALayerContext.m
+@@ -1,4 +1,5 @@
+ #include <objc/runtime.h>
++#import <objc/message.h>
+ #import <Foundation/NSArray.h>
+ #import <Foundation/NSString.h>
+ #import <QuartzCore/CALayer.h>
+@@ -36,6 +37,8 @@
+ 
+ @interface CARenderer (LBSoftware)
+ - (void) _renderInSoftwareContext: (CGContextRef) context;
++- (void) _renderInSoftwareContext: (CGContextRef) context damage: (const void *) damage;
++- (BOOL) _softDamage: (void *) damage scale: (CGFloat) scale size: (CGSize) size full: (BOOL) full;
+ @end
+ @interface NSObject (LBSoftwareSubWindow)
+ - (void) setSoftwareContents: (id) image;
+@@ -376,6 +379,7 @@
+     CGContextRef context = (CGContextRef) objc_getAssociatedObject(self, &keptKey);
+     if (context != NULL && (CGBitmapContextGetWidth(context) != width || CGBitmapContextGetHeight(context) != height))
+         context = NULL;
++    BOOL fresh = context == NULL;
+     if (context == NULL) {
+         CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+         context = CGBitmapContextCreate(NULL, width, height, 8, 0, colorSpace,
+@@ -386,14 +390,34 @@
+         objc_setAssociatedObject(self, &keptKey, (id) context, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+         CGContextRelease(context);
+     }
+-    CGContextSaveGState(context);
+-    CGContextClearRect(context, CGRectMake(0, 0, width, height));
+-    if (scale != 1)
+-        CGContextScaleCTM(context, scale, scale);
+-    [_renderer _renderInSoftwareContext: context];
+-    CGContextRestoreGState(context);
++    // Only the parts that changed since the previous frame are composited again; the kept bitmap holds the rest.
++    // (Same layout as LBDamage in CARenderer.m.)
++    struct { CGRect rects[8]; int count; } damage;
++    if (![_renderer _softDamage: &damage scale: scale size: CGSizeMake(width, height) full: fresh]) {
++        if (perf)
++            fprintf(stderr, "LB_PERF softrender %zux%zu nothing changed %.1fms\n", width, height,
++                    (CFAbsoluteTimeGetCurrent() - started) * 1000.0);
++        return;
++    }
++    // One pass per rectangle: a clip of several rectangles is a mask, which makes every drawing operation slow.
++    for (int i = 0; i < damage.count; i++) {
++        struct { CGRect rects[8]; int count; } one = {.rects = {damage.rects[i]}, .count = 1};
++        CGContextSaveGState(context);
++        CGContextClipToRect(context, damage.rects[i]);
++        CGContextClearRect(context, damage.rects[i]);
++        if (scale != 1)
++            CGContextScaleCTM(context, scale, scale);
++        [_renderer _renderInSoftwareContext: context damage: &one];
++        CGContextRestoreGState(context);
++    }
++    CGFloat damagedPixels = 0;
++    for (int i = 0; i < damage.count; i++)
++        damagedPixels += damage.rects[i].size.width * damage.rects[i].size.height;
+     id surface = [(id) context respondsToSelector: @selector(surface)] ? [(id) context surface] : nil;
+-    if (surface != nil) {
++    if (surface != nil && [(id) _subwindow respondsToSelector: @selector(setSoftwareContents:damageRects:count:)]) {
++        ((void (*)(id, SEL, id, const CGRect *, int)) objc_msgSend)(_subwindow, @selector(setSoftwareContents:damageRects:count:),
++                                                                     surface, damage.rects, damage.count);
++    } else if (surface != nil) {
+         [(id) _subwindow setSoftwareContents: surface];
+     } else {
+         CGImageRef image = CGBitmapContextCreateImage(context);
+@@ -401,7 +425,8 @@
+         CGImageRelease(image);
+     }
+     if (perf)
+-        fprintf(stderr, "LB_PERF softrender %zux%zu %.1fms\n", width, height, (CFAbsoluteTimeGetCurrent() - started) * 1000.0);
++        fprintf(stderr, "LB_PERF softrender %zux%zu damage %d rects %.0f%% %.1fms\n", width, height, damage.count,
++                100.0 * damagedPixels / ((CGFloat) width * height), (CFAbsoluteTimeGetCurrent() - started) * 1000.0);
+ }
+ 
+ - (void) renderLayerTree: (CALayer *) layer {

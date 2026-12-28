@@ -1,0 +1,25 @@
+--- /tmp/NSPopUpButtonCell.m.orig
++++ NSPopUpButtonCell.m
+@@ -380,14 +380,20 @@
+         selectedIndex = (check == NSNotFound) ? -1 : check;
+     }
+ 
+-    if (selectedIndex != _selectedIndex) {
++    // LogicBridge: the title is synchronized only when the selection changes. A subclass may select an item from its
++    // own -synchronizeTitleAndSelectedItem (Logic's MAPopUpButtonCell picks the item to show there and then selects
++    // it); synchronizing again for an unchanged selection would call that override back without end. That this
++    // works on macOS shows that AppKit does not synchronize for an unchanged selection.
++    BOOL changed = selectedIndex != _selectedIndex;
++    if (changed) {
+         [self willChangeValueForKey: @"selectedItem"];
+         [self _setStateOfItemAtIndex: _selectedIndex to: NSControlStateValueOff];
+         _selectedIndex = selectedIndex;
+         [self didChangeValueForKey: @"selectedItem"];
+     }
+     [self _setStateOfItemAtIndex: _selectedIndex to: NSControlStateValueOn];
+-    [self synchronizeTitleAndSelectedItem];
++    if (changed)
++        [self synchronizeTitleAndSelectedItem];
+ }
+ 
+ // An index that names no item selects nothing and raises nothing, while -itemAtIndex: raises for it. A table gives its

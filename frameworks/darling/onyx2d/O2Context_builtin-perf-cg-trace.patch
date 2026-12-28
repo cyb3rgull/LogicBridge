@@ -1,0 +1,28 @@
+--- a/Onyx2D/O2Context_builtin.m
++++ b/Onyx2D/O2Context_builtin.m
+@@ -649,7 +649,12 @@
+         O2ContextSetupPaintAndBlendMode(self, paint, gState->_blendMode);
+         O2PaintRelease(paint);
+ 
++        static int perfCG = -1;
++        if (perfCG < 0)
++            perfCG = getenv("LB_PERF_CG") != NULL;
++        CFAbsoluteTime t0 = perfCG ? CFAbsoluteTimeGetCurrent() : 0;
+         VGPathFill(vgPath, userToSurfaceMatrix, self);
++        CFAbsoluteTime t1 = perfCG ? CFAbsoluteTimeGetCurrent() : 0;
+ 
+         VGFillRuleMask fillRule =
+                 (drawingMode == kO2PathFill || drawingMode == kO2PathFillStroke)
+@@ -657,6 +662,12 @@
+                         : VG_EVEN_ODD;
+ 
+         O2DContextClipAndFillEdges(self, fillRule);
++        if (perfCG && CFAbsoluteTimeGetCurrent() - t0 > 0.0008) {
++            O2Rect box = O2PathGetBoundingBox(_path);
++            fprintf(stderr, "LB_PERF_CG   fill: tessellate %.2fms fill %.2fms edges %d mask %d path %.0fx%.0f viewport %dx%d\n",
++                    (t1 - t0) * 1000, (CFAbsoluteTimeGetCurrent() - t1) * 1000, self->_edgeCount, self->_clipMask != nil,
++                    box.size.width, box.size.height, (int) self->_vpwidth, (int) self->_vpheight);
++        }
+     }
+ 
+     if (drawingMode >= kO2PathStroke) {

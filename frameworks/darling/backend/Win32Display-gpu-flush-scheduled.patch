@@ -1,0 +1,21 @@
+164a165
+>     BOOL _gpuFlushScheduled;
+667a669,670
+> // A layer tree drew a new picture: the window presents it at the end of this run loop pass, once for all the trees
+> // that changed in it, also when nothing in the window's own drawing asks for a flush (a scrolled layer-backed view).
+669a673,683
+>     if (_gpuFlushScheduled)
+>         return;
+>     _gpuFlushScheduled = YES;
+>     [self retain];
+>     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+>         _gpuFlushScheduled = NO;
+>         if (_gpuFrameNeeded)
+>             [self flushBuffer];
+>         [self release];
+>     });
+>     CFRunLoopWakeUp(CFRunLoopGetMain());
+676c690
+<         _gpuFrameNeeded = YES;
+---
+>         [self lb_gpuFrameNeeded];

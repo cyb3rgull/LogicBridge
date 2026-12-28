@@ -1,0 +1,190 @@
+--- v1/lb_coremidi.c
++++ v2/lb_coremidi.c
+@@ -15,6 +15,7 @@
+        kMIDIInvalidClient = -10830, kMIDIInvalidPort = -10831,
+        kMIDIWrongEndpointType = -10832, kMIDINoConnection = -10833,
+        kMIDIUnknownEndpoint = -10834, kMIDIUnknownProperty = -10835,
++       kMIDIWrongPropertyType = -10836,
+        kMIDIObjectNotFound = -10842, kMIDIIDNotUnique = -10843 };
+ EXPORT const CFStringRef kMIDIPropertyName = CFSTR("name");
+ EXPORT const CFStringRef kMIDIPropertyDisplayName = CFSTR("displayName");
+@@ -345,7 +346,13 @@
+     if (!status && p->format != s->format) status = kUnimplemented;
+     if (!status) {
+         for (LBConnection *c = g_connections; c; c = c->next) {
+-            if (c->port == port && c->source == source) { pthread_mutex_unlock(&g_lock); return 0; }
++            if (c->port == port && c->source == source) {
++                // Repeating the same connection is harmless. A different context
++                // requires explicit disconnect so its old lifetime can be retired.
++                OSStatus duplicate = c->refCon == refCon ? 0 : kParamErr;
++                pthread_mutex_unlock(&g_lock);
++                return duplicate;
++            }
+         }
+         LBConnection *c = g_lastConnection != UINT64_MAX ? malloc(sizeof *c) : NULL;
+         if (!c) status = kMemoryFull;
+@@ -379,7 +386,7 @@
+ // A public send/receive call has no buffer-length parameter. As in CoreMIDI, the
+ // caller must provide readable space for the declared list. Check the maximum
+ // encoded size, nonzero packet lengths, and protocol before accessing payload.
+-static OSStatus validateList(const void *list, bool modern, bool send, int *format, size_t *size) {
++static OSStatus validateList(const void *list, bool modern, bool send, uint64_t now, int *format, size_t *size) {
+     if (!list) return kParamErr;
+     const uint8_t *bytes = list;
+     size_t off = modern ? 8 : 4;
+@@ -392,7 +399,8 @@
+     memcpy(&count, bytes + off - 4, 4);
+     size_t header = modern ? 12 : 10;
+     if (count > (kMaxListSize - off) / (header + (modern ? 4 : 1))) return kParamErr;
+-    uint64_t previous = 0, now = send ? mach_absolute_time() : 0;
++    uint64_t previous = 0;
++    bool future = false;
+     for (uint32_t i = 0; i < count; ++i) {
+         uint64_t timestamp;
+         uint32_t length = 0;
+@@ -401,20 +409,20 @@
+         if (modern) memcpy(&length, bytes + off + 8, 4);
+         else { uint16_t n; memcpy(&n, bytes + off + 8, 2); length = n; }
+         size_t unit = modern ? 4 : 1;
++        if (send && !timestamp) timestamp = now;
+         if (!length || length > (kMaxListSize - off - header) / unit || (i && timestamp < previous)) return kParamErr;
+-        // Future scheduling and MIDI merging need a real scheduler; do not report
+-        // success for a timestamp we cannot deliver at its requested time.
+-        if (send && timestamp > now) return kUnimplemented;
++        // Check the whole effective timeline before rejecting unsupported future
++        // scheduling, including cases with a decreasing timestamp after a future one.
++        if (send && timestamp > now) future = true;
+         previous = timestamp;
+         off += header + length * unit;
+     }
+     *size = off;
+-    return 0;
+-}
+-static void updateZeroTimestamps(uint8_t *bytes, bool modern) {
++    return future ? kUnimplemented : 0;
++}
++static void updateZeroTimestamps(uint8_t *bytes, bool modern, uint64_t now) {
+     size_t off = modern ? 8 : 4;
+     uint32_t count;
+-    uint64_t now = mach_absolute_time();
+     memcpy(&count, bytes + off - 4, 4);
+     for (uint32_t i = 0; i < count; ++i) {
+         uint64_t stamp;
+@@ -438,7 +446,7 @@
+ static OSStatus routeReceived(MIDIObjectRef source, const void *list, bool modern) {
+     int format;
+     size_t size;
+-    OSStatus status = validateList(list, modern, false, &format, &size);
++    OSStatus status = validateList(list, modern, false, 0, &format, &size);
+     if (status) return status;
+     pthread_mutex_lock(&g_lock);
+     awaitCallbackAdmission();
+@@ -467,12 +475,15 @@
+ static OSStatus routeSend(MIDIObjectRef port, MIDIObjectRef dest, const void *list, bool modern) {
+     int format;
+     size_t size;
+-    OSStatus status = validateList(list, modern, true, &format, &size);
++    // A single host-time sample gives both validation and copy normalization
++    // exactly the same timestamp for every zero-time event in this send.
++    uint64_t now = mach_absolute_time();
++    OSStatus status = validateList(list, modern, true, now, &format, &size);
+     if (status) return status;
+     uint8_t *copy = malloc(size);
+     if (!copy) return kMemoryFull;
+     memcpy(copy, list, size);
+-    updateZeroTimestamps(copy, modern);
++    updateZeroTimestamps(copy, modern, now);
+     pthread_mutex_lock(&g_lock);
+     awaitCallbackAdmission();
+     LBObject *p = findKind(port, kOutputPort), *d = find(dest);
+@@ -549,17 +560,35 @@
+     pthread_mutex_unlock(&g_lock);
+     return status;
+ }
++// These exported public properties are string-valued. In particular, display
++// name is resolved from the stored name in this process-local implementation.
++static bool stringProperty(CFStringRef key) {
++    return CFEqual(key, kMIDIPropertyName) || CFEqual(key, kMIDIPropertyDisplayName) ||
++           CFEqual(key, kMIDIPropertyManufacturer) || CFEqual(key, kMIDIPropertyModel) ||
++           CFEqual(key, kMIDIPropertyDriverOwner);
++}
++static bool computedInteger(LBObject *o, CFStringRef key, int32_t *value) {
++    if (CFEqual(key, kMIDIPropertyUniqueID)) *value = o->uniqueID;
++    else if (CFEqual(key, kMIDIPropertyProtocolID) && isEndpoint(o)) *value = o->format ? o->format : kProtocol1;
++    else return false;
++    return true;
++}
++static CFTypeRef storedProperty(LBObject *o, CFStringRef key) {
++    if (CFEqual(key, kMIDIPropertyDisplayName)) key = kMIDIPropertyName;
++    return CFDictionaryGetValue(o->props, key);
++}
+ EXPORT OSStatus MIDIObjectGetIntegerProperty(MIDIObjectRef ref, CFStringRef key, int32_t *value) {
+     if (!key || !value) return kParamErr;
+     pthread_mutex_lock(&g_lock);
+     LBObject *o = find(ref);
+-    OSStatus status = o ? kMIDIUnknownProperty : kMIDIObjectNotFound;
++    OSStatus status = kMIDIObjectNotFound;
+     if (o) {
+-        if (CFEqual(key, kMIDIPropertyUniqueID)) { *value = o->uniqueID; status = 0; }
+-        else if (CFEqual(key, kMIDIPropertyProtocolID) && isEndpoint(o)) { *value = o->format ? o->format : kProtocol1; status = 0; }
++        if (computedInteger(o, key, value)) status = 0;
+         else {
+-            CFNumberRef n = CFDictionaryGetValue(o->props, key);
+-            if (n && CFGetTypeID(n) == CFNumberGetTypeID()) { CFNumberGetValue(n, kCFNumberSInt32Type, value); status = 0; }
++            CFTypeRef stored = storedProperty(o, key);
++            if (!stored) status = kMIDIUnknownProperty;
++            else if (CFGetTypeID(stored) != CFNumberGetTypeID()) status = kMIDIWrongPropertyType;
++            else status = CFNumberGetValue(stored, kCFNumberSInt32Type, value) ? 0 : kMIDIWrongPropertyType;
+         }
+     }
+     pthread_mutex_unlock(&g_lock);
+@@ -571,15 +600,20 @@
+     LBObject *o = find(ref);
+     OSStatus status = 0;
+     if (!o) status = kMIDIObjectNotFound;
++    else if (stringProperty(key)) status = kMIDIWrongPropertyType;
+     else if (CFEqual(key, kMIDIPropertyUniqueID)) {
+         if (!value) status = kParamErr;
+         else if (idInUse(value, o)) status = kMIDIIDNotUnique;
+         else { o->uniqueID = value; if (isEndpoint(o)) setupChanged(); }
+     } else if (CFEqual(key, kMIDIPropertyProtocolID)) status = kUnimplemented;
+     else {
+-        CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt32Type, &value);
+-        if (!n) status = kMemoryFull;
+-        else { CFDictionarySetValue(o->props, key, n); CFRelease(n); }
++        CFTypeRef stored = storedProperty(o, key);
++        if (stored && CFGetTypeID(stored) != CFNumberGetTypeID()) status = kMIDIWrongPropertyType;
++        else {
++            CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt32Type, &value);
++            if (!n) status = kMemoryFull;
++            else { CFDictionarySetValue(o->props, key, n); CFRelease(n); }
++        }
+     }
+     pthread_mutex_unlock(&g_lock);
+     return status;
+@@ -589,16 +623,21 @@
+     *value = NULL;
+     pthread_mutex_lock(&g_lock);
+     LBObject *o = find(ref);
+-    OSStatus status = o ? kMIDIUnknownProperty : kMIDIObjectNotFound;
++    OSStatus status = kMIDIObjectNotFound;
+     if (o) {
+-        CFTypeRef result = CFDictionaryGetValue(o->props, key);
+-        if (result && CFGetTypeID(result) == type) { *value = CFRetain(result); status = 0; }
++        int32_t integer;
++        if (computedInteger(o, key, &integer)) status = kMIDIWrongPropertyType;
++        else {
++            CFTypeRef result = storedProperty(o, key);
++            if (!result) status = kMIDIUnknownProperty;
++            else if (CFGetTypeID(result) != type) status = kMIDIWrongPropertyType;
++            else { *value = CFRetain(result); status = 0; }
++        }
+     }
+     pthread_mutex_unlock(&g_lock);
+     return status;
+ }
+ EXPORT OSStatus MIDIObjectGetStringProperty(MIDIObjectRef ref, CFStringRef key, CFStringRef *value) {
+-    if (key && CFEqual(key, kMIDIPropertyDisplayName)) key = kMIDIPropertyName;
+     return getProperty(ref, key, CFStringGetTypeID(), (CFTypeRef *)value);
+ }
+ EXPORT OSStatus MIDIObjectGetDataProperty(MIDIObjectRef ref, CFStringRef key, CFDataRef *value) {

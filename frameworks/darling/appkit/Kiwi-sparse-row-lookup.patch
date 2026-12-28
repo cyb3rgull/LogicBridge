@@ -1,0 +1,85 @@
+--- a/AppKit/third_party/kiwi/row.h
++++ b/AppKit/third_party/kiwi/row.h
+@@ -28,17 +28,20 @@
+ 
+     Row(const Row &other) {
+         m_constant = other.m_constant;
++        m_presence = other.m_presence;
+         m_cells = other.m_cells;
+     }
+ 
+     Row(Row &&other) noexcept {
+         m_constant = other.m_constant;
++        m_presence = other.m_presence;
+         m_cells = std::move(other.m_cells);
+     }
+ 
+     Row& operator=(const Row &other) {
+         if (this != &other) {
+             m_constant = other.m_constant;
++            m_presence = other.m_presence;
+             m_cells = other.m_cells;
+         }
+         return *this;
+@@ -47,6 +50,7 @@
+     Row& operator=(Row &&other) noexcept {
+         if (this != &other) {
+             m_constant = other.m_constant;
++            m_presence = other.m_presence;
+             m_cells = std::move(other.m_cells);
+         }
+         return *this;
+@@ -83,6 +87,7 @@
+ 	*/
+     void insert(const Symbol &symbol, double coefficient = 1.0)
+     {
++        m_presence |= bit(symbol);
+         if (nearZero(m_cells[symbol] += coefficient))
+             m_cells.erase(symbol);
+     }
+@@ -100,6 +105,7 @@
+ 
+         for (const auto & cellPair : other.m_cells)
+         {
++            m_presence |= bit(cellPair.first);
+             double coeff = cellPair.second * coefficient;
+             if (nearZero(m_cells[cellPair.first] += coeff))
+                 m_cells.erase(cellPair.first);
+@@ -111,6 +117,7 @@
+ 	*/
+     void remove(const Symbol &symbol)
+     {
++        if (!(m_presence & bit(symbol))) return;
+         auto it = m_cells.find(symbol);
+         if (it != m_cells.end())
+             m_cells.erase(it);
+@@ -170,6 +177,7 @@
+ 	*/
+     double coefficientFor(const Symbol &symbol) const
+     {
++        if (!(m_presence & bit(symbol))) return 0.;
+         CellMap::const_iterator it = m_cells.find(symbol);
+         if (it == m_cells.end())
+             return 0.0;
+@@ -187,6 +195,7 @@
+ 	*/
+     void substitute(const Symbol &symbol, const Row &row)
+     {
++        if (!(m_presence & bit(symbol))) return;
+         auto it = m_cells.find(symbol);
+         if (it != m_cells.end())
+         {
+@@ -197,6 +206,13 @@
+     }
+ 
+ private:
++    // A tableau pivot probes the same symbol in many sparse rows. A clear
++    // bit proves absence. Collisions and old bits after an erase only cause
++    // an ordinary lookup. Never clear a bit shared by a different symbol.
++    static unsigned long long bit(const Symbol &symbol) {
++        return 1ULL << (symbol.id() & 63);
++    }
++    unsigned long long m_presence = 0;
+     CellMap m_cells;
+     double m_constant;
+ };

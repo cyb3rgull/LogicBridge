@@ -1,0 +1,28 @@
+--- a/AppKit/NSMenu.m
++++ b/AppKit/NSMenu.m
+@@ -820,6 +820,12 @@
+         } else {
+             enabled = YES;
+         }
++        const char *traced = getenv("LB_TRACE_MENUVALID");
++        if (traced != NULL && strstr([[item title] UTF8String] ?: "", traced) != NULL)
++            // LogicBridge diagnostic: how an item's enabled state comes about
++            fprintf(stderr, "LB_MENUVALID \"%s\" action=%s itemTarget=%s target=%s keyWindow=%s firstResponder=%s -> %d\n", [[item title] UTF8String],
++                    sel_getName([item action]), class_getName([[item target] class]), class_getName([target class]),
++                    class_getName([[NSApp keyWindow] class]), class_getName([[[NSApp keyWindow] firstResponder] class]), enabled);
+     }
+ 
+     return enabled;
+@@ -927,7 +933,11 @@
+         id target = nil;
+         SEL action = NULL;
+ 
+-        if ([delegate menuHasKeyEquivalent: self forEvent: event target: &target action: &action]) {
++        BOOL has = [delegate menuHasKeyEquivalent: self forEvent: event target: &target action: &action];
++        if (getenv("LB_TRACE_MENUVALID") != NULL)
++            fprintf(stderr, "LB_MENUKEYEQ menu \"%s\" delegate %s -> %d target=%s action=%s\n", [[self title] UTF8String], class_getName([delegate class]),
++                    has, class_getName([target class]), action ? sel_getName(action) : "-");
++        if (has) {
+             if (action != NULL)
+                 [NSApp sendAction: action to: target from: self];
+             return YES;

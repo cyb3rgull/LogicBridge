@@ -1,0 +1,21 @@
+--- a/NSNibOutletConnector.m
++++ b/NSNibOutletConnector.m
+@@ -46,9 +46,15 @@
+             return;
+         }
+ 
+-        // Key-value coding raises for an outlet the source cannot accept, as it
+-        // does for any other key; the exception is not swallowed here.
+-        [_source setValue: _destination forKey: _label];
++        // An outlet that the source has not (any more) is reported, and the rest of the nib is loaded, as on macOS. (Logic's Smart Tempo
++        // editor has one: "waveView" of a plain button.)
++        @try {
++            [_source setValue: _destination forKey: _label];
++        } @catch (NSException *exception) {
++            if (![[exception name] isEqualToString: NSUndefinedKeyException])
++                @throw;
++            NSLog(@"Failed to connect (%@) outlet from (%@) to (%@): missing setter or instance variable", _label, [_source class], [_destination class]);
++        }
+     }
+ }
+ 

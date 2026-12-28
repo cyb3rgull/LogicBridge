@@ -1,0 +1,13 @@
+--- a/NSURLRequest.m
++++ NSURLRequest.m
+@@ -402,7 +402,9 @@
+ - (id)copyWithZone:(NSZone *)zone
+ {
+     CFURLRequestRef req = CFURLRequestCreateCopy(kCFAllocatorDefault, _internal->request);
+-    NSURLRequest *copy = [[NSURLRequest alloc] _initWithCFURLRequest:req];
++    // LogicBridge: a copy keeps the receiver's class (as on macOS: -[NSMutableURLRequest copy] is mutable; the Swift
++    // overlay's URLRequest casts the copy of its NSMutableURLRequest back to NSMutableURLRequest).
++    NSURLRequest *copy = [[[self class] alloc] _initWithCFURLRequest:req];
+     CFRelease(req);
+     return copy;
+ }

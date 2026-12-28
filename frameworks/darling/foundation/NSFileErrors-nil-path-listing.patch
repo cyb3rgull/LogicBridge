@@ -1,0 +1,15 @@
+--- /tmp/_NSFileErrors.m.orig
++++ _NSFileErrors.m
+@@ -94,6 +94,12 @@
+ 
+ NSError *_NSFileDirectoryListingError(int err, NSString *path, NSURL *url)
+ {
++    // LogicBridge: a nil path names nothing. Foundation on macOS reports NSFileReadInvalidFileNameError for it; the
++    // branches below would put the nil path into the error's user info, which raises instead of reporting.
++    if (path == nil)
++    {
++        return [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadInvalidFileNameError userInfo:nil];
++    }
+     BOOL permission = err == EACCES || err == EPERM;
+     NSDictionary *folder = [NSDictionary dictionaryWithObjects:(id[]){ [NSArray arrayWithObjects:(id[]){ @"Folder" } count:1] } forKeys:(id[]){ @"NSUserStringVariant" } count:1];
+     if (permission)

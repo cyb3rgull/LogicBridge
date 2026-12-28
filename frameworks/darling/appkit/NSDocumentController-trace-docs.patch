@@ -1,0 +1,30 @@
+--- a/NSDocumentController.m
++++ NSDocumentController.m
+@@ -535,7 +535,15 @@
+                            userInfo: url != nil ? [NSDictionary dictionaryWithObject: url forKey: NSURLErrorKey] : nil];
+ }
+ 
++static NSString *LBTypeForContentsOfURL(NSDocumentController *self, NSURL *url, NSError **error);
+ - (NSString *) typeForContentsOfURL: (NSURL *) url error: (NSError **) error {
++    NSString *type = LBTypeForContentsOfURL(self, url, error);
++    if (getenv("LB_TRACE_DOCS") != NULL)
++        fprintf(stderr, "LB_DOCS type %s -> %s error=%s\n", [[url path] UTF8String], [type UTF8String],
++                (error && *error) ? [[*error description] UTF8String] : "-");
++    return type;
++}
++static NSString *LBTypeForContentsOfURL(NSDocumentController *self, NSURL *url, NSError **error) {
+     if (![url isFileURL]) {
+         if (error != NULL)
+             *error = TypeLookupError(url, NSFileReadUnknownError);
+@@ -809,6 +817,11 @@
+         result = [self makeDocumentWithContentsOfURL: url
+                                               ofType: type
+                                                error: error];
++        // LogicBridge diagnostic (LB_TRACE_DOCS): the type found for a document and how making it went
++        if (getenv("LB_TRACE_DOCS") != NULL)
++            fprintf(stderr, "LB_DOCS open %s type=%s class=%s -> %s error=%s\n", [[url path] UTF8String], [type UTF8String],
++                    class_getName([self documentClassForType: type]), result ? class_getName([result class]) : "nil",
++                    (error && *error) ? [[*error description] UTF8String] : "-");
+         if (result != nil) {
+             [self addDocument: result];
+             [result makeWindowControllers];

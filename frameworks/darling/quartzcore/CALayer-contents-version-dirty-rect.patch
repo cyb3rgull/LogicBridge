@@ -1,0 +1,98 @@
+--- a/QuartzCore/CALayer.m
++++ b/QuartzCore/CALayer.m
+@@ -2,6 +2,11 @@
+ #import <Foundation/NSDictionary.h>
+ #import <Foundation/NSException.h>
+ #import <objc/runtime.h>
++#include <dlfcn.h>
++@interface NSValue (LBRect)
+++ (NSValue *) valueWithRect: (CGRect) rect;
++- (CGRect) rectValue;
++@end
+ #import <QuartzCore/CAAnimation.h>
+ #import <QuartzCore/CAConstraintLayoutManager.h>
+ #import <QuartzCore/CALayer.h>
+@@ -633,9 +638,62 @@
+ }
+ #endif /* __ppc__ */
+ 
++// LogicBridge: a number that changes whenever what the layer's contents show changes, also when the contents object
++// stays the same and its pixels are drawn again (a view's kept backing bitmap). The software compositor compares it
++// between frames to find the part of the window that has to be composited again.
++static char CALayerContentsVersionKey;
++static uintptr_t CALayerContentsVersions;
++
++- (uintptr_t) _lbContentsVersion {
++    return (uintptr_t) objc_getAssociatedObject(self, &CALayerContentsVersionKey);
++}
++
++// The part of the layer (bounds coordinates) whose contents changed since the compositor last looked; CGRectNull is
++// none, an infinite rect all of it.
++static char CALayerContentsDirtyKey;
++
++- (CGRect) _lbTakeContentsDirtyRect {
++    NSValue *value = objc_getAssociatedObject(self, &CALayerContentsDirtyKey);
++    if (value == nil)
++        return CGRectInfinite;
++    // Read before the association lets go of the value.
++    CGRect rect = [value rectValue];
++    objc_setAssociatedObject(self, &CALayerContentsDirtyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    return rect;
++}
++
++static void CALayerNoteDirty(CALayer *layer, CGRect rect) {
++    NSValue *value = objc_getAssociatedObject(layer, &CALayerContentsDirtyKey);
++    CGRect pending = value != nil ? [value rectValue] : CGRectNull;
++    pending = CGRectIsNull(pending) ? rect : CGRectUnion(pending, rect);
++    objc_setAssociatedObject(layer, &CALayerContentsDirtyKey, [NSValue valueWithRect: pending], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++}
++
++- (void) _lbContentsDidChangeInRect: (CGRect) rect {
++    CALayerNoteDirty(self, rect);
++    objc_setAssociatedObject(self, &CALayerContentsVersionKey, (id) (++CALayerContentsVersions << 2 | 1),
++                             OBJC_ASSOCIATION_ASSIGN);
++    [self _startContextTimer];
++}
++
++- (void) _lbContentsDidChange {
++    [self _lbContentsDidChangeInRect: CGRectInfinite];
++}
++
+ - (void) setContents: (id) value {
+-    if (contentsUnchanged(self, value))
++    if (contentsUnchanged(self, value)) {
++        // The same object again: changed only if it is a bitmap that is drawn into (a surface); an image (CGImage,
++        // NSImage) cannot have changed.
++        static Class surfaceClass;
++        if (surfaceClass == Nil)
++            surfaceClass = NSClassFromString(@"O2Surface");
++        if (value != nil && surfaceClass != Nil && [value isKindOfClass: surfaceClass])
++            [self _lbContentsDidChange];
+         return;
++    }
++    CALayerNoteDirty(self, CGRectInfinite);
++    objc_setAssociatedObject(self, &CALayerContentsVersionKey, (id) (++CALayerContentsVersions << 2 | 1),
++                             OBJC_ASSOCIATION_ASSIGN);
+     id old = NS_EXTRA(CALayer, self)->_contents;
+     value = [value retain];
+     // The same object again (a surface written to since it was uploaded) keeps its count.
+@@ -2017,6 +2075,19 @@
+ }
+ 
+ - (void) setNeedsDisplay {
++    static int trace = -1;
++    if (trace < 0)
++        trace = getenv("LB_TRACE_NEEDS_DISPLAY") != NULL;
++    if (trace && [self bounds].size.width * [self bounds].size.height > 20000) {
++        Dl_info a = {0}, b = {0};
++        void *ra = __builtin_return_address(0);
++        dladdr(ra, &a);
++        fprintf(stderr, "LB_NEEDS_DISPLAY %s (%s) %.0fx%.0f from %s+0x%lx\n", object_getClassName(self),
++                [self delegate] != nil ? object_getClassName([self delegate]) : "-", [self bounds].size.width, [self bounds].size.height,
++                a.dli_fname ? (strrchr(a.dli_fname, '/') ? strrchr(a.dli_fname, '/') + 1 : a.dli_fname) : "?",
++                (unsigned long) ((char *) ra - (char *) a.dli_fbase));
++        (void) b;
++    }
+     NS_EXTRA(CALayer, self)->_needsDisplay = YES;
+     // Get a frame rendered: the context's timer renders, presents, and stops
+     // again once no animations are running.

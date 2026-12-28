@@ -1,0 +1,78 @@
+--- a/NSToolTipWindow.m
++++ b/NSToolTipWindow.m
+@@ -77,17 +77,15 @@
+ 
+     _textField = [[NSTextField alloc]
+             initWithFrame: contentRect]; // Will be adjusted later.
+-    [_textField setFrameOrigin: NSMakePoint(2., -3.)]; // Should be (0., 0.).
++    [_textField setFrameOrigin: NSMakePoint(7., 5.)];
++    [_textField setDrawsBackground: NO];
+     [_textField setFont: [NSFont toolTipsFontOfSize: 0.]];
+     [_textField setEditable: NO];
+     [_textField setSelectable: NO];
+     [_textField setBordered: NO];
+     [_textField setBezeled: NO];
+     [self setIgnoresMouseEvents: YES];
+-    [self setBackgroundColor: [NSColor colorWithDeviceRed: 1.
+-                                                    green: 1.
+-                                                     blue: .88
+-                                                    alpha: 1.]];
++    [self setBackgroundColor: [NSColor windowBackgroundColor]]; // (light or dark, as the text is)
+     [_backgroundView setWindowBorderType: NSWindowToolTipBorderType];
+     [[self contentView] addSubview: _textField];
+ 
+@@ -126,8 +124,23 @@
+     [self _setTrackingArea: nil inWindow: nil];
+ }
+ 
++// Whether a menu lies over the window at the pointer. (That another window does is seen in -platformWindowSetCursorEvent:.)
++static BOOL LBSeesPointer(NSWindow *window) {
++    NSPoint pointer = [NSEvent mouseLocation];
++    for (NSWindow *each in [NSApp windows])
++        if (each != window && each != singleton && [each level] >= NSPopUpMenuWindowLevel && [each isVisible] && ![each ignoresMouseEvents] && NSPointInRect(pointer, [each frame]))
++            return NO;
++    return YES;
++}
++
+ // NSWindow override.
+ - (void) orderFront: (id) sender {
++    // None while a menu is up or a button is held, and none for what is covered: the pointer is over the menu or a plug-in's window then,
++    // and the tool tip of the channel strip behind it lay over the menu's items.
++    if (_trackingArea != nil && ([NSEvent pressedMouseButtons] != 0 || !LBSeesPointer([self _trackingWindow]))) {
++        [super orderOut: nil];
++        return;
++    }
+     // The view that asked for this tool tip may have replaced or removed its area since the pointer entered it: the
+     // exit that would have taken the tool tip away is then never seen.
+     if (_trackingArea != nil) {
+@@ -162,17 +175,22 @@
+                   sizeOfString: [_textField stringValue]
+                 withAttributes: [NSDictionary dictionaryWithObject: [NSFont toolTipsFontOfSize: 0.] forKey: NSFontAttributeName]
+                         inSize: messageSize];
+-        messageSize.width += TEXTFIELD_MARGIN * 2;
+-        messageSize.width += 2.; // Shouldn't be neccessary.
+-        messageSize.height += TEXTFIELD_MARGIN * 2;
++        messageSize.width = ceil(messageSize.width) + 5.; // (the field keeps two points free on each side)
++        messageSize.height = ceil(messageSize.height);
+ 
+         [_textField setFrameSize: messageSize];
+ 
+-        windowFrame.origin = [NSEvent mouseLocation];
+-        windowFrame.origin.x += 10.;
+-        windowFrame.origin.y += 10.;
+-        windowFrame.size = messageSize;
+-        windowFrame.size.height -= 1.; // Shouldn't be neccessary.
++        // Below the pointer, as on macOS, and wholly on the screen it is on.
++        NSPoint pointer = [NSEvent mouseLocation];
++        NSRect screen = [[NSScreen mainScreen] visibleFrame];
++        for (NSScreen *each in [NSScreen screens])
++            if (NSPointInRect(pointer, [each frame]))
++                screen = [each visibleFrame];
++        windowFrame.size = NSMakeSize(messageSize.width + 14., messageSize.height + 10.);
++        windowFrame.origin = NSMakePoint(pointer.x + 2., pointer.y - 20. - windowFrame.size.height);
++        if (windowFrame.origin.y < NSMinY(screen))
++            windowFrame.origin.y = pointer.y + 6.;
++        windowFrame.origin.x = MAX(NSMinX(screen), MIN(windowFrame.origin.x, NSMaxX(screen) - windowFrame.size.width));
+         [self setFrame: windowFrame display: YES];
+ 
+         _sizeAdjusted = YES;

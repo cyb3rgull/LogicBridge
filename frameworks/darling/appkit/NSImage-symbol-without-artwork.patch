@@ -1,0 +1,47 @@
+--- /tmp/NSImage.m.orig
++++ NSImage.m
+@@ -2538,8 +2538,23 @@
+                           description: (NSString *) description
+                         configuration: (NSImageSymbolConfiguration *) configuration
+ {
+-    if ([name length] == 0 || !NSImageSymbolHasGlyph(name))
++    if ([name length] == 0)
+         return nil;
++    // LogicBridge: an application built against macOS only asks for names SF Symbols has, and treats nil as "cannot
++    // happen" (Logic puts the image straight into a dictionary literal). Apple's artwork is not available here, so a
++    // name without substitute artwork gives a symbol image that draws nothing; each such name is reported once.
++    BOOL hasGlyph = NSImageSymbolHasGlyph(name);
++    if (!hasGlyph) {
++        static NSMutableSet *reported = nil;
++        @synchronized(self) {
++            if (reported == nil)
++                reported = [[NSMutableSet alloc] init];
++            if (![reported containsObject: name]) {
++                [reported addObject: name];
++                NSLog(@"LB_SYMBOL no substitute artwork for system symbol \"%@\"; it is drawn empty", name);
++            }
++        }
++    }
+ 
+     if (configuration == nil)
+         configuration = [NSImageSymbolConfiguration
+@@ -2554,7 +2569,8 @@
+             initWithSize: size
+                  flipped: NO
+           drawingHandler: ^BOOL(NSRect rect) {
+-              NSImageSymbolDrawGlyph(glyph, rect);
++              if (hasGlyph)
++                  NSImageSymbolDrawGlyph(glyph, rect);
+               return YES;
+           }];
+ 
+@@ -2563,7 +2579,8 @@
+ #else
+     // drawn once, at the size of the image
+     [image lockFocus];
+-    NSImageSymbolDrawGlyph(glyph, NSMakeRect(0, 0, size.width, size.height));
++    if (hasGlyph)
++        NSImageSymbolDrawGlyph(glyph, NSMakeRect(0, 0, size.width, size.height));
+     [image unlockFocus];
+ #endif /* __BLOCKS__ */
+     [image setTemplate: YES];

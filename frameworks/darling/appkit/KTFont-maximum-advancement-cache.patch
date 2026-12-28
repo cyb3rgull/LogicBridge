@@ -1,0 +1,32 @@
+--- a/KTFont.m
++++ CoreText/KTFont.m
+@@ -16,6 +16,7 @@
+ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
++#import <objc/runtime.h>
+ #import <CoreText/KTFont.h>
+ #import <Foundation/NSArray.h>
+ #import <Onyx2D/O2Exceptions.h>
+@@ -236,6 +237,21 @@
+ }
+ 
+ - (CGSize) maximumAdvancement {
++    // LogicBridge: remembered per font object; walking every glyph of a large font is slow and callers ask repeatedly.
++    static char cacheKey;
++    NSValue *cached = objc_getAssociatedObject(self, &cacheKey);
++    if (cached != nil) {
++        CGSize size;
++        [cached getValue: &size];
++        return size;
++    }
++    CGSize computed = [self _computeMaximumAdvancement];
++    objc_setAssociatedObject(self, &cacheKey, [NSValue valueWithBytes: &computed objCType: @encode(CGSize)],
++                             OBJC_ASSOCIATION_RETAIN);
++    return computed;
++}
++
++- (CGSize) _computeMaximumAdvancement {
+     enum { batchSize = 256 };
+     CGGlyph glyphs[batchSize];
+     CGSize advances[batchSize];

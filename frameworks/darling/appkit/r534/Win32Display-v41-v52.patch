@@ -1,0 +1,42 @@
+--- a/Win32Display.m
++++ b/Win32Display.m
+@@ -509,7 +509,10 @@
+     CGImageRef retained = CGImageRetain((CGImageRef) image);
+     CGImageRelease(_image);
+     _image = retained;
+-    [_parent lb_damageAll];
++    if (LBGpuCompositing())
++        [_parent lb_subWindowLayoutChanged]; // (drawn from its own textures: the backing store has not changed)
++    else
++        [_parent lb_damageAll];
+ }
+ // Only these parts (pixels of the image, y up) changed since the image was last given.
+ - (void) setSoftwareContents: (id) image damageRects: (const CGRect *) rects count: (int) count {
+@@ -1015,6 +1018,9 @@
+ 
+ // Pixels of the backing, y up.
+ - (void) lb_damagePixels: (CGRect) rect {
++    static int trace = -1;
++    if (trace < 0) trace = getenv("LB_TRACE_GPU_UPLOADS") != NULL;
++    if (trace) fprintf(stderr, "LB_GPU_DAMAGE %s %.0f,%.0f %.0fx%.0f\n", object_getClassName(_delegate), rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+     lbDamageAdd(&_damage, rect);
+ }
+ 
+@@ -1158,7 +1164,7 @@
+     if (_softSubWindows == NULL)
+         _softSubWindows = CFArrayCreateMutable(NULL, 0, NULL);
+     CFArrayAppendValue(_softSubWindows, sub);
+-    _damageAll = YES;
++    [self lb_subWindowLayoutChanged];
+     return sub;
+ }
+ 
+@@ -1173,7 +1179,7 @@
+             continue;
+         if (index != at) {
+             CFArrayExchangeValuesAtIndices(_softSubWindows, index, at);
+-            _damageAll = YES;
++            [self lb_subWindowLayoutChanged];
+         }
+         at++;
+     }

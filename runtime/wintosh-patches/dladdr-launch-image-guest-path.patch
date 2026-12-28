@@ -1,0 +1,15 @@
+--- a/platform/darling_windows_stdio.cpp
++++ b/platform/darling_windows_stdio.cpp
+@@ -10233,7 +10233,11 @@
+ 					std::prev(symbol)->name != nullptr;
+ 				if (has_symbol) symbol_name = std::prev(symbol)->name;
+ 				else symbol_name.clear();
+-				info->dli_fname = image_name.c_str();
++				// LogicBridge: launch images are named with their guest path, like the dynamically loaded ones
++				// above and _dyld_get_image_name. Code that builds paths from dli_fname (Logic 13 finds its own
++				// framework bundle this way) needs the POSIX form; a host path ended in the wrong bundle.
++				info->dli_fname = lb_objc4::Enabled() ?
++					DarlingStableGuestPath(Utf8Path(image.path.c_str()).wstring()) : image_name.c_str();
+ 				info->dli_fbase = const_cast<void*>(image.header);
+ 				info->dli_sname = symbol_name.empty() ? nullptr : symbol_name.c_str();
+ 				info->dli_saddr = symbol_name.empty() ? nullptr :

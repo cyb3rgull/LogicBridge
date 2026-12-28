@@ -1,0 +1,55 @@
+--- a/NSSwitch.m
++++ b/NSSwitch.m
+@@ -4,12 +4,22 @@
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSColor.h>
+ #import <AppKit/NSEvent.h>
++#import <AppKit/NSAppearance.h>
++#import <AppKit/NSGraphicsContext.h>
++#import <AppKit/NSGraphicsStyle.h>
+ #import <AppKit/NSWindow.h>
+ 
+ // The look of a regular switch (observed on macOS 26.7.3 for an application linked against the macOS 10.15 SDK, where it is 38 x 22
+ // points): a 38 x 21 track, the accent color when on and 10 percent black when off, with a white knob 2 points smaller than the track
+ // 1 point in from its end; everything at half opacity when disabled. The knob's shadow is not drawn.
+ static const CGFloat NSSwitchWidth = 38, NSSwitchTrackHeight = 21, NSSwitchIntrinsicHeight = 22;
++
++@interface NSView (LBStyle)
++- (NSGraphicsStyle *) graphicsStyle;
++@end
++@interface NSGraphicsStyle (LBWindow)
++- (BOOL) _lbFluent;
++@end
+ 
+ @implementation NSSwitch
+ 
+@@ -38,6 +48,29 @@
+     NSRect track = [self _trackRect];
+     BOOL on = _state != NSControlStateValueOff;
+     CGFloat alpha = [self isEnabled] ? 1 : 0.5;
++    // LogicBridge (R562): in the windows of the system, the switch of Windows 11: off is a line around a small grey knob.
++    if ([[self graphicsStyle] _lbFluent]) {
++        CGAffineTransform t = CGContextGetCTM([[NSGraphicsContext currentContext] graphicsPort]);
++        CGFloat scale = fabs(t.a) > 0 ? fabs(t.a) : 1, hair = MAX(1.0, floor(scale + 0.1)) / scale;
++        BOOL dark = [[[self effectiveAppearance] name] rangeOfString: @"Dark"].location != NSNotFound;
++        track.origin.x = round(track.origin.x * scale) / scale, track.origin.y = round((NSMidY(track) - 9.6) * scale) / scale;
++        track.size.width = round(track.size.width * scale) / scale, track.size.height = round(19.2 * scale) / scale;
++        CGFloat knob = round(12 * scale) / scale, edge = (NSHeight(track) - knob) / 2, radius = NSHeight(track) / 2;
++        if (on) {
++            [[[NSColor controlAccentColor] colorWithAlphaComponent: alpha] setFill];
++            [[NSBezierPath bezierPathWithRoundedRect: track xRadius: radius yRadius: radius] fill];
++        } else {
++            NSBezierPath *line = [NSBezierPath bezierPathWithRoundedRect: NSInsetRect(track, hair / 2, hair / 2) xRadius: radius - hair / 2 yRadius: radius - hair / 2];
++            [[NSColor colorWithCalibratedWhite: 0 alpha: (dark ? 0.12 : 0.02) * alpha] setFill];
++            [line fill];
++            [[NSColor colorWithCalibratedWhite: dark ? 1 : 0 alpha: 0.56 * alpha] setStroke];
++            [line setLineWidth: hair];
++            [line stroke];
++        }
++        [(on ? [NSColor colorWithCalibratedWhite: 1 alpha: alpha] : [NSColor colorWithCalibratedWhite: dark ? 1 : 0 alpha: (dark ? 0.78 : 0.6) * alpha]) setFill];
++        [[NSBezierPath bezierPathWithOvalInRect: NSMakeRect(on ? NSMaxX(track) - edge - knob : NSMinX(track) + edge, NSMinY(track) + edge, knob, knob)] fill];
++        return;
++    }
+     NSColor *fill = on ? [[NSColor controlAccentColor] colorUsingColorSpaceName: NSCalibratedRGBColorSpace]
+                        : [NSColor colorWithCalibratedWhite: 0 alpha: 0.1];
+     [[fill colorWithAlphaComponent: [fill alphaComponent] * alpha] setFill];

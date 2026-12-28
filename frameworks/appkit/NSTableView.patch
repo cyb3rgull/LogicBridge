@@ -1,0 +1,577 @@
+--- a/NSTableView.m
++++ b/NSTableView.m
+@@ -18,6 +18,7 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
++#import <objc/runtime.h>
+ #import "NSKeyValueBinding/NSKVOBinder.h"
+ #import "NSKeyValueBinding/NSMultipleValueBinder.h"
+ #import <AppKit/AppKit.h>
+@@ -54,6 +55,9 @@
+ // the intercell spacing is {3, 2}).
+ const CGFloat NSTableViewDefaultRowHeight = 17.0f;
+ 
++@interface NSView (LBResizesLive)
+++ (BOOL) _lbResizesLive;
++@end
+ @interface NSTableView (NSTableView_notifications)
+ 
+ - (BOOL) delegateShouldSelectTableColumn: (NSTableColumn *) tableColumn;
+@@ -106,6 +110,8 @@
+ @end
+ 
+ @interface NSTableView ()
++- (void) _autoresizeColumnsBy: (CGFloat) delta;
++- (BOOL) _leavesSelectionToRowView: (NSTableRowView *) rowView;
+ - (BOOL) _selectionIsEmphasized;
+ - (void) _finishEditingWithTextMovement: (NSInteger) textMovement;
+ - (void) _setSelectedRowIndexes: (NSIndexSet *) value announce: (BOOL) announce;
+@@ -118,6 +124,8 @@
+ - (id<NSPasteboardWriting>) _pasteboardWriterForRow: (NSInteger) row;
+ @end
+ 
++static const char placesCellPartsKey;
++
+ @implementation NSTableView
+ 
+ // Operated at once: the click that activates the window is delivered to it
+@@ -147,24 +155,17 @@
+ }
+ 
+ - (void) _establishBindingsWithDestinationIfUnbound: (id) destination {
+-    // this method is called after table column bindings have been established.
+-    // if the table view doesn't have any bindings at this point, it needs to
+-    // have its content, sortDescriptors and selectedIndexes bindings
+-    // established
+-    if ([[self _allUsedBinders] count] == 0) {
+-        [self bind: @"content"
+-                   toObject: destination
+-                withKeyPath: @"arrangedObjects"
+-                    options: nil];
+-        [self bind: @"sortDescriptors"
+-                   toObject: destination
+-                withKeyPath: @"sortDescriptors"
+-                    options: nil];
+-        [self bind: @"selectionIndexes"
+-                   toObject: destination
+-                withKeyPath: @"selectionIndexes"
+-                    options: nil];
+-    }
++    if (getenv("LB_TRACE_TABLES"))
++        fprintf(stderr, "LB_TABLE establish %p content %p sort %p selection %p\n", self, [self _binderForBinding: @"content"], [self _binderForBinding: @"sortDescriptors"], [self _binderForBinding: @"selectionIndexes"]);
++    // Called after column bindings have been established. A table without content of its own then follows the controller of its columns, also for the order and the
++    // selection unless it comes with a binding for these. (Logic's Plug-in Manager has its selection bound: the list stayed empty.)
++    if ([self _binderForBinding: @"content"] != nil)
++        return;
++    [self bind: @"content" toObject: destination withKeyPath: @"arrangedObjects" options: nil];
++    if ([self _binderForBinding: @"sortDescriptors"] == nil)
++        [self bind: @"sortDescriptors" toObject: destination withKeyPath: @"sortDescriptors" options: nil];
++    if ([self _binderForBinding: @"selectionIndexes"] == nil)
++        [self bind: @"selectionIndexes" toObject: destination withKeyPath: @"selectionIndexes" options: nil];
+ }
+ 
+ - (void) encodeWithCoder: (NSCoder *) coder {
+@@ -210,9 +211,13 @@
+         _backgroundColor =
+                 [[keyed decodeObjectForKey: @"NSBackgroundColor"] retain];
+         _gridColor = [[keyed decodeObjectForKey: @"NSGridColor"] retain];
++        if (_gridColor == nil) // LogicBridge (R566): newer nibs leave the usual colour out; the lines were black
++            _gridColor = [[NSColor gridColor] retain];
+         NS_EXTRA(NSTableView, self)->_rowHeightsCount = 0;
+         NS_EXTRA(NSTableView, self)->_rowHeights = NULL;
+         _standardRowHeight = [keyed decodeFloatForKey: @"NSRowHeight"];
++        if ([keyed containsValueForKey: @"NSTableViewRowSizeStyle"] && [keyed decodeIntegerForKey: @"NSTableViewRowSizeStyle"] != NSTableViewRowSizeStyleCustom)
++            objc_setAssociatedObject(self, &placesCellPartsKey, [NSNumber numberWithBool: YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+         NS_EXTRA(NSTableView, self)->_allowsColumnReordering = (flags & 0x80000000) ? YES : NO;
+         NS_EXTRA(NSTableView, self)->_allowsColumnResizing = (flags & 0x40000000) ? YES : NO;
+         if ([keyed containsValueForKey: @"NSColumnAutoresizingStyle"])
+@@ -671,8 +676,9 @@
+     return [column isHidden] ? 0. : [column width] + _intercellSpacing.width;
+ }
+ 
+-- (NSRect) rectOfRow: (NSInteger) row {
+-    NSRect rect = _bounds;
++// (a function of its own: the companion replaces the method by a quicker one for rows of one height, which outline views with heights of their own must not get)
++__attribute__((visibility("hidden"))) NSRect LBTableRectOfRow(NSTableView *self, NSInteger row) {
++    NSRect rect = self->_bounds;
+     NSInteger i, count;
+ 
+     if (row < 0 || row >= [self numberOfRows]) {
+@@ -682,15 +688,21 @@
+     rect.origin.x = 0.;
+     rect.origin.y = 0.;
+     for (i = 0; i < row; i++)
+-        rect.origin.y += rowHeightAtIndex(self, i) + _intercellSpacing.height;
+-
+-    rect.size.width = 0.;
+-    count = [_tableColumns count];
++        rect.origin.y += rowHeightAtIndex(self, i) + self->_intercellSpacing.height;
++
++    // A row takes the whole width of the table, also beside the last column. (Selection and row views ended there: the categories of Logic's icon picker.)
++    CGFloat columnsWidth = 0.;
++    count = [self->_tableColumns count];
+     for (i = 0; i < count; i++)
+-        rect.size.width += [self _spaceTakenByColumn: [_tableColumns objectAtIndex: i]];
+-    rect.size.height = rowHeightAtIndex(self, row) + _intercellSpacing.height;
++        columnsWidth += [self _spaceTakenByColumn: [self->_tableColumns objectAtIndex: i]];
++    rect.size.width = MAX(self->_bounds.size.width, columnsWidth);
++    rect.size.height = rowHeightAtIndex(self, row) + self->_intercellSpacing.height;
+ 
+     return rect;
++}
++
++- (NSRect) rectOfRow: (NSInteger) row {
++    return LBTableRectOfRow(self, row);
+ }
+ 
+ - (NSRect) rectOfColumn: (NSInteger) column {
+@@ -747,7 +759,7 @@
+ // Observed on macOS 26.7.3 (tests/appkit-tableview-rows-in-rect.m, spacing 0 and 3x2): zero-height rects inside a
+ // row, at a row edge or above the table give {0, 0}; rects left of 0 or from the row width on give {0, 0}.
+ // A row counts once the rect reaches 1 pt into it (macOS 26.1 probes p13, p15: 0.5 pt excludes, 1.0 pt includes).
+-- (NSRange) rowsInRect: (NSRect) rect {
++__attribute__((visibility("hidden"))) NSRange LBTableRowsInRect(NSTableView *self, NSRect rect) {
+     NSInteger numberOfRows = [self numberOfRows];
+     NSInteger i, first = -1, last = -1;
+     CGFloat top = 0., maxY = rect.origin.y + rect.size.height;
+@@ -757,7 +769,7 @@
+         return NSMakeRange(0, 0);
+ 
+     for (i = 0; i < numberOfRows; i++) {
+-        top += rowHeightAtIndex(self, i) + _intercellSpacing.height;
++        top += rowHeightAtIndex(self, i) + self->_intercellSpacing.height;
+         if (first < 0 && firstY < top)
+             first = i;
+         if (last < 0 && lastY < top)
+@@ -771,6 +783,10 @@
+     if (last < 0)
+         last = numberOfRows - 1;
+     return NSMakeRange(first, MAX(last - first + 1, 0));
++}
++
++- (NSRange) rowsInRect: (NSRect) rect {
++    return LBTableRowsInRect(self, rect);
+ }
+ 
+ // The columns that the rect touches, as one range: it starts at the first column that is not hidden and ends
+@@ -809,7 +825,7 @@
+     return NSMakeRange(first, last - first + 1);
+ }
+ 
+-- (NSInteger) rowAtPoint: (NSPoint) point {
++__attribute__((visibility("hidden"))) NSInteger LBTableRowAtPoint(NSTableView *self, NSPoint point) {
+     NSInteger numberOfRows;
+     NSInteger i;
+     CGFloat height;
+@@ -822,12 +838,16 @@
+     numberOfRows = [self numberOfRows];
+     height = 0.;
+     for (i = 0; i < numberOfRows; i++) {
+-        height += rowHeightAtIndex(self, i) + _intercellSpacing.height;
++        height += rowHeightAtIndex(self, i) + self->_intercellSpacing.height;
+         if (point.y < height)
+             return i;
+     }
+ 
+     return -1;
++}
++
++- (NSInteger) rowAtPoint: (NSPoint) point {
++    return LBTableRowAtPoint(self, point);
+ }
+ 
+ - (NSInteger) columnAtPoint: (NSPoint) point {
+@@ -842,7 +862,7 @@
+ }
+ 
+ // The rectangle of the column and row, including the intercell spacing.
+-- (NSRect) _spacedFrameOfCellAtColumn: (NSInteger) column row: (NSInteger) row {
++__attribute__((visibility("hidden"))) NSRect LBTableSpacedFrame(NSTableView *self, NSInteger column, NSInteger row) {
+     NSRect frame;
+     NSInteger i;
+ 
+@@ -854,21 +874,25 @@
+     // height). Observed on macOS 26.1 (arm64): probe 657.R "hidden=2 ... column 2 -> HIDDEN ;
+     // frameOfCellAtColumn:row:1={{0,0},{0,0}} ; frameOfCellAtColumn:row:0={{0,0},{0,0}}" while the shown
+     // cells of the same table gave "row:1={{16,29},{50,24}}".
+-    if ([[_tableColumns objectAtIndex: column] isHidden])
++    if ([[self->_tableColumns objectAtIndex: column] isHidden])
+         return NSZeroRect;
+ 
+     frame.origin.x = 0.;
+     for (i = 0; i < column; i++)
+-        frame.origin.x += [self _spaceTakenByColumn: [_tableColumns objectAtIndex: i]];
++        frame.origin.x += [self _spaceTakenByColumn: [self->_tableColumns objectAtIndex: i]];
+ 
+     frame.origin.y = 0.;
+     for (i = 0; i < row; i++)
+-        frame.origin.y += rowHeightAtIndex(self, i) + _intercellSpacing.height;
+-
+-    frame.size.width = [self _spaceTakenByColumn: [_tableColumns objectAtIndex: column]];
+-    frame.size.height = rowHeightAtIndex(self, row) + _intercellSpacing.height;
++        frame.origin.y += rowHeightAtIndex(self, i) + self->_intercellSpacing.height;
++
++    frame.size.width = [self _spaceTakenByColumn: [self->_tableColumns objectAtIndex: column]];
++    frame.size.height = rowHeightAtIndex(self, row) + self->_intercellSpacing.height;
+ 
+     return frame;
++}
++
++- (NSRect) _spacedFrameOfCellAtColumn: (NSInteger) column row: (NSInteger) row {
++    return LBTableSpacedFrame(self, column, row);
+ }
+ 
+ // What the cells draw and edit in: the rectangle of the column and row with the spacing, which is how the
+@@ -1600,7 +1624,8 @@
+ }
+ 
+ - (CGFloat) _delegateHeightOfRow: (NSInteger) row {
+-    return [_delegate tableView: self heightOfRow: row];
++    CGFloat height = [_delegate tableView: self heightOfRow: row];
++    return height < 0 ? [self _effectiveRowHeight] : height;   // (less than nothing: as high as the others)
+ }
+ 
+ // This also resizes the row heights cache size as appropriate.
+@@ -1703,7 +1728,7 @@
+         [self _finishEditingWithTextMovement: NSIllegalTextMovement];
+ 
+     if (numberOfRows > 0) {
+-        size.width = [self rectOfRow: 0].size.width;
++        size.width = [self _displayWidthOfColumns];
+     }
+     // The height of the rows, as -rectOfColumn: gives it for a shown column; not read from the rectangle of
+     // column 0, which is NSZeroRect when that column is hidden.
+@@ -1756,6 +1781,9 @@
+ - (void) reloadData {
+     [self _recycleAllCellViews];
+     [self noteNumberOfRowsChanged];
++    if (getenv("LB_TRACE_TABLES"))
++        fprintf(stderr, "LB_TABLE %p %s rows %ld of %ld content %s source %s delegate %s\n", self, object_getClassName(self), (long) [self numberOfRows], (long) [[self _binderForBinding: @"content"] numberOfRows],
++                object_getClassName([self _binderForBinding: @"content"]), object_getClassName(_dataSource), object_getClassName(_delegate));
+     [self setNeedsDisplay: YES];
+     [_headerView setNeedsDisplay: YES];
+ }
+@@ -1911,7 +1939,9 @@
+         NSRect colRect = [self rectOfColumn: column];
+         for (row = 0; row < numberOfRows; ++row) {
+             if ([self isColumnSelected: column] || [self isRowSelected: row]) {
+-                if (!(row == _editedRow && column == _editedColumn)) {
++                if (!(row == _editedRow && column == _editedColumn) &&
++                    ([self isColumnSelected: column] ||
++                     ![self _leavesSelectionToRowView: [NS_EXTRA(NSTableView, self)->_rowViews objectForKey: [NSNumber numberWithInteger: row]]])) {
+                     NSRect cellHighlight = NSIntersectionRect(colRect, [self rectOfRow: row]);
+                     if (!NSIsEmptyRect(cellHighlight) && NSIntersectsRect(cellHighlight, rect))
+                         [self drawHighlightedSelectionForColumn: column
+@@ -1921,6 +1951,20 @@
+             }
+         }
+     }
++
++    // The highlight of a row goes on beside the last column
++    CGFloat columnsWidth = [self _displayWidthOfColumns];
++    for (row = 0; row < numberOfRows && columnsWidth < _bounds.size.width; ++row)
++        if ([self isRowSelected: row] &&
++            ![self _leavesSelectionToRowView: [NS_EXTRA(NSTableView, self)->_rowViews objectForKey: [NSNumber numberWithInteger: row]]]) {
++            NSRect beside = [self rectOfRow: row];
++            beside.origin.x = columnsWidth;
++            beside.size.width -= columnsWidth;
++            if (NSIntersectsRect(beside, rect)) {
++                [[self _selectionHighlightColor] setFill];
++                NSRectFill(beside);
++            }
++        }
+ }
+ 
+ // A selected row keeps the normal text colour while its highlight is the grey, secondary one
+@@ -1981,6 +2025,17 @@
+     }
+ }
+ 
++// A row view that overrides -drawSelectionInRect: (or draws everything itself) draws the selection of its row.
++- (BOOL) _leavesSelectionToRowView: (NSTableRowView *) rowView {
++    if (rowView == nil)
++        return NO;
++    SEL selectors[2] = {@selector(drawSelectionInRect:), @selector(drawRect:)};
++    for (int i = 0; i < 2; i++)
++        if ([rowView methodForSelector: selectors[i]] != [NSTableRowView instanceMethodForSelector: selectors[i]])
++            return YES;
++    return NO;
++}
++
+ - (void) drawRow: (NSInteger) row clipRect: (NSRect) clipRect {
+     if ([self _delegateMakesCellViews]) {
+         NSRange visibleColumns = [self columnsInRect: clipRect];
+@@ -1989,7 +2044,8 @@
+         [self _viewWillDrawViewsOfRow: row];
+ 
+         if ([self isRowSelected: row] &&
+-            [self selectionHighlightStyle] != NSTableViewSelectionHighlightStyleNone) {
++            [self selectionHighlightStyle] != NSTableViewSelectionHighlightStyleNone &&
++            ![self _leavesSelectionToRowView: [NS_EXTRA(NSTableView, self)->_rowViews objectForKey: [NSNumber numberWithInteger: row]]]) {
+             [[self _selectionHighlightColor] setFill];
+             NSRectFill([self rectOfRow: row]);
+         }
+@@ -2111,8 +2167,10 @@
+ 
+         // The stripes carry on below the last row at the height of a row, the colors
+         // continuing in sequence with the rows
+-        CGFloat pitch = numberOfRows > 0 ? [self rectOfRow: 0].size.height
+-                                         : [self _effectiveRowHeight] + _intercellSpacing.height;
++        // LogicBridge: at the height of the table's rowHeight, not that of row 0, which a delegate with rows of several
++        // heights can make a point high (Logic's browser: the empty part of the list then took hundreds of stripes, half
++        // a second). [INFERRED: with rows of one height both are the same; the first row says nothing about empty ones.]
++        CGFloat pitch = [self _effectiveRowHeight] + _intercellSpacing.height;
+         if (pitch > 0.) {
+             CGFloat y = numberOfRows > 0 ? NSMaxY([self rectOfRow: numberOfRows - 1]) : 0.;
+             NSInteger index = numberOfRows;
+@@ -2146,8 +2204,16 @@
+         NSTableViewSolidVerticalGridLineMask) {
+         NSRange rangeOfColumns = [self columnsInRect: clipRect];
+         n = rangeOfColumns.location + rangeOfColumns.length;
++        NSInteger lastShown = (NSInteger) [_tableColumns count] - 1;
++        while (lastShown > 0 && [[_tableColumns objectAtIndex: lastShown] isHidden])
++            lastShown--;
+         for (i = rangeOfColumns.location; i < n; i++) {
+             if ([[_tableColumns objectAtIndex: i] isHidden])
++                continue;
++
++            // LogicBridge (R566): between the columns of a table made of views, none behind the last one (Logic's download list has
++            // vertical lines on, one column and free room behind it: a line stood in the middle of nowhere).
++            if (i == lastShown && [self _delegateMakesCellViews])
+                 continue;
+ 
+             NSRect columnRect = [self rectOfColumn: i];
+@@ -2208,12 +2274,24 @@
+     return shown;
+ }
+ 
++// Those that change with the table (NSTableColumnAutoresizingMask).
++- (NSArray *) _lbAutoresizedColumns {
++    NSMutableArray *columns = [NSMutableArray array];
++    for (NSTableColumn *column in [self _shownTableColumns])
++        if ([column resizingMask] & NSTableColumnAutoresizingMask) [columns addObject: column];
++    return columns;
++}
++
+ // Moves the width the columns miss (or exceed) relative to the clip view onto
+ // the columns the autoresizing style names. Columns stop at their minimum and
+ // maximum widths, and what a column cannot absorb passes to the next one.
+ - (void) _autoresizeColumnsToFitClipView {
++    [self _autoresizeColumnsBy: [[self superview] bounds].size.width - [self _displayWidthOfColumns]];
++}
++
++- (void) _autoresizeColumnsBy: (CGFloat) delta {
+     NSTableViewColumnAutoresizingStyle style = NS_EXTRA(NSTableView, self)->_columnAutoresizingStyle;
+-    NSArray *shown = [self _shownTableColumns];
++    NSArray *shown = [self _lbAutoresizedColumns];
+     NSInteger count = [shown count];
+ 
+     if (count == 0 || ![[self superview] isKindOfClass: [NSClipView class]])
+@@ -2223,15 +2301,10 @@
+     case NSTableViewNoColumnAutoresizing:
+         return;
+ 
+-    case NSTableViewLastColumnOnlyAutoresizingStyle:
+-        [self sizeLastColumnToFit];
+-        return;
+-
+     default:
+         break;
+     }
+ 
+-    CGFloat delta = [[self superview] bounds].size.width - [self _displayWidthOfColumns];
+     NSInteger i;
+ 
+     if (style == NSTableViewUniformColumnAutoresizingStyle) {
+@@ -2241,7 +2314,8 @@
+         // style from the first towards the last, and the first-column style
+         // touches the first column only.
+         BOOL fromLast = style == NSTableViewSequentialColumnAutoresizingStyle;
+-        NSInteger visits = style == NSTableViewFirstColumnOnlyAutoresizingStyle ? 1 : count;
++        fromLast |= style == NSTableViewLastColumnOnlyAutoresizingStyle;
++        NSInteger visits = style == NSTableViewFirstColumnOnlyAutoresizingStyle || style == NSTableViewLastColumnOnlyAutoresizingStyle ? 1 : count;
+ 
+         for (i = 0; i < visits && fabs(delta) >= 0.5; ++i) {
+             NSTableColumn *column = [shown objectAtIndex: fromLast ? count - 1 - i : i];
+@@ -2269,7 +2343,7 @@
+ // 71 81 91 101 109; 53 narrower: 39 49 59 69 81.
+ // Test: tests/appkit-table-column-autoresizing.m
+ - (void) _resizeColumnsUniformlyBy: (CGFloat) delta {
+-    NSMutableArray *columns = [[[self _shownTableColumns] mutableCopy] autorelease];
++    NSMutableArray *columns = [[[self _lbAutoresizedColumns] mutableCopy] autorelease];
+ 
+     while ([columns count] > 0 && fabs(delta) >= 1) {
+         CGFloat sign = delta > 0 ? 1 : -1;
+@@ -2315,6 +2389,13 @@
+ // extra margins; we follow 10.14.
+ // Test: appkit-table-default-metrics.m (test_quirk_autoresizing_with_space_left)
+ // and appkit-table-column-regrow.m
++// Whether a column may take part when the table changes its width by itself.
++- (BOOL) _lbColumnsGrow {
++    for (NSTableColumn *column in [self _shownTableColumns])
++        if ([column resizingMask] & NSTableColumnAutoresizingMask) return YES;
++    return NO;
++}
++
+ - (void) resizeWithOldSuperviewSize: (NSSize) oldSize {
+     NSSize size = [self frame].size;
+     CGFloat newWidth = [[self superview] bounds].size.width;
+@@ -2328,11 +2409,36 @@
+         [self setFrameSize: size];
+     }
+ 
++    // LogicBridge (R565), as macOS 26: columns that left room at the old width grow with the clip view and keep that room (Logic's Control Surface Setup
++    // has its names in 94 of 221 points and shows them in a table twice as wide). What they get depends only on the width, so that an edge dragged to
++    // and fro ends where it began: from the width at which the room was seen upwards all that is more, below it the columns stay as long as they fit.
++    static char kRoom;
++    struct { double width, columns, last; } room = {0, 0, 0};
++    NSData *kept = objc_getAssociatedObject(self, &kRoom);
++    if (kept != nil) [kept getBytes: &room length: sizeof room];
++    BOOL grows = kept != nil && fabs(room.last - columnsWidth) <= 0.5;   // (else someone gave them other widths)
++    if (!grows && !filled && !overflowsOld && oldSize.width > columnsWidth + 0.5 && [self _lbColumnsGrow]) {
++        room.width = oldSize.width; room.columns = columnsWidth;
++        grows = YES;
++    }
++    if (grows) {
++        CGFloat wanted = newWidth >= room.width ? room.columns + newWidth - room.width : MIN(room.columns, room.width - room.columns < 24 ? newWidth - (room.width - room.columns) : newWidth);
++        if (fabs(wanted - columnsWidth) >= 0.5) [self _autoresizeColumnsBy: wanted - columnsWidth];
++        room.last = [self _displayWidthOfColumns];
++        objc_setAssociatedObject(self, &kRoom, [objc_getClass("NSData") dataWithBytes: &room length: sizeof room], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        [self tile];
++        return;
++    }
++    if (kept != nil) objc_setAssociatedObject(self, &kRoom, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++
+     if ((newWidth < oldSize.width && overflowsNew && !overflowsOld) ||
+         (newWidth > oldSize.width && (filled || (overflowsOld && !overflowsNew)))) {
+         [self _autoresizeColumnsToFitClipView];
+         NS_EXTRA(NSTableView, self)->_columnsFitClip = YES;
+-    }
++    } else if (newWidth < oldSize.width && overflowsNew && columnsWidth < oldSize.width + 24)
++        // LogicBridge: columns that filled the clip view but for their margins shrink with it (macOS 26 keeps the margins): the archive of Logic's key commands
++        // has 989 points of columns, spacing included, in 983.
++        [self _autoresizeColumnsBy: newWidth - oldSize.width];
+     [self tile];
+ }
+ 
+@@ -2545,10 +2651,15 @@
+     [self drawBackgroundInClipRect: clipRect];
+ 
+     if (numberOfRows > 0) {
+-        [self highlightSelectionInClipRect: clipRect];
+-
+         // Integral: rowsInRect: skips a sliver under 1 pt, which painting must still cover
+         visibleRows = [self rowsInRect: NSIntegralRect(clipRect)];
++        // Whether a row view draws its selection itself is known when it is there.
++        if (viewBased)
++            for (drawThisRow = visibleRows.location; drawThisRow < NSMaxRange(visibleRows) && drawThisRow < numberOfRows; drawThisRow++)
++                if ([self isRowSelected: drawThisRow])
++                    [self _rowViewForRow: drawThisRow make: YES];
++        [self highlightSelectionInClipRect: clipRect];
++
+         if (visibleRows.length > 0) {
+             drawThisRow = visibleRows.location;
+ 
+@@ -2759,14 +2870,21 @@
+                         [self dataSourceObjectValueForTableColumn:
+                                         clickedColumnObject
+                                                               row: NS_EXTRA(NSTableView, self)->_clickedRow]];
++        // LogicBridge (R548): with the values its bindings show, as in preparedCellAtColumn:row:. A check box of a bound column (Hide and Ignore in
++        // Logic's Plug-in Manager) always began with off, so a click could only ever switch it on.
++        [clickedColumnObject prepareCell: clickedCell inRow: NS_EXTRA(NSTableView, self)->_clickedRow];
++        id shown = [[(id) [clickedCell objectValue] retain] autorelease];
+ 
+         if ([clickedCell trackMouse: event
+                              inRect: [self frameOfCellAtColumn: NS_EXTRA(NSTableView, self)->_clickedColumn
+                                                            row: NS_EXTRA(NSTableView, self)->_clickedRow]
+                              ofView: self
+                        untilMouseUp: YES]) {
+-            if ([clickedCell isKindOfClass: [NSButtonCell class]])
++            if ([clickedCell isKindOfClass: [NSButtonCell class]]) {
++                if (![clickedCell isKindOfClass: [NSPopUpButtonCell class]])
++                    [clickedCell setObjectValue: shown]; // (one cell draws all rows: the last one drawn meanwhile left its value in it)
+                 [clickedCell setNextState];
++            }
+             id value = nil;
+             if ([clickedCell isKindOfClass: [NSPopUpButtonCell class]]) {
+                 value = [NSNumber
+@@ -3046,6 +3164,32 @@
+ - (void) sizeToFit {
+     if ([[self superview] isKindOfClass: [NSClipView class]])
+         [self _resizeColumnsUniformlyBy: [[self superview] bounds].size.width - [self _displayWidthOfColumns]];
++    // R555: at every step of a divider only the width is another one; the rows are asked for (and measured) again once it rests.
++    if ([NSView _lbResizesLive] && [[self superview] isKindOfClass: [NSClipView class]] && NS_EXTRA(NSTableView, self)->_numberOfRows >= 0) {
++        NSSize size = [self frame].size, clip = [[self superview] bounds].size, header = [_headerView frame].size;
++        size.width = MAX([self _displayWidthOfColumns], clip.width);
++        size.height = MAX(size.height, clip.height);
++        [self setFrameSize: size];
++        // (The rows get ahead of the edge once, so that they need no other size at every step; the clip view cuts them off.)
++        NSDictionary *rowViews = NS_EXTRA(NSTableView, self)->_rowViews;
++        for (NSNumber *key in [rowViews allKeys]) {
++            NSTableRowView *rowView = [rowViews objectForKey: key];
++            NSRect frame = [rowView frame];
++            if (frame.size.width < size.width) {
++                frame.size.width = size.width + 256;
++                [rowView setFrame: frame];
++            }
++        }
++        header.width = size.width;
++        [_headerView setFrameSize: header];
++        [[self class] cancelPreviousPerformRequestsWithTarget: self selector: @selector(_lbTileOnceResized) object: nil];
++        [self performSelector: @selector(_lbTileOnceResized) withObject: nil afterDelay: 0.2 inModes: [NSArray arrayWithObject: NSRunLoopCommonModes]];
++        return;
++    }
++    [self tile];
++}
++
++- (void) _lbTileOnceResized {
+     [self tile];
+ }
+ 
+@@ -3712,7 +3856,9 @@
+     NSRect frame = [self rectOfRow: row];
+ 
+     if (rowView != nil) {
+-        if (!NSEqualRects([rowView frame], frame))
++        // (R555: one that is ahead of an edge that is being dragged stays as it is, see -sizeToFit.)
++        NSRect present = [rowView frame];
++        if (!NSEqualRects(present, frame) && !([NSView _lbResizesLive] && NSEqualPoints(present.origin, frame.origin) && present.size.height == frame.size.height && present.size.width > frame.size.width))
+             [rowView setFrame: frame];
+         if ([rowView superview] != self)
+             [self addSubview: rowView];
+@@ -3776,6 +3922,18 @@
+ 
+ // The view shown at a cell. It is asked of the delegate once, when the cell
+ // becomes visible or is reloaded, and kept in the table until then.
++// A table whose row size style is not "custom" places the image and the text of its cell views itself: in the middle of the row (NSTableCellView.h:
++// "automatically"; the side bar of Logic's project chooser, whose rows are higher than the cell view they were drawn with).
++static void centerCellPart(NSView *cell, NSView *part) {
++    if (part == nil || [part superview] != cell || ![part translatesAutoresizingMaskIntoConstraints])
++        return;
++    NSRect frame = [part frame];
++    CGFloat y = floor((NSHeight([cell bounds]) - NSHeight(frame)) / 2);
++
++    if (y > 0 && y != NSMinY(frame))
++        [part setFrameOrigin: NSMakePoint(NSMinX(frame), y)];
++}
++
+ - (NSView *) _cellViewAtColumn: (NSInteger) column row: (NSInteger) row make: (BOOL) make {
+     BOOL group = [self _isGroupRow: row];
+     NSNumber *key = CellViewKey(row, column, group);
+@@ -3812,8 +3970,14 @@
+             frame.origin.x -= NSMinX(rowRect);
+             frame.origin.y -= NSMinY(rowRect);
+         }
+-        if (!NSEqualRects([view frame], frame))
++        BOOL placed = !NSEqualRects([view frame], frame);
++
++        if (placed)
+             [view setFrame: frame];
++        if ((placed || madeView) && objc_getAssociatedObject(self, &placesCellPartsKey) != nil && [view isKindOfClass: objc_getClass("NSTableCellView")]) {
++            centerCellPart(view, [(NSTableCellView *) view imageView]);
++            centerCellPart(view, [(NSTableCellView *) view textField]);
++        }
+         if (madeView) {
+             [NS_EXTRA(NSTableView, self)->_cellViews setObject: view forKey: key];
+             markSubtreeNeedsDisplay(view);

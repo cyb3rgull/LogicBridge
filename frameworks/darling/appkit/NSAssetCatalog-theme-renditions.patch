@@ -1,0 +1,86 @@
+--- a/NSAssetCatalog.m
++++ NSAssetCatalog.m
+@@ -1306,6 +1306,83 @@
+     [super dealloc];
+ }
+ 
++// LogicBridge: appearance catalogs (an application's own NSAppearance, e.g. Logic's MALogicAppearance.car). Their
++// renditions are not named: a control is drawn from the rendition whose key has the control's element and part
++// (CoreUI's numbering) and its size, state, value and so on. Every theme rendition of such a file is a link into a
++// packed atlas; -_linkedBitmap:format:scale: cuts it out.
+++ (NSAssetCatalog *) _catalogAtPath: (NSString *) path {
++    static NSMutableDictionary *catalogs = nil;
++    if (path == nil)
++        return nil;
++    @synchronized([NSAssetCatalog class]) {
++        if (catalogs == nil)
++            catalogs = [[NSMutableDictionary alloc] init];
++        NSAssetCatalog *catalog = [catalogs objectForKey: path];
++        if (catalog == nil) {
++            NSData *data = [NSData dataWithContentsOfFile: path options: NSDataReadingMappedIfSafe error: NULL];
++            catalog = [[[self alloc] initWithData: data ? data : [NSData data]] autorelease];
++            [catalogs setObject: catalog forKey: path];
++        }
++        return catalog;
++    }
++}
++
++// The theme rendition with exactly these key values (layer 0), or nil. The dictionary holds "rep" (the bitmap, its
++// size in points), "layout" (CoreUI's layout number of the artwork: 10-12 one part, 20-25 three parts, 30-34 nine
++// parts), "slices" (NSValue rects in pixels of the bitmap, origin at its bottom left) and, when the file gives them,
++// "inset" (NSValue rect: left, bottom, right and top margin in pixels around the control's body).
++- (NSDictionary *) _themeRenditionWithElement: (unsigned) element part: (unsigned) part size: (unsigned) size
++                                    direction: (unsigned) direction value: (unsigned) value dimension1: (unsigned) dimension1
++                                        state: (unsigned) state presentationState: (unsigned) presentationState
++                                        scale: (unsigned) scale {
++    [self _indexImages];
++    KeyFormat format;
++    if (![self _keyFormat: &format])
++        return nil;
++    NSString *cacheKey = [NSString stringWithFormat: @"theme %u %u %u %u %u %u %u %u %u", element, part, size, direction, value,
++                                                     dimension1, state, presentationState, scale];
++    id cached = [_packedImages objectForKey: cacheKey];
++    if (cached != nil)
++        return [cached isKindOfClass: [NSDictionary class]] ? cached : nil;
++    NSDictionary *result = nil;
++    for (NSAssetCatalogRendition *candidate in [_renditions objectForKey: [NSNumber numberWithUnsignedShort: 0]]) {
++        Span key = candidate->key, value_ = candidate->value;
++        if (le16(value_.bytes + 36) != RenditionLayoutInternalLink)
++            continue;
++        if (keyAttribute(&format, key, 1) != element || keyAttribute(&format, key, 2) != part ||
++            keyAttribute(&format, key, 3) != size || keyAttribute(&format, key, 4) != direction ||
++            keyAttribute(&format, key, 6) != value || keyAttribute(&format, key, 8) != dimension1 ||
++            keyAttribute(&format, key, 10) != state || keyAttribute(&format, key, 14) != presentationState ||
++            keyAttribute(&format, key, 11) != 0 || keyAttribute(&format, key, AttributeScale) != scale)
++            continue;
++        NSBitmapImageRep *rep = [self _linkedBitmap: value_ format: &format scale: scale > 0 ? scale : 1];
++        if (rep == nil)
++            continue;
++        NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject: rep forKey: @"rep"];
++        Span link, slices, metrics;
++        if (renditionTLV(value_, TLVInternalLink, &link) && link.length >= 26)
++            [info setObject: [NSNumber numberWithUnsignedShort: le16(link.bytes + 24)] forKey: @"layout"];
++        if (renditionTLV(value_, 1001, &slices) && slices.length >= 4) {
++            uint32_t count = le32(slices.bytes);
++            NSMutableArray *rects = [NSMutableArray array];
++            for (uint32_t i = 0; i < count && 4 + (size_t) (i + 1) * 16 <= slices.length; i++) {
++                const uint8_t *q = slices.bytes + 4 + i * 16;
++                [rects addObject: [NSValue valueWithRect: NSMakeRect(le32(q), le32(q + 4), le32(q + 8), le32(q + 12))]];
++            }
++            [info setObject: rects forKey: @"slices"];
++        }
++        if (renditionTLV(value_, 1003, &metrics) && metrics.length >= 28 && le32(metrics.bytes) >= 1) {
++            const uint8_t *q = metrics.bytes + 4;
++            // left/bottom margin, right/top margin, then the size of the body
++            [info setObject: [NSValue valueWithRect: NSMakeRect(le32(q), le32(q + 4), le32(q + 8), le32(q + 12))] forKey: @"inset"];
++        }
++        result = info;
++        break;
++    }
++    [_packedImages setObject: result != nil ? (id) result : (id) [NSNull null] forKey: cacheKey];
++    return result;
++}
++
+ + (NSAssetCatalog *) catalogForBundle: (NSBundle *) bundle {
+     static NSMutableDictionary *catalogs = nil;
+     NSString *path = [(bundle ? bundle : [NSBundle mainBundle]) pathForResource: @"Assets" ofType: @"car"];

@@ -1,0 +1,55 @@
+--- a/NSEntityDescription.m
++++ b/darling-cocotron/CoreData/NSEntityDescription.m
+@@ -220,6 +220,7 @@
+ 
+     _className = [[coder decodeObjectForKey: @"NSClassNameForEntity"] retain];
+     _name = [[coder decodeObjectForKey: @"NSEntityName"] retain];
++    _isAbstract = [coder decodeBoolForKey: @"NSIsAbstract"];
+     _model = [coder decodeObjectForKey: @"NSManagedObjectModel"];
+     _properties = [[coder decodeObjectForKey: @"NSProperties"] mutableCopy];
+     _subentities = [[coder decodeObjectForKey: @"NSSubentities"] retain];
+@@ -325,8 +326,18 @@
+     return _className;
+ }
+ 
++// LogicBridge: an entity's properties include those it inherits from its superentities, as on macOS; a compiled
++// model stores each property only with the entity that declares it.
++- (NSDictionary *) _allPropertiesByName {
++    if (_superentity == nil)
++        return _properties;
++    NSMutableDictionary *all = [NSMutableDictionary dictionaryWithDictionary: [_superentity _allPropertiesByName]];
++    [all addEntriesFromDictionary: _properties];
++    return all;
++}
++
+ - (NSArray *) properties {
+-    return [_properties allValues];
++    return [[self _allPropertiesByName] allValues];
+ }
+ 
+ - (NSArray *) subentities {
+@@ -468,7 +479,7 @@
+ - (NSDictionary *) attributesByName {
+     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+ 
+-    for (NSPropertyDescription *check in [_properties allValues]) {
++    for (NSPropertyDescription *check in [[self _allPropertiesByName] allValues]) {
+         if ([check isKindOfClass: [NSAttributeDescription class]]) {
+             [result setObject: check forKey: [check name]];
+         }
+@@ -478,13 +489,13 @@
+ }
+ 
+ - (NSDictionary *) propertiesByName {
+-    return _properties;
++    return [self _allPropertiesByName];
+ }
+ 
+ - (NSDictionary *) relationshipsByName {
+     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+ 
+-    for (NSPropertyDescription *check in [_properties allValues]) {
++    for (NSPropertyDescription *check in [[self _allPropertiesByName] allValues]) {
+         if ([check isKindOfClass: [NSRelationshipDescription class]])
+             [result setObject: check forKey: [check name]];
+     }

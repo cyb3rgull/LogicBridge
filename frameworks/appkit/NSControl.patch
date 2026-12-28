@@ -1,0 +1,272 @@
+--- a/NSControl.m
++++ b/NSControl.m
+@@ -17,8 +17,10 @@
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ 
++#import <AppKit/NSGestureRecognizer.h>
+ #import "NSViewLayoutInternal.h"
+ #import <AppKit/NSApplication.h>
++#import <AppKit/NSButton.h>
+ #import <AppKit/NSButtonCell.h>
+ #import <AppKit/NSCell.h>
+ #import <AppKit/NSColor.h>
+@@ -38,6 +40,9 @@
+ #import <AppKit/NSKeyValueBinding.h>
+ #import "NSKeyValueBinding/NSObject+BindingSupport.h"
+ #import "NSKeyValueBinding/NSTargetBinder.h"
++#import "NSKeyValueBinding/NSKVOBinder.h"
++#import <AppKit/NSObjectController.h>
++#import <AppKit/NSTextField.h>
+ #import <objc/runtime.h>
+ #include <dlfcn.h>
+ 
+@@ -55,6 +60,16 @@
+         @"NSControlWillBeginContinuousTrackingNotification";
+ const NSNotificationName NSControlDidEndContinuousTrackingNotification =
+         @"NSControlDidEndContinuousTrackingNotification";
++
++@interface NSCell (LBButtonActionMask)
++- (NSInteger) _lbEffectiveSendActionMask;
++@end
++
++@interface NSButtonCell (LBButtonActionMask)
++- (BOOL) _lbTrackButtonMouse: (NSEvent *) event inRect: (NSRect) frame
++                       ofView: (NSView *) view mask: (NSInteger) mask
++                  appliesMask: (BOOL) appliesMask;
++@end
+ 
+ @implementation NSControl
+ 
+@@ -78,6 +93,20 @@
+ NS_EXTRA_SYNTHESIZE_ASSIGN(NSControl, allowsLogicalLayoutDirection, _allowsLogicalLayoutDirection, BOOL, allowsLogicalLayoutDirection, setAllowsLogicalLayoutDirection:)
+ 
+ static NSMutableDictionary *cellClassDictionary = nil;
++
++// A cell-less control owns its enabled state independently of any attached cell.
++// Store only the disabled marker, preserving the existing NSControl object ABI.
++static char celllessDisabledKey;
++
++static BOOL celllessControlEnabled(NSControl *control) {
++    return objc_getAssociatedObject(control, &celllessDisabledKey) == nil;
++}
++
++static void setCelllessControlEnabled(NSControl *control, BOOL enabled) {
++    // The control itself serves only as a non-owning presence marker.
++    objc_setAssociatedObject(control, &celllessDisabledKey, enabled ? nil : control,
++                             OBJC_ASSOCIATION_ASSIGN);
++}
+ 
+ + (void) initialize {
+     if (cellClassDictionary == nil)
+@@ -135,6 +164,12 @@
+ 
+     if (coder.allowsKeyedCoding) {
+         [coder encodeObject: _cell forKey: @"NSCell"];
++        if (_cell == nil)
++            [coder encodeBool: celllessControlEnabled(self) forKey: @"NSEnabled"];
++        else if (!celllessControlEnabled(self))
++            // Preserve a dormant independent disabled state without modifying
++            // the archived cell's own effective enabled value.
++            [coder encodeBool: YES forKey: @"LogicBridge.NSControl.CelllessDisabled"];
+         [coder encodeInteger: _aux.tag forKey: @"NSTag"];
+         [coder encodeObject: _aux.target forKey: @"NSControlTarget"];
+         if (_aux.action != NULL) {
+@@ -161,6 +196,10 @@
+     if ([coder allowsKeyedCoding]) {
+         NSKeyedUnarchiver *keyed = (NSKeyedUnarchiver *) coder;
+         [self setCell: [self _decodeCellWithKeyedCoder: keyed]];
++        if (_cell == nil && [keyed containsValueForKey: @"NSEnabled"])
++            setCelllessControlEnabled(self, [keyed decodeBoolForKey: @"NSEnabled"]);
++        else if (_cell != nil && [keyed containsValueForKey: @"LogicBridge.NSControl.CelllessDisabled"])
++            setCelllessControlEnabled(self, ![keyed decodeBoolForKey: @"LogicBridge.NSControl.CelllessDisabled"]);
+ 
+         [_aux setTag: [keyed decodeIntegerForKey: @"NSTag"]];
+ 
+@@ -304,7 +343,7 @@
+ }
+ 
+ - (BOOL) isEnabled {
+-    return [_cell isEnabled];
++    return _cell != nil ? [_cell isEnabled] : celllessControlEnabled(self);
+ }
+ 
+ - (BOOL) isHighlighted {
+@@ -450,7 +489,10 @@
+ }
+ 
+ - (void) setEnabled: (BOOL) flag {
+-    [_cell setEnabled: flag];
++    if (_cell != nil)
++        [_cell setEnabled: flag];
++    else
++        setCelllessControlEnabled(self, flag);
+     [self setNeedsDisplay: YES];
+ }
+ 
+@@ -671,7 +713,40 @@
+     return [super _binderClassForBinding: binding];
+ }
+ 
++// A control whose value is bound writes it to what it is bound to when it sends its action. The controls of AppKit tell of every change of
++// their value; one that keeps the value to itself (the number fields of Logic's plug-ins: the Auto Sampler's Range, Sample Every, Sustain) is
++// asked here. What it is bound to has the value already in all other cases, and then nothing is written.
++static void LBWriteBoundValue(NSControl *self) {
++    if ([self isKindOfClass: [NSTextField class]] || [self isKindOfClass: [NSMatrix class]])
++        return; // (these end an editing, or have cells)
++    _NSBinder *binder = [self _binderForBinding: @"value"];
++    if (![binder isKindOfClass: [_NSKVOBinder class]] || ![[binder binding] isEqual: @"value"])
++        return;
++    id shown = nil, held = nil;
++    @try {
++        shown = [self valueForKeyPath: [binder bindingPath]];
++        held = [[binder destination] valueForKeyPath: [binder keyPath]];
++    } @catch (id ex) {
++        return;
++    }
++    if (shown == nil || held == NSMultipleValuesMarker || held == NSNoSelectionMarker || held == NSNotApplicableMarker)
++        return;
++    if (shown == held || [shown isEqual: held] || (held != nil && [shown isEqual: [binder transformedObject: held]]))
++        return;
++    if (![binder allowsReverseTransformation])
++        return;
++    // (as -[_NSBinder observeValueForKeyPath:ofObject:change:context:])
++    [[binder retain] autorelease];
++    [binder stopObservingChanges];
++    @try {
++        [[binder destination] setValue: [binder reverseTransformedObject: shown] forKeyPath: [binder keyPath]];
++    } @finally {
++        [binder startObservingChanges];
++    }
++}
++
+ - (BOOL) sendAction: (SEL) action to: target {
++    LBWriteBoundValue(self);
+     BOOL sentBound = _NSSendTargetBindingAction(self);
+     return [NSApp sendAction: action to: target from: self] || sentBound;
+ }
+@@ -774,8 +849,10 @@
+     if (font == nil)
+         return -1;
+ 
++    // The line is as high as the text drawn in it: ascent and descent rounded up together. Rounded up one by one (13 + 4 for the
++    // 13 point system font, whose text is 16 high) the baseline of a button was given a point above its title's (LogicBridge R562).
+     CGFloat ascent = ceil([font ascender]);
+-    CGFloat descent = ceil(-[font descender]);
++    CGFloat descent = MAX(ceil([font ascender] - [font descender]) - ascent, 0);
+     CGFloat height = [self intrinsicContentSize].height;
+ 
+     // The two offsets always add up to the control's height: when the
+@@ -785,7 +862,7 @@
+         descent = MAX(height - ascent, 0);
+ 
+     CGFloat spare = height > ascent + descent ? height - ascent - descent : 0;
+-    CGFloat spaceAbove = floor(spare / 2);
++    CGFloat spaceAbove = floor(spare / 2 + ([self isKindOfClass: [NSButton class]] ? 0.5 : 0)); // (-[NSButtonCell drawTitle:withFrame:inView:] rounds the half point so)
+ 
+     return above ? spaceAbove + ascent : spare - spaceAbove + descent;
+ }
+@@ -822,12 +899,18 @@
+     [self setNeedsDisplay: YES];
+ }
+ 
++// LogicBridge (R565): a control that is not enabled does not take the keyboard, as documented for its cell. (The first check box of Logic's Stem Splitter,
++// which is only a picture of its state, had the focus ring when the window opened.)
+ - (BOOL) acceptsFirstResponder {
+-    return ![self refusesFirstResponder];
+-}
+-
++    return (_cell == nil || [_cell isEnabled]) && ![self refusesFirstResponder];
++}
++
++// LogicBridge: a value the formatter rejects holds the focus only while the editor of the control has it. When the control
++// itself is the first responder it hands the focus over to that editor (or nothing is being edited): refusing there left
++// a field whose value cannot be parsed ("-∞ dB") on screen without ever taking a key.
+ - (BOOL) resignFirstResponder {
+-    if (NS_EXTRA(NSControl, self)->_currentEditor) {
++    if (NS_EXTRA(NSControl, self)->_currentEditor &&
++        [[self window] firstResponder] != (NSResponder *) self) {
+         return [[self selectedCell] hasValidObjectValue];
+     }
+     return YES;
+@@ -919,6 +1002,23 @@
+ // must not change its state or send its action a second time. Such a class that tracks through
+ // AppKit's own code (by calling super) still gets what the control does for AppKit's cells.
+ extern BOOL NSCellLBAppKitTrackingEntered;
++
++static BOOL usesStockButtonActionMask(NSControl *control, NSCell *cell, BOOL untilMouseUp) {
++    if (!untilMouseUp || ![control isKindOfClass: [NSButton class]] ||
++        ![cell isKindOfClass: [NSButtonCell class]] || [cell isContinuous] ||
++        [control cell] != cell || [control selectedCell] != cell)
++        return NO;
++    SEL track = @selector(trackMouse:inRect:ofView:untilMouseUp:);
++    IMP stock = class_getMethodImplementation([NSButtonCell class], track);
++    if (class_getMethodImplementation([cell class], track) != stock)
++        return NO;
++    // A replacement IMP on the base class must still belong to AppKit.
++    Dl_info stockInfo, helperInfo;
++    IMP helper = class_getMethodImplementation([NSButtonCell class],
++        @selector(_lbTrackButtonMouse:inRect:ofView:mask:appliesMask:));
++    return dladdr((void *) stock, &stockInfo) && dladdr((void *) helper, &helperInfo) &&
++           stockInfo.dli_fbase == helperInfo.dli_fbase;
++}
+ 
+ static BOOL cellTracksOnItsOwn(NSCell *cell) {
+     static IMP appKitTrack;
+@@ -937,12 +1037,25 @@
+     return dladdr((void *) imp, &info) != 0 && info.dli_fbase != appKitBase;
+ }
+ 
++// LogicBridge (R565): a slider whose own gesture recognizer has begun with this press is followed by that recognizer. Following it here as well did the first
++// step of a click twice (Logic's zoom sliders), and the loop below swallowed the release, so that the recognizer never ended.
++static BOOL pressBelongsToGesture(NSControl *self) {
++    if (![self isKindOfClass: objc_getClass("NSSlider")]) return NO;
++    for (NSGestureRecognizer *each in [self gestureRecognizers]) {
++        NSGestureRecognizerState state = [each state];
++        if ([each isEnabled] && (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged)) return YES;
++    }
++    return NO;
++}
++
+ - (void) mouseDown: (NSEvent *) event {
++    if (pressBelongsToGesture(self)) return;
+     [[self retain] autorelease];
+     BOOL sendAction = NO;
+     BOOL untilMouseUp = [[_cell class] prefersTrackingUntilMouseUp];
+ 
+-    if (![self isEnabled])
++    // A cell-less subclass handles tracking itself; there is no cell to track.
++    if (_cell == nil || ![self isEnabled])
+         return;
+ 
+     [self lockFocus];
+@@ -952,6 +1065,29 @@
+                                   fromView: nil];
+ 
+         if (NSMouseInRect(point, [self bounds], [self isFlipped])) {
++            if (usesStockButtonActionMask(self, _cell, untilMouseUp)) {
++                NSButtonCell *pressedCell = [[(NSButtonCell *) _cell retain] autorelease];
++                NSInteger mask = [pressedCell _lbEffectiveSendActionMask];
++                [pressedCell highlight: YES withFrame: [self bounds] inView: self];
++                [self setNeedsDisplay: YES];
++                BOOL tracked = [pressedCell _lbTrackButtonMouse: event inRect: [self bounds]
++                    ofView: self mask: mask appliesMask: YES];
++                if (tracked && _cell == pressedCell && [self cell] == pressedCell)
++                    [pressedCell setNextState];
++                [pressedCell highlight: NO withFrame: [self bounds] inView: self];
++                [self setNeedsDisplay: YES];
++                [self unlockFocus];
++                if (tracked && (mask & NSLeftMouseUpMask) &&
++                    _cell == pressedCell && [self cell] == pressedCell) {
++                    [self sendAction: [self action] to: [self target]];
++                    [self lockFocus];
++                    [pressedCell highlight: NO withFrame: [self bounds] inView: self];
++                    [self unlockFocus];
++                    [self setNeedsDisplay: YES];
++                }
++                return;
++            }
++
+             [_cell highlight: YES withFrame: [self bounds] inView: self];
+             [self setNeedsDisplay: YES];
+ 

@@ -1,0 +1,25 @@
+433a434,436
+>     // Only the part inside the viewport is read: the coverage is rendered for that part only.
+>     x0 = MAX(x0, (long) self->_vpx); y0 = MAX(y0, (long) self->_vpy);
+>     x1 = MIN(x1, (long) (self->_vpx + self->_vpwidth)); y1 = MIN(y1, (long) (self->_vpy + self->_vpheight));
+436,437c439,443
+<     // Everything outside the area is clipped away.
+<     for (long y = 0; y < (long) height; y++) {
+---
+>     // Everything outside the area is clipped away - within the viewport, the only part of the mask that is read
+>     // (clearing all of a surface-sized mask for each clip was most of the cost of drawing with path clips).
+>     long vx0 = MAX(0, self->_vpx), vy0 = MAX(0, self->_vpy);
+>     long vx1 = MIN((long) width, self->_vpx + self->_vpwidth), vy1 = MIN((long) height, self->_vpy + self->_vpheight);
+>     for (long y = vy0; y < vy1 && vx1 > vx0; y++) {
+441c447
+<             memset(line, 0, width);
+---
+>             memset(line + vx0, 0, vx1 - vx0);
+443,444c449,452
+<             memset(line, 0, x0);
+<             memset(line + x1, 0, width - x1);
+---
+>             if (x0 > vx0)
+>                 memset(line + vx0, 0, MIN(x0, vx1) - vx0);
+>             if (x1 < vx1)
+>                 memset(line + MAX(x1, vx0), 0, vx1 - MAX(x1, vx0));

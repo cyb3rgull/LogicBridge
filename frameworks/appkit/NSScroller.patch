@@ -1,0 +1,82 @@
+--- a/NSScroller.m
++++ b/NSScroller.m
+@@ -413,7 +413,8 @@
+     [super initWithCoder: coder];
+ 
+     if ([coder allowsKeyedCoding]) {
+-        NS_EXTRA(NSScroller, self)->sFlags.isHoriz = (_bounds.size.width < _bounds.size.height) ? NO : YES;
++        // LogicBridge (R562): the archive says which way it runs; a vertical one that was hidden is archived 15 wide and 0 high (it ran across, its knob a dot)
++        NS_EXTRA(NSScroller, self)->sFlags.isHoriz = ([coder decodeIntForKey: @"NSsFlags"] & 1) != 0 || (_bounds.size.height > 0 && _bounds.size.width > _bounds.size.height);
+         _floatValue = 0;
+         _knobProportion = 0;
+         [self checkSpaceForParts];
+@@ -475,6 +476,9 @@
+ 
+ // -setFrame: goes through -setFrameSize: as well.
+ - (void) setFrameSize: (NSSize) size {
++    // LogicBridge (R562): one made without a size gets its direction with its first real one
++    if (NSIsEmptyRect(_bounds) && MIN(size.width, size.height) > 0 && MAX(size.width, size.height) > 2 * MIN(size.width, size.height))
++        NS_EXTRA(NSScroller, self)->sFlags.isHoriz = size.width > size.height;
+     [super setFrameSize: size];
+     [self checkSpaceForParts];
+ }
+@@ -521,8 +525,10 @@
+ }
+ 
+ - (void) setKnobProportion: (CGFloat) proportion {
++    NSRect knob = [self rectForPart: NSScrollerKnob];
++    CGFloat before = _knobProportion;
+     _knobProportion = MIN(1.0, MAX(0.0, proportion));
+-    [self setNeedsDisplay: YES];
++    knobMoved(self, knob, before);
+ }
+ 
+ - (NSScrollArrowPosition) arrowsPosition {
+@@ -557,9 +563,26 @@
+ }
+ 
+ 
++// LogicBridge: a new value moves the knob: only where it was and where it is now is drawn again, nothing when it stays
++// where it is. (Scrolling drew both scrollers of a scroll view whole at every step.)
++static void knobMoved(NSScroller *self, NSRect before, CGFloat proportion) {
++    static IMP own;
++    if (own == NULL)
++        own = [NSClassFromString(@"NSScroller") instanceMethodForSelector: @selector(drawRect:)];
++    if ([self methodForSelector: @selector(drawRect:)] != own || [self scrollerStyle] != NSScrollerStyleLegacy) {
++        [self setNeedsDisplay: YES];
++        return;
++    }
++    NSRect after = [self rectForPart: NSScrollerKnob];
++    if (!NSEqualRects(before, after) || proportion != self->_knobProportion)
++        [self setNeedsDisplayInRect: NSIntersectionRect(NSInsetRect(NSUnionRect(before, after), -4, -4), [self bounds])];
++}
++
+ - (void) setFloatValue: (float) zeroToOneValue
+         knobProportion: (CGFloat) zeroToOneKnob
+ {
++    NSRect knob = [self rectForPart: NSScrollerKnob];
++    CGFloat proportion = _knobProportion;
+     if (zeroToOneValue > 1)
+         zeroToOneValue = 1;
+     if (zeroToOneValue < 0)
+@@ -574,7 +597,7 @@
+     if (_knobProportion > 1)
+         _knobProportion = 1;
+ 
+-    [self setNeedsDisplay: YES];
++    knobMoved(self, knob, proportion);
+ }
+ 
+ - (double) doubleValue {
+@@ -587,9 +610,10 @@
+     if (zeroToOneValue < 0)
+         zeroToOneValue = 0;
+ 
++    NSRect knob = [self rectForPart: NSScrollerKnob];
+     _floatValue = zeroToOneValue;
+ 
+-    [self setNeedsDisplay: YES];
++    knobMoved(self, knob, _knobProportion);
+ }
+ 
+ - (void) setArrowsPosition: (NSScrollArrowPosition) position {

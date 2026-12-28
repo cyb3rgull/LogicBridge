@@ -1,0 +1,57 @@
+--- a/NSImage.m
++++ NSImage.m
+@@ -1,3 +1,4 @@
++#include <dlfcn.h>
+ /* Copyright (c) 2006-2007 Christopher J. W. Lloyd <cjwl@objc.net>
+ 
+ Permission is hereby granted, free of charge, to any person obtaining a copy of
+@@ -978,19 +979,15 @@
+ 
+ - (NSSize) size {
+     if (_size.width == 0.0 && _size.height == 0.0) {
+-        int i, count = [NS_EXTRA(NSImage, self)->_representations count];
+-        NSSize largestSize = NSMakeSize(0, 0);
+-
+-        for (i = 0; i < count; i++) {
+-            NSImageRep *check = [NS_EXTRA(NSImage, self)->_representations objectAtIndex: i];
++        // An image without a size of its own has the size of its first representation (NSImage documentation:
++        // the size is set from the first representation added). A 1x/2x pair built rep by rep is then as large as
++        // the 1x one; the largest representation made such an image twice its size (Logic's pan knobs).
++        for (NSImageRep *check in NS_EXTRA(NSImage, self)->_representations) {
+             NSSize checkSize = [check size];
+-
+-            if (checkSize.width * checkSize.height >
+-                largestSize.width * largestSize.height)
+-                largestSize = checkSize;
++            if (checkSize.width > 0 && checkSize.height > 0)
++                return checkSize;
+         }
+-
+-        return largestSize;
++        return NSMakeSize(0, 0);
+     }
+ 
+     return _size;
+@@ -2433,6 +2430,22 @@
+      respectFlipped: (BOOL) respectFlipped
+                  hints: (NSDictionary<NSString *, id> *) hints
+ {
++    // LogicBridge diagnostic (LB_TRACE_IMAGEDRAW=<caller image name>): image size, representations and destination
++    static const char *traceImages = (const char *) -1;
++    if (traceImages == (const char *) -1)
++        traceImages = getenv("LB_TRACE_IMAGEDRAW");
++    if (traceImages != NULL) {
++        Dl_info info;
++        void *caller = __builtin_return_address(0);
++        if (dladdr(caller, &info) && info.dli_fname && strstr(info.dli_fname, traceImages)) {
++            fprintf(stderr, "LB_IMAGEDRAW %s+0x%lx name=%s size=%gx%g reps=%lu", strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname,
++                    (unsigned long) ((char *) caller - (char *) info.dli_fbase), [[self name] UTF8String] ?: "-", [self size].width, [self size].height,
++                    (unsigned long) [[self representations] count]);
++            for (NSImageRep *r in [self representations])
++                fprintf(stderr, " [%s %gx%g %ldpx]", class_getName([r class]), [r size].width, [r size].height, (long) [r pixelsWide]);
++            fprintf(stderr, " -> %g,%g %gx%g\n", rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
++        }
++    }
+     NSImage *image = self;
+     NSNumber *scale = [hints objectForKey: NSImageHintSymbolScale];
+     if (NS_EXTRA(NSImage, self)->_symbolConfiguration != nil && [scale respondsToSelector: @selector(integerValue)]) {

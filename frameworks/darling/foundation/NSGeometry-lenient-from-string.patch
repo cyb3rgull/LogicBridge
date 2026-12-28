@@ -1,0 +1,63 @@
+--- a/NSGeometry.m
++++ src/NSGeometry.m
+@@ -448,6 +448,34 @@
+ 	//			@"{width = %g; height = %g}", aSize.width, aSize.height];
+ }
+ 
++// macOS reads these strings leniently: the numbers are taken in order and
++// everything between them is skipped; missing numbers are 0 (documented for
++// NSPointFromString / NSSizeFromString / NSRectFromString).  Logic relies on
++// it: its asset plists spell colours as "{36, 38, 46, 100}" and read them
++// with NSRectFromString.
++static int LBScanNumbers(NSString *string, CGFloat *values, int capacity)
++{
++	int count = 0;
++	for (int i = 0; i < capacity; i++) values[i] = 0;
++	const char *cursor = [string UTF8String];
++	if (cursor == NULL) return 0;
++	while (*cursor != 0 && count < capacity)
++	{
++		char c = *cursor;
++		BOOL starts = (c >= '0' && c <= '9')
++			|| ((c == '-' || c == '+' || c == '.')
++				&& ((cursor[1] >= '0' && cursor[1] <= '9')
++					|| (cursor[1] == '.' && cursor[2] >= '0' && cursor[2] <= '9')));
++		if (!starts) { cursor++; continue; }
++		char *end = NULL;
++		double value = strtod(cursor, &end);
++		if (end == cursor) { cursor++; continue; }
++		values[count++] = value;
++		cursor = end;
++	}
++	return count;
++}
++
+ NSPoint NSPointFromString(NSString* string)
+ {
+ 	NSScanner	*scanner;
+@@ -480,7 +508,7 @@
+ 		}
+ 	}
+ 	
+-	return NSMakePoint(0, 0);
++	{ CGFloat v[2]; LBScanNumbers(string, v, 2); return NSMakePoint(v[0], v[1]); }
+ }
+ 
+ 
+@@ -516,7 +544,7 @@
+ 		}
+ 	}		
+ 	
+-	return NSMakeSize(0, 0);
++	{ CGFloat v[2]; LBScanNumbers(string, v, 2); return NSMakeSize(v[0], v[1]); }
+ }
+ 
+ NSRect NSRectFromString(NSString* string)
+@@ -573,6 +601,6 @@
+ 		}
+ 	}
+ 	
+-	return NSMakeRect(0, 0, 0, 0);
++	{ CGFloat v[4]; LBScanNumbers(string, v, 4); return NSMakeRect(v[0], v[1], v[2], v[3]); }
+ }
+ 

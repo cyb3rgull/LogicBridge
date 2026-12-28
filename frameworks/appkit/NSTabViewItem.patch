@@ -1,0 +1,91 @@
+--- a/NSTabViewItem.m
++++ b/NSTabViewItem.m
+@@ -21,6 +21,7 @@
+ #import <AppKit/NSAttributedString.h>
+ #import <AppKit/NSColor.h>
+ #import <AppKit/NSFont.h>
++#import <AppKit/NSGraphicsStyle.h>
+ #import <AppKit/NSRaise.h>
+ #import <AppKit/NSStringDrawer.h>
+ #import <AppKit/NSStringDrawing.h>
+@@ -50,6 +51,10 @@
+     else
+         return [string stringByAppendingString: @"..."];
+ }
++
++@interface NSGraphicsStyle (LBFluent)
++- (BOOL) _lbFluent;
++@end
+ 
+ @implementation NSTabViewItem
+ 
+@@ -138,6 +143,10 @@
+ }
+ 
+ - (NSString *) label {
++    // LogicBridge: an item of a view controller without a label of its own shows the controller's title (NSTabViewItem.h; the tab "Sound Library" that
++    // Logic adds to its general settings was an empty one).
++    if ([_label length] == 0 && _viewController != nil)
++        return [_viewController title] ?: @"";
+     return _label;
+ }
+ 
+@@ -182,6 +191,7 @@
+     label = [label copy];
+     [_label release];
+     _label = label;
++    [_tabView setNeedsDisplay: YES];
+ }
+ 
+ - (void) setView: (NSView *) view {
+@@ -222,17 +232,18 @@
+     // QUIRK: the selected tab of an active window is drawn on a blue segment, so its label is white.
+     // Evidence: black-box renders on macOS 10.14.4 (tier 2). Test: appkit-tabview-aqua.m
+     BOOL selected = [_tabView selectedTabViewItem] == self;
++    if ([[_tabView graphicsStyle] _lbFluent]) // LogicBridge (R562): a line marks the chosen one, not a plate
++        return [NSColor controlTextColor];
+     BOOL active = [[_tabView window] isKeyWindow];
+ 
+     if (selected && active)
+         return [NSColor whiteColor];
+-    // QUIRK: under DarkAqua the labels are light on the translucent strip, and the label of the selected tab of an
+-    // inactive window is dark on its light segment. Not documented. Evidence: black-box renders of NSTabView on
+-    // macOS 10.14.4 (tier 2). Test: appkit-dark-segmented-tabs.m
++    // In the dark look all labels are light, that of the selected tab of an inactive window too
++    // (LogicBridge, R574; until macOS 10.14 it was dark on a light segment).
+     if ([[[NSAppearance currentDrawingAppearance]
+             bestMatchFromAppearancesWithNames: [NSArray arrayWithObjects: NSAppearanceNameAqua, NSAppearanceNameDarkAqua, nil]]
+             isEqualToString: NSAppearanceNameDarkAqua])
+-        return selected ? [NSColor colorWithCalibratedWhite: 0 alpha: 0.75] : [NSColor colorWithCalibratedWhite: 1 alpha: 0.85];
++        return [NSColor colorWithCalibratedWhite: 1 alpha: 0.85];
+     return [NSColor blackColor];
+ }
+ 
+@@ -254,23 +265,23 @@
+     rect.origin.x += ORIGIN_PADDING;
+     if ([self sizeOfLabel: NO].width > rect.size.width && truncateLabel) {
+         NSString *truncatedLabel = _NSTruncatedStringWithAttributesInRect(
+-                _label, [self labelAttributes], rect);
++                [self label], [self labelAttributes], rect);
+         [truncatedLabel _clipAndDrawInRect: rect
+                             withAttributes: [self labelAttributes]];
+     } else
+-        [_label _clipAndDrawInRect: rect
++        [[self label] _clipAndDrawInRect: rect
+                     withAttributes: [self labelAttributes]];
+ }
+ 
+ // our tabs look too short.
+ #define SIZE_PADDING 8.0
+ - (NSSize) sizeOfLabel: (BOOL) truncateLabel {
+-    NSSize size = [_label sizeWithAttributes: [self labelAttributes]];
++    NSSize size = [[self label] sizeWithAttributes: [self labelAttributes]];
+ 
+     // make sure that we don't return the uninitialized lastRect
+     if (truncateLabel && _lastRect.size.width > 0) {
+         NSString *truncatedLabel = _NSTruncatedStringWithAttributesInRect(
+-                _label, [self labelAttributes], _lastRect);
++                [self label], [self labelAttributes], _lastRect);
+         size = [truncatedLabel sizeWithAttributes: [self labelAttributes]];
+     }
+     size.width += SIZE_PADDING;

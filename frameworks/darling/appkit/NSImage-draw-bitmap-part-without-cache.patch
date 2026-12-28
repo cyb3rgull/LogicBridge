@@ -1,0 +1,24 @@
+2212a2213,2235
+>         // A part of a bitmap (meter strips, sprite sheets, the scrubbed part of a slider image): the whole bitmap is
+>         // drawn at the scale that maps the part onto the rectangle, clipped to the rectangle. That samples exactly
+>         // the same pixels as a copy of the part would, without making the copy (a cache window) on every draw.
+>         static int oldPart = -1;
+>         if (oldPart < 0) oldPart = getenv("LB_IMAGE_PART_CACHE") != NULL;
+>         // Only in an unflipped context: there the part's place in the whole image maps onto the rectangle directly.
+>         if (!oldPart && cachedRep == nil && !drawFullImage && !NS_EXTRA(NSImage, self)->_isFlipped &&
+>             ![[NSGraphicsContext currentContext] isFlipped] &&
+>             [any isKindOfClass: [NSBitmapImageRep class]] && source.size.width > 0 && source.size.height > 0 &&
+>             rect.size.width != 0 && rect.size.height != 0) {
+>             CGFloat sx = rect.size.width / source.size.width, sy = rect.size.height / source.size.height;
+>             NSRect whole = NSMakeRect(rect.origin.x - source.origin.x * sx, rect.origin.y - source.origin.y * sy,
+>                                       fullRect.size.width * sx, fullRect.size.height * sy);
+>             context = NSCurrentGraphicsPort();
+>             CGContextSaveGState(context);
+>             CGContextClipToRect(context, NSRectToCGRect(rect));
+>             CGContextSetAlpha(context, fraction);
+>             [[NSGraphicsContext currentContext] setCompositingOperation: operation];
+>             [self drawRepresentation: any inRect: whole];
+>             CGContextRestoreGState(context);
+>             return;
+>         }
+> 

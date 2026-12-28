@@ -1,0 +1,36 @@
+--- a/NSThemeFrame.m
++++ b/NSThemeFrame.m
+@@ -55,6 +55,11 @@
+     }
+ }
+ 
++@interface NSWindow (LBTitlebarAccessories)
++- (CGFloat) _lbTitlebarAccessoryHeight;
++- (void) _lbPlaceTitlebarAccessories;
++@end
++
+ @implementation NSThemeFrame
+ 
+ // The frame view is opaque when the window's background colour is opaque, whatever the window's
+@@ -92,8 +97,8 @@
+ 
+     case NSWindowToolTipBorderType:
+         fillThemeBackground([self window], rect);
+-        [[NSColor blackColor] setStroke];
+-        NSFrameRect(bounds);
++        [[NSColor separatorColor] set]; // (R563: a thin grey edge; it was black)
++        NSFrameRectWithWidthUsingOperation(bounds, 1, NSCompositingOperationSourceOver);
+         return;
+ 
+     case NSWindowSheetBorderType:
+@@ -176,7 +181,10 @@
+     // A hidden toolbar takes no room
+     if (toolbarView != nil && ![toolbarView isHidden])
+         contentFrame.size.height -= toolbarFrame.size.height;
++    // LogicBridge (R562): the title bar's accessories stand between the toolbar and the content.
++    contentFrame.size.height -= [[self window] _lbTitlebarAccessoryHeight];
+     [contentView setFrame: contentFrame];
++    [[self window] _lbPlaceTitlebarAccessories];
+ }
+ 
+ // The standard buttons go at the top left of the title bar area, 7, 27 and 47

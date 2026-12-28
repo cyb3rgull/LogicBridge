@@ -1,0 +1,208 @@
+--- a/NSFont.m
++++ b/darling-cocotron/AppKit/NSFont.m
+@@ -113,6 +113,10 @@
+ + (NSFont *) _fontWithCoreTextFont: (CTFontRef) ctFont;
+ @end
+ 
++#import <Onyx2D/O2Font_freetype.h>
++@interface NSFont (LBAnyName)
+++ (NSFont *) _lbFontWithAnyName: (NSString *) name size: (CGFloat) size;
++@end
+ @implementation NSFont
+ 
+ #ifndef DARLING
+@@ -246,12 +250,12 @@
+ 
+         size = CTFontGetSize(ctFont);
+ 
+-        result = [NSFont fontWithName: name size: size];
++        result = [NSFont _lbFontWithAnyName: name size: size];
+ 
+         [ctFont release];
+         [name release];
+     } else {
+-        result = [NSFont fontWithName: [O2Font postscriptNameForDisplayName:
++        result = [NSFont _lbFontWithAnyName: [O2Font postscriptNameForDisplayName:
+                                                        fallbackName]
+                                  size: size];
+     }
+@@ -323,7 +327,7 @@
+     NSString *psName = [(NSString *) CTFontCopyPostScriptName(ctFont) autorelease];
+     CGFloat resolvedSize = CTFontGetSize(ctFont);
+     CFRelease(ctFont);
+-    return psName != nil ? [NSFont fontWithName: psName size: resolvedSize] : nil;
++    return psName != nil ? [NSFont _lbFontWithAnyName: psName size: resolvedSize] : nil;
+ }
+ 
+ static NSFont *fontInFamilyWithWeight(NSString *family, CGFloat size, NSFontWeight weight) {
+@@ -361,7 +365,7 @@
+     size = sizeOrDefault(size, [self systemFontSize]);
+     // LogicBridge: the monospaced system font is its own face on macOS (SF Mono, named ".AppleSystemUIFontMonospaced"),
+     // not the user's fixed pitch font; fontconfig maps the name to SF Mono when installed, else to a monospaced font.
+-    NSFont *font = [NSFont fontWithName: @".AppleSystemUIFontMonospaced" size: size];
++    NSFont *font = [NSFont _lbFontWithAnyName: @".AppleSystemUIFontMonospaced" size: size];
+     if (font == nil)
+         font = [self userFixedPitchFontOfSize: size];
+     if (font == nil || fabs(weight - NSFontWeightRegular) < 1e-6)
+@@ -400,7 +404,7 @@
+ }
+ 
+ + (NSFont *) userFontOfSize: (CGFloat) size {
+-    return [NSFont fontWithName: [O2Font postscriptNameForDisplayName:
++    return [NSFont _lbFontWithAnyName: [O2Font postscriptNameForDisplayName:
+                                                  @"San Francisco"]
+                            size: sizeOrDefault(size, 12.0)];
+ }
+@@ -412,7 +416,7 @@
+ // Test: appkit-font-default-sizes.m (test_quirk_user_fonts)
+ + (NSFont *) userFixedPitchFontOfSize: (CGFloat) size {
+     return [NSFont
+-            fontWithName: [O2Font postscriptNameForDisplayName: @"Courier New"]
++            _lbFontWithAnyName: [O2Font postscriptNameForDisplayName: @"Courier New"]
+                     size: sizeOrDefault(size, 10.0)];
+ }
+ 
+@@ -552,7 +556,7 @@
+     }
+ 
+     [self release];
+-    NSFont *realFont = [[NSFont fontWithName: name size: size] retain];
++    NSFont *realFont = [[NSFont _lbFontWithAnyName: name size: size] retain];
+ 
+     O2FontLog(@"coded font name: %@ translated font name: %@ rendered font: %@",
+               fontName, name, realFont);
+@@ -636,7 +640,86 @@
+ // QUIRK: a nil name gives nil and does not raise. The documentation does not say
+ // what a nil name does. Evidence: black-box observation on macOS 10.14.4 and
+ // 26.7.3 (tier 2), for every size. Test: tests/appkit-font-nil-name.m
++// LogicBridge: +fontWithName:size: answers nil on macOS when no font has that name; this method used to hand any
++// name to the font backend, which always finds a stand-in (Logic's asset lists ask for "System-Regular", which is no
++// font name: macOS answers nil and Logic then takes the system font, here the mixer labels came out in a monospaced
++// stand-in). A name counts as existing when a face is installed under it (PostScript name, full name or family),
++// when it is one of the system's private dot names, or when it names a family macOS ships that is absent here: for
++// those the stand-in stays, since code written for macOS may rely on them being present.
++// [The shipped-family list is from general knowledge of macOS, not read from a Mac; names of this list that macOS
++// would not accept in the given spelling still get a stand-in instead of nil.]
++static NSString *LBNormalizedFontName(NSString *name) {
++    return [[[name stringByReplacingOccurrencesOfString: @" " withString: @""]
++            stringByReplacingOccurrencesOfString: @"_" withString: @""] lowercaseString];
++}
++static BOOL LBFontNameExists(NSString *name) {
++    static NSMutableDictionary *answers;
++    static const char *const shipped[] = {
++        "American Typewriter", "Andale Mono", "Apple Chancery", "Apple Symbols", "Arial", "Arial Black", "Arial Narrow",
++        "Arial Rounded MT Bold", "Arial Unicode MS", "Avenir", "Avenir Next", "Avenir Next Condensed", "Baskerville",
++        "Big Caslon", "Bodoni 72", "Bradley Hand", "Brush Script MT", "Chalkboard", "Chalkboard SE", "Chalkduster",
++        "Charter", "Cochin", "Comic Sans MS", "Copperplate", "Courier", "Courier New", "Didot", "DIN Alternate",
++        "DIN Condensed", "Futura", "Geneva", "Georgia", "Gill Sans", "Helvetica", "Helvetica Neue", "Herculanum",
++        "Hoefler Text", "Impact", "Lucida Grande", "Luminari", "Marker Felt", "Menlo", "Monaco", "Noteworthy", "Optima",
++        "Palatino", "Papyrus", "Phosphate", "PT Mono", "PT Sans", "PT Serif", "Rockwell", "San Francisco", "Savoye LET",
++        "SignPainter", "Skia", "Snell Roundhand", "Symbol", "Tahoma", "Times", "Times New Roman", "Trattatello",
++        "Trebuchet MS", "Verdana", "Zapf Dingbats", "Zapfino",
++    };
++    if ([name length] == 0)
++        return NO;
++    if ([name hasPrefix: @"."])
++        return YES;
++    @synchronized([NSFont class]) {
++        NSNumber *known = [answers objectForKey: name];
++        if (known != nil)
++            return [known boolValue];
++    }
++    // fontconfig property suffixes (":bold") belong to names this AppKit builds itself.
++    NSRange colon = [name rangeOfString: @":"];
++    NSString *base = colon.location != NSNotFound ? [name substringToIndex: colon.location] : name;
++    BOOL exists = NO;
++    for (int kind = 0; kind < 3 && !exists; kind++) {
++        NSArray *faces = O2FontCopyInstalledFaces(kind == 2 ? base : nil, kind == 0 ? base : nil, nil, kind == 1 ? base : nil);
++        exists = [faces count] > 0;
++        [faces release];
++    }
++    if (!exists) {
++        NSString *whole = LBNormalizedFontName(base);
++        NSRange hyphen = [base rangeOfString: @"-"];
++        NSString *stem = hyphen.location != NSNotFound ? LBNormalizedFontName([base substringToIndex: hyphen.location]) : nil;
++        for (size_t i = 0; i < sizeof(shipped) / sizeof(shipped[0]) && !exists; i++) {
++            NSString *family = LBNormalizedFontName([NSString stringWithUTF8String: shipped[i]]);
++            for (NSString *suffix in @[@"", @"mt", @"ps", @"psmt"]) {
++                NSString *candidate = [family stringByAppendingString: suffix];
++                if ([whole isEqualToString: candidate] || (stem != nil && [stem isEqualToString: candidate]) ||
++                    ([whole hasPrefix: family] && hyphen.location == NSNotFound &&
++                     [@[@"regular", @"bold", @"italic", @"medium", @"light", @"bolditalic", @"semibold", @"heavy", @"black",
++                        @"condensed", @"oblique", @"boldoblique", @"roman"]
++                             containsObject: [whole substringFromIndex: [family length]]])) {
++                    exists = YES;
++                    break;
++                }
++            }
++        }
++    }
++    @synchronized([NSFont class]) {
++        if (answers == nil)
++            answers = [[NSMutableDictionary alloc] init];
++        [answers setObject: [NSNumber numberWithBool: exists] forKey: name];
++    }
++    if (!exists && getenv("LB_TRACE_FONT") != NULL)
++        fprintf(stderr, "LB_FONT no font named \"%s\": +fontWithName: answers nil\n", [name UTF8String]);
++    return exists;
++}
++
+ + (NSFont *) fontWithName: (NSString *) name size: (CGFloat) size {
++    if (name == nil || !LBFontNameExists(name))
++        return nil;
++    return [self _lbFontWithAnyName: name size: size];
++}
++
++// The font for a name this AppKit made up or took from an existing font: no existence check.
+++ (NSFont *) _lbFontWithAnyName: (NSString *) name size: (CGFloat) size {
+     NSFont *result;
+ 
+     if (name == nil)
+@@ -664,9 +747,11 @@
+     if (name == nil)
+         return nil;
+ 
++    if (!LBFontNameExists(name))
++        return nil;
+     const CGFloat *m = (matrix != NULL) ? matrix : identity;
+     if (m[3] > 0 && m[0] == m[3] && m[1] == 0 && m[2] == 0)
+-        return [self fontWithName: name size: m[3]];
++        return [self _lbFontWithAnyName: name size: m[3]];
+ 
+     name = [O2Font postscriptNameForFontName: name];
+     return [[[NSFont alloc] initWithName: name matrix: m] autorelease];
+@@ -916,11 +1001,11 @@
+     } else {
+         CGFloat size = [font pointSize];
+         NSString *name = (NSString *) CTFontCopyPostScriptName(substitute);
+-        result = (name != nil) ? [NSFont fontWithName: name size: size] : nil;
++        result = (name != nil) ? [NSFont _lbFontWithAnyName: name size: size] : nil;
+         [name release];
+         if (result == nil) {
+             name = (NSString *) CTFontCopyFullName(substitute);
+-            result = (name != nil) ? [NSFont fontWithName: name size: size] : nil;
++            result = (name != nil) ? [NSFont _lbFontWithAnyName: name size: size] : nil;
+             [name release];
+         }
+     }
+--- a/NSFontManager.m
++++ b/darling-cocotron/AppKit/NSFontManager.m
+@@ -32,6 +32,9 @@
+ #import <Onyx2D/O2Font_freetype.h>
+ #import <AppKit/AKThreadShared.h>
+ 
++@interface NSFont (LBAnyName)
+++ (NSFont *) _lbFontWithAnyName: (NSString *) name size: (CGFloat) size;
++@end
+ @implementation NSFontManager
+ 
+ static Class _fontManagerFactory;
+@@ -548,7 +551,7 @@
+     if (size == [font pointSize])
+         return font;
+ 
+-    return [NSFont fontWithName: [font fontName] size: size];
++    return [NSFont _lbFontWithAnyName: [font fontName] size: size];
+ }
+ 
+ - (BOOL) _canConvertFont: (NSFont *) font

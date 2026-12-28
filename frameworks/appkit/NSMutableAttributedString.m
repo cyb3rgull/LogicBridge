@@ -1,0 +1,286 @@
+/* Copyright (c) 2006-2007 Christopher J. W. Lloyd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+// Original - Christopher Lloyd <cjwl@objc.net>
+#import <AppKit/NSFont.h>
+#import <AppKit/NSFontManager.h>
+#import <AppKit/NSMutableAttributedString.h>
+#import <AppKit/NSMutableParagraphStyle.h>
+#import <CoreText/CoreText.h>
+
+@implementation NSMutableAttributedString (NSMutableAttributedString_AppKit)
+
+// The font that displays the text in the range of the characters when the
+// font does not: the one CoreText picks for it, in the style and size of the
+// given font. nil when no installed font covers the text.
+- (NSFont *) _substituteFontForText: (NSString *) text userFont: (NSFont *) font {
+    CTFontRef covering = CTFontCreateForString((CTFontRef) font, (CFStringRef) text,
+                                               CFRangeMake(0, [text length]));
+    if (covering == NULL)
+        return nil;
+    NSString *name = (NSString *) CTFontCopyPostScriptName(covering);
+    NSFont *substitute = name != nil ? [NSFont fontWithName: name size: [font pointSize]] : nil;
+    [name release];
+    CFRelease(covering);
+    return substitute;
+}
+
+- (void) fixFontAttributeInRange: (NSRange) range {
+    NSString *string = [self string];
+    unsigned location = range.location;
+    unsigned limit = NSMaxRange(range);
+
+    // Check that all of the chars in the range are supported by the font
+    // attribute Else, change the font attribute to one supporting these chars
+    NSCharacterSet *blankChars =
+            [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSCharacterSet *controlChars = [NSCharacterSet controlCharacterSet];
+    while (location < limit) {
+        NSRange effectiveRange;
+        NSFont *font = [self attribute: NSFontAttributeName
+                               atIndex: location
+                        effectiveRange: &effectiveRange];
+        if (font == nil) {
+            // We really need a font for doing font substitution
+            // Use the default attribute value
+            // Note that if no substitution is needed, then we'll keep the no
+            // font info
+            font = NSFontAttributeInDictionary(nil);
+        }
+        if (font) {
+            NSCharacterSet *fontCharSet = nil;
+            NSRange testRange = NSIntersectionRange(range, effectiveRange);
+            unichar *chars = malloc(sizeof(unichar) * testRange.length);
+            if (chars) {
+                [string getCharacters: chars range: testRange];
+                for (int i = 0; i < testRange.length; ++i) {
+                    unichar charToTest = chars[i];
+                    NSUInteger units = 1;
+                    // A surrogate pair is one character.
+                    if (charToTest >= 0xD800 && charToTest <= 0xDBFF && i + 1 < testRange.length &&
+                        chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF)
+                        units = 2;
+                    // No need to process blanks
+                    if ([blankChars characterIsMember: charToTest] == NO &&
+                        [controlChars characterIsMember: charToTest] == NO) {
+                        if (fontCharSet == nil) {
+                            fontCharSet = [font coveredCharacterSet];
+                        }
+                        CGGlyph glyphs[2];
+                        BOOL covered = units == 1 ? [fontCharSet characterIsMember: charToTest]
+                                : CTFontGetGlyphsForCharacters((CTFontRef) font, chars + i, glyphs, 2);
+                        NSFont *substitute = nil;
+                        // LogicBridge: a mark that belongs to the character before it (the key around a digit, U+20E3) is shown with it, by one font
+                        // for both. It stood across the digit, in a size made for another font's digits.
+                        if (!covered && units == 1 && i > 0 && ((charToTest >= 0x0300 && charToTest <= 0x036F) || (charToTest >= 0x20D0 && charToTest <= 0x20F0))) {
+                            NSUInteger base = i - 1;
+                            if (base > 0 && chars[base] >= 0xDC00 && chars[base] <= 0xDFFF)
+                                base--;
+                            NSRange both = NSMakeRange(base + testRange.location, i - base + 1);
+                            NSFont *one = [self _substituteFontForText: [string substringWithRange: both] userFont: font];
+                            if (one != nil) {
+                                [self addAttribute: NSFontAttributeName value: one range: both];
+                                continue;
+                            }
+                        }
+                        if (!covered) {
+                            NSString *character = [string substringWithRange:
+                                    NSMakeRange(i + testRange.location, units)];
+                            substitute = [self _substituteFontForText: character userFont: font];
+                        }
+                        if (substitute != nil) {
+                            [self addAttribute: NSFontAttributeName
+                                         value: substitute
+                                         range: NSMakeRange(i + testRange.location, units)];
+                        }
+                    }
+                    i += units - 1;
+                }
+                free(chars);
+            }
+        }
+        location = NSMaxRange(effectiveRange);
+    }
+}
+
+- (void) fixParagraphStyleAttributeInRange: (NSRange) range {
+    // TODO :
+    /**
+     Fixes the paragraph style attributes in aRange, assigning the first
+     paragraph style attribute value in each paragraph to all characters of the
+     paragraph. This method extends the range as needed to cover the last
+     paragraph partially contained. A paragraph is delimited by any of these
+     characters, the longest possible sequence being preferred to any shorter:
+     U+000D (\r or CR)
+     U+000A (\n or LF)
+     U+2028 (Unicode line separator)
+     U+2029 (Unicode paragraph separator) \r\n, in that order (also known as
+     CRLF)
+     */
+}
+
+- (void) fixAttributesInRange: (NSRange) range {
+    [self fixFontAttributeInRange: range];
+    [self fixParagraphStyleAttributeInRange: range];
+}
+
+- (void) invalidateAttributesInRange: (NSRange) range {
+    [self fixAttributesInRange: range];
+}
+
+// An empty range does nothing and does not start an editing batch. Any other
+// range starts one, and a range whose end (computed as NSMaxRange does, which
+// wraps around) is beyond the string raises NSRangeException with the batch left
+// open (observed on macOS 10.14.4 and 26.7.3).
+// Test: tests/appkit-mutable-attributed-string-ranges.m
+- (void) applyFontTraits: (NSFontTraitMask) traits range: (NSRange) range {
+    if (range.length == 0)
+        return;
+
+    [self beginEditing];
+
+    NSUInteger length = [self length];
+    NSUInteger limit = NSMaxRange(range);
+    if (limit > length)
+        [NSException raise: NSRangeException
+                    format: @"%@: range %@ beyond length %lu",
+                            NSStringFromSelector(_cmd),
+                            NSStringFromRange(range),
+                            (unsigned long) length];
+
+    NSUInteger location = range.location;
+
+    while (location < limit) {
+        NSRange effectiveRange;
+        NSMutableDictionary *attributes = [[[self
+                attributesAtIndex: location
+                   effectiveRange: &effectiveRange] mutableCopy] autorelease];
+        effectiveRange = NSIntersectionRange(
+                effectiveRange, NSMakeRange(location, limit - location));
+        if (effectiveRange.length == 0)
+            break;
+
+        NSFont *font = NSFontAttributeInDictionary(attributes);
+
+        font = [[NSFontManager sharedFontManager] convertFont: font
+                                                  toHaveTrait: traits];
+        if (font != nil)
+            [attributes setObject: font forKey: NSFontAttributeName];
+
+        [self setAttributes: attributes range: effectiveRange];
+
+        location = NSMaxRange(effectiveRange);
+    }
+    [self endEditing];
+}
+
+- (void) setAlignment: (NSTextAlignment) alignment range: (NSRange) range {
+    NSUInteger length = [self length];
+    if (range.location > length || range.length > length - range.location)
+        [NSException raise: NSRangeException
+                    format: @"%@: range %@ beyond length %lu",
+                            NSStringFromSelector(_cmd),
+                            NSStringFromRange(range),
+                            (unsigned long) length];
+
+    NSUInteger end = range.location + range.length;
+    [self beginEditing];
+    NSUInteger location = range.location;
+    while (location < end) {
+        NSRange effectiveRange;
+        NSParagraphStyle *style = [self attribute: NSParagraphStyleAttributeName
+                                          atIndex: location
+                                   effectiveRange: &effectiveRange];
+        effectiveRange = NSIntersectionRange(
+                effectiveRange, NSMakeRange(location, end - location));
+        if (effectiveRange.length == 0)
+            break;
+        NSMutableParagraphStyle *changed =
+                [(style ? style : [NSParagraphStyle defaultParagraphStyle])
+                        mutableCopy];
+        [changed setAlignment: alignment];
+        [self addAttribute: NSParagraphStyleAttributeName
+                     value: changed
+                     range: effectiveRange];
+        [changed release];
+        location = NSMaxRange(effectiveRange);
+    }
+    [self endEditing];
+}
+
+// Range handling as for -applyFontTraits:range: above.
+- (void) setBaseWritingDirection: (NSWritingDirection) direction
+                           range: (NSRange) range
+{
+    if (range.length == 0)
+        return;
+
+    [self beginEditing];
+
+    NSUInteger length = [self length];
+    NSUInteger end = NSMaxRange(range);
+    if (end > length)
+        [NSException raise: NSRangeException
+                    format: @"%@: range %@ beyond length %lu",
+                            NSStringFromSelector(_cmd),
+                            NSStringFromRange(range),
+                            (unsigned long) length];
+
+    NSUInteger location = range.location;
+    while (location < end) {
+        NSRange effectiveRange;
+        NSParagraphStyle *style = [self attribute: NSParagraphStyleAttributeName
+                                          atIndex: location
+                                   effectiveRange: &effectiveRange];
+        effectiveRange = NSIntersectionRange(
+                effectiveRange, NSMakeRange(location, end - location));
+        if (effectiveRange.length == 0)
+            break;
+        NSMutableParagraphStyle *changed =
+                [(style ? style : [NSParagraphStyle defaultParagraphStyle])
+                        mutableCopy];
+        [changed setBaseWritingDirection: direction];
+        [self addAttribute: NSParagraphStyleAttributeName
+                     value: changed
+                     range: effectiveRange];
+        [changed release];
+        location = NSMaxRange(effectiveRange);
+    }
+    [self endEditing];
+}
+
+- (BOOL) readFromURL: (NSURL *) url
+             options: (NSDictionary<NSAttributedStringDocumentReadingOptionKey, id> *) opts
+  documentAttributes: (NSDictionary<NSAttributedStringDocumentAttributeKey, id> *_Nullable *) dict
+               error: (NSError *_Nullable *) error
+{
+    NSAttributedString *str = [NSAttributedString alloc];
+    str = [str initWithURL: url
+                   options: opts
+        documentAttributes: dict
+                     error: error];
+    if (str == nil) {
+        return NO;
+    }
+    [self setAttributedString: str];
+    [str release];
+    return YES;
+}
+
+@end

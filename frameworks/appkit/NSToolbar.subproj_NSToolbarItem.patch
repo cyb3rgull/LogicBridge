@@ -1,0 +1,187 @@
+--- a/NSToolbarItem.m
++++ b/NSToolbarItem.m
+@@ -22,6 +22,7 @@
+ #import <AppKit/NSDocument.h>
+ #import <AppKit/NSFontManager.h>
+ #import <AppKit/NSGraphicsContext.h>
++#import <AppKit/NSCustomImageRep.h>
+ #import <AppKit/NSImage.h>
+ #import <AppKit/NSItemBadge.h>
+ #import <AppKit/NSMenuItem.h>
+@@ -33,6 +34,10 @@
+ #import <AppKit/NSToolbarItemView.h>
+ #import <AppKit/NSToolbarView.h>
+ #import <Foundation/NSSet.h>
++#import <Foundation/NSData.h>
++#include <pthread.h>
++#import <objc/runtime.h>
++#import <objc/message.h>
+ 
+ const NSToolbarItemIdentifier NSToolbarCustomizeToolbarItemIdentifier =
+         @"NSToolbarCustomizeToolbarItem";
+@@ -368,7 +373,7 @@
+     return [self _contentView] != nil && !NS_EXTRA(NSToolbarItem, self)->_hasExplicitSizes;
+ }
+ 
+-- (NSSize) _viewSize {
++static NSSize LBViewSizeNow(NSToolbarItem *self) {
+     NSView *view = [self _contentView];
+     NSSize size = [view intrinsicContentSize];
+     NSSize frameSize = [view frame].size;
+@@ -380,6 +385,28 @@
+     if (fitHeight)
+         size.height = fitting.height > 0 ? fitting.height : frameSize.height;
+     return size;
++}
++
++- (NSSize) _viewSize {
++    // R556: asked eight times for every item at every step of a window's edge, each time by solving the view's constraints. While one drags, an
++    // answer holds for a fifth of a second.
++    static char known;
++    typedef struct { CFAbsoluteTime at; NSSize size; } LBKnownSize;
++    if (pthread_main_np() && ((signed char (*)(id, SEL)) objc_msgSend)((id) objc_getClass("NSView"), @selector(_lbResizesLive)) != 0) {
++        NSMutableData *data = objc_getAssociatedObject(self, &known);
++        if (data == nil) {
++            data = [objc_getClass("NSMutableData") dataWithLength: sizeof(LBKnownSize)];
++            objc_setAssociatedObject(self, &known, data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        }
++        LBKnownSize *size = [data mutableBytes];
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        if (!(now - size->at >= 0 && now - size->at < 0.2)) {
++            size->size = LBViewSizeNow(self);
++            size->at = now;
++        }
++        return size->size;
++    }
++    return LBViewSizeNow(self);
+ }
+ 
+ - (NSSize) minSize {
+@@ -661,6 +688,8 @@
+     if (maxSize.height > 0 && result.height > maxSize.height)
+         result.height = maxSize.height;
+ 
++    if (displayMode == NSToolbarDisplayModeIconOnly) // (no need to measure the label)
++        return result;
+     NSSize labelSize = [NS_EXTRA(NSToolbarItem, self)->_label
+             sizeWithAttributes: [NS_EXTRA(NSToolbarItem, self)->_toolbar
+                                         _labelAttributesForSizeMode: sizeMode]];
+@@ -731,14 +760,17 @@
+ 
+         return;
+     }
++    NSToolbar *toolbar = NS_EXTRA(NSToolbarItem, self)->_toolbar;
++    NSString *identifier = NS_EXTRA(NSToolbarItem, self)->_itemIdentifier;
++    BOOL selected = identifier != nil && [identifier isEqualToString: [toolbar selectedItemIdentifier]];
+     CGFloat labelHeight = 0;
+     CGFloat padding = 4;
+-
+-    if ([NS_EXTRA(NSToolbarItem, self)->_toolbar displayMode] != NSToolbarDisplayModeIconOnly) {
+-        NSMutableDictionary *attributes = [NSMutableDictionary
+-                dictionaryWithDictionary: [NS_EXTRA(NSToolbarItem, self)->_toolbar _labelAttributes]];
+-        NSColor *color = [self isEnabled] ? [NSColor controlTextColor]
+-                                          : [NSColor disabledControlTextColor];
++    NSColor *color = ![self isEnabled] ? [NSColor disabledControlTextColor]
++                     : selected && getenv("LB_AQUA_CONTROLS") ? [NSColor controlAccentColor]
++                                       : [NSColor controlTextColor];
++
++    if ([toolbar displayMode] != NSToolbarDisplayModeIconOnly) {
++        NSMutableDictionary *attributes = [NSMutableDictionary dictionaryWithDictionary: [toolbar _labelAttributes]];
+ 
+         [attributes setObject: color forKey: NSForegroundColorAttributeName];
+ 
+@@ -746,57 +778,51 @@
+         labelRect.size = [NS_EXTRA(NSToolbarItem, self)->_label sizeWithAttributes: attributes];
+         labelRect.origin.x =
+                 floor((bounds.size.width - labelRect.size.width) / 2);
+-        labelRect.origin.y = bounds.origin.y;
+-
+-        if (!highlighted) {
+-            NSMutableDictionary *shadowAttributes =
+-                    [[attributes mutableCopy] autorelease];
+-            NSRect shadowRect = labelRect;
+-
+-            [shadowAttributes setObject: [NSColor whiteColor]
+-                                 forKey: NSForegroundColorAttributeName];
+-
+-            shadowRect.origin.y--;
+-
+-            [NS_EXTRA(NSToolbarItem, self)->_label _clipAndDrawInRect: shadowRect
+-                        withAttributes: shadowAttributes];
+-        }
++        labelRect.origin.y = bounds.origin.y + 2; // (inside the field of the selected item)
+ 
+         [NS_EXTRA(NSToolbarItem, self)->_label _clipAndDrawInRect: labelRect withAttributes: attributes];
+         labelHeight = labelRect.size.height;
+         labelHeight += padding;
+     }
+ 
+-    if ([NS_EXTRA(NSToolbarItem, self)->_toolbar displayMode] != NSToolbarDisplayModeLabelOnly) {
+-        if ([self _contentView] == nil) {
+-            NSImage *image = [self image];
+-            NSRect imageRect;
+-
+-            if ([NS_EXTRA(NSToolbarItem, self)->_toolbar sizeMode] == NSToolbarSizeModeSmall)
+-                imageRect.size = _NSToolbarIconSizeSmall;
+-            else
+-                imageRect.size = _NSToolbarIconSizeRegular;
+-
+-            imageRect.origin.y = bounds.origin.y + labelHeight;
+-            imageRect.origin.x =
+-                    bounds.origin.x +
+-                    floor((bounds.size.width - imageRect.size.width) / 2);
+-            CGContextRef ctx = NULL;
+-            if ([self isEnabled] == NO) {
+-                ctx = [[NSGraphicsContext currentContext] graphicsPort];
+-                CGContextClipToRect(ctx, imageRect);
+-                CGContextBeginTransparencyLayer(ctx, NULL);
+-            }
+-            [image drawInRect: imageRect
+-                     fromRect: NSZeroRect
+-                    operation: NSCompositeSourceOver
+-                     fraction: highlighted ? 0.5 : 1.0];
+-            if ([self isEnabled] == NO) {
+-                [[NSColor colorWithCalibratedWhite: 0.0 alpha: 0.33] set];
+-                NSRectFillUsingOperation(imageRect, NSCompositeSourceAtop);
+-            }
++    if ([toolbar displayMode] != NSToolbarDisplayModeLabelOnly && [self _contentView] == nil && [self image] != nil) {
++        NSImage *image = [self image];
++        NSSize room = [toolbar sizeMode] == NSToolbarSizeModeSmall ? _NSToolbarIconSizeSmall : _NSToolbarIconSizeRegular;
++        // The icon keeps its proportions, and its size unless there is no room for it.
++        NSRect imageRect = {{0, 0}, [image size]};
++        if (imageRect.size.width <= 0 || imageRect.size.height <= 0)
++            imageRect.size = room;
++        CGFloat scale = MIN(room.width / imageRect.size.width, room.height / imageRect.size.height);
++        // (a symbol, which comes in the size of text, is drawn larger in a toolbar)
++        BOOL symbol = [image isTemplate] && [[[image representations] lastObject] isKindOfClass: [NSCustomImageRep class]];
++        scale = MIN(symbol ? 1.375 : 1, scale);
++        imageRect.size.width *= scale;
++        imageRect.size.height *= scale;
++        imageRect.origin.x = bounds.origin.x + floor((bounds.size.width - imageRect.size.width) / 2);
++        imageRect.origin.y = bounds.origin.y + labelHeight + floor((room.height - imageRect.size.height) / 2);
++
++        BOOL tinted = [image isTemplate], disabled = ![self isEnabled];
++        CGContextRef ctx = [[NSGraphicsContext currentContext] graphicsPort];
++        if (tinted || disabled) {
++            CGContextSaveGState(ctx);
++            CGContextClipToRect(ctx, imageRect);
++            CGContextBeginTransparencyLayer(ctx, NULL);
++        }
++        [image drawInRect: imageRect
++                 fromRect: NSZeroRect
++                operation: NSCompositeSourceOver
++                 fraction: highlighted || disabled ? 0.5 : 1.0];
++        // A template image is only a shape: it has the color of the label.
++        if (tinted) {
++            [(disabled ? [NSColor controlTextColor] : color) set];
++            NSRectFillUsingOperation(imageRect, NSCompositeSourceAtop);
++        }
++        if (tinted || disabled) {
+             CGContextEndTransparencyLayer(ctx);
++            CGContextRestoreGState(ctx);
+         }
++        if (getenv("LB_TRACE_TOOLBAR"))
++            fprintf(stderr, "LB_TOOLBAR %s image %s\n", [identifier UTF8String], [[image description] UTF8String]);
+     }
+ }
+ 

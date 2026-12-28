@@ -1,0 +1,135 @@
+--- a/AppKit/NSWindow.m
++++ b/AppKit/NSWindow.m
+@@ -3902,6 +3902,21 @@
+ // A mouse click in a window that is not key makes it key (a click does not wait for the window
+ // system's focus, which on its own does not always hand out the key status). A panel that becomes key
+ // only if needed takes it only for a click on a view that needs the panel to be key.
++// A panel that leaves the keyboard in the document does not use this
++// click for activation. Its target needs the complete down/drag/up sequence.
++- (BOOL) _lbPanelKeepsKeyboardFocusForClickInView: (NSView *) view {
++    if (![self isKindOfClass: [NSPanel class]] || [view needsPanelToBecomeKey])
++        return NO;
++    if ([(NSPanel *) self becomesKeyOnlyIfNeeded])
++        return YES;
++    // Win32 can keep keyboard focus on the active document even after
++    // activating a modeless utility panel. Do not discard every edit
++    // while the same document remains key. Modal and text input keep
++    // the regular activation rules.
++    return ![self canBecomeMainWindow] && [NSApp isActive] &&
++           [NSApp keyWindow] != nil && [NSApp modalWindow] == nil;
++}
++
+ // The left click that finds a window not key (the click that activates it) is
+ // delivered only to a view that accepts first mouse; for any other view it only
+ // makes the window key (if it is not already), and the matching release and
+@@ -3916,7 +3931,7 @@
+     BOOL wasKey = [self isKeyWindow];
+     if ([event isKindOfClass: [NSEvent_mouse class]] && [(NSEvent_mouse *) event _hasWindowKeyStateOnArrival])
+         wasKey = [(NSEvent_mouse *) event _windowWasKeyOnArrival];
+-    if (wasKey)
++    if (wasKey || [self _lbPanelKeepsKeyboardFocusForClickInView: view])
+         return NO;
+     return ![view acceptsFirstMouse: event];
+ }
+@@ -3924,8 +3939,7 @@
+ - (void) _makeKeyForMouseDownInView: (NSView *) view {
+     if ([self isKeyWindow] || ![self canBecomeKeyWindow])
+         return;
+-    if ([self isKindOfClass: [NSPanel class]] && [(NSPanel *) self becomesKeyOnlyIfNeeded] &&
+-        ![view needsPanelToBecomeKey])
++    if ([self _lbPanelKeepsKeyboardFocusForClickInView: view])
+         return;
+     [self makeKeyWindow];
+ }
+@@ -3957,6 +3971,75 @@
+             [view touchesEndedWithEvent: event];
+         if (viewPhases & NSTouchPhaseCancelled)
+             [view touchesCancelledWithEvent: event];
++    }
++}
++
++// Recognizers on the same view compete too. Either delegate can grant
++// simultaneous recognition, including across child/ancestor boundaries.
++static char lbPrimarySequenceFinished;
++static BOOL LBAllowsBoth(NSGestureRecognizer *first, NSGestureRecognizer *second) {
++    id<NSGestureRecognizerDelegate> delegate = [first delegate];
++    return [delegate respondsToSelector: @selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:)] &&
++           [delegate gestureRecognizer: first shouldRecognizeSimultaneouslyWithGestureRecognizer: second];
++}
++
++static BOOL LBPreventsRecognition(NSGestureRecognizer *winner, NSGestureRecognizer *other) {
++    return winner != other && [other isEnabled] &&
++           [other state] == NSGestureRecognizerStatePossible &&
++           [winner canPreventGestureRecognizer: other] &&
++           [other canBePreventedByGestureRecognizer: winner] &&
++           !LBAllowsBoth(winner, other) && !LBAllowsBoth(other, winner);
++}
++
++// AppKit resets terminal state after dispatch. A recognizer that finished
++// or lost this press must nevertheless stay out until the next press.
++// Keep this bookkeeping local to a window and only allocate on demand.
++- (void) _lbSendPrimaryEvent: (NSEvent *) event toRecognizers: (NSArray *) chain {
++    BOOL pressing = [event type] == NSLeftMouseDown;
++    BOOL releasing = [event type] == NSLeftMouseUp;
++    NSMutableArray *finished = objc_getAssociatedObject(self, &lbPrimarySequenceFinished);
++    if (pressing && finished) {
++        objc_setAssociatedObject(self, &lbPrimarySequenceFinished, nil, OBJC_ASSOCIATION_ASSIGN);
++        finished = nil;
++    }
++    if (!finished && ![chain count])
++        return;
++    [[finished retain] autorelease];
++    if (releasing && finished)
++        objc_setAssociatedObject(self, &lbPrimarySequenceFinished, nil, OBJC_ASSOCIATION_ASSIGN);
++
++    for (NSGestureRecognizer *recognizer in chain) {
++        if (finished && [finished indexOfObjectIdenticalTo: recognizer] != NSNotFound)
++            continue;
++        NSGestureRecognizerState before = [recognizer state];
++        [recognizer _receiveEvent: event];
++        NSGestureRecognizerState state = [recognizer state];
++        if (before == NSGestureRecognizerStatePossible &&
++            (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateEnded)) {
++            // A pan may still be waiting for motion when a later recognizer
++            // wins. Check both earlier and later candidates in the chain.
++            for (NSGestureRecognizer *other in chain) {
++                if ((finished && [finished indexOfObjectIdenticalTo: other] != NSNotFound) ||
++                    !LBPreventsRecognition(recognizer, other))
++                    continue;
++                [other setState: NSGestureRecognizerStateFailed];
++            }
++        }
++    }
++    if (releasing)
++        return;
++    for (NSGestureRecognizer *recognizer in chain) {
++        NSGestureRecognizerState state = [recognizer state];
++        if (state != NSGestureRecognizerStateEnded && state != NSGestureRecognizerStateFailed &&
++            state != NSGestureRecognizerStateCancelled)
++            continue;
++        if (!finished) {
++            finished = [NSMutableArray array];
++            objc_setAssociatedObject(self, &lbPrimarySequenceFinished, finished,
++                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        }
++        if ([finished indexOfObjectIdenticalTo: recognizer] == NSNotFound)
++            [finished addObject: recognizer];
+     }
+ }
+ 
+@@ -4003,8 +4086,13 @@
+     }
+ 
+     NSArray *recognizers = [self _gestureRecognizersForEvent: event];
+-    for (NSGestureRecognizer *recognizer in recognizers)
+-        [recognizer _receiveEvent: event];
++    BOOL pointerSequence = [event type] == NSLeftMouseDown ||
++                           [event type] == NSLeftMouseDragged || [event type] == NSLeftMouseUp;
++    if (pointerSequence && ([recognizers count] || [event type] != NSLeftMouseDragged))
++        [self _lbSendPrimaryEvent: event toRecognizers: recognizers];
++    else
++        for (NSGestureRecognizer *recognizer in recognizers)
++            [recognizer _receiveEvent: event];
+ 
+     BOOL shouldValidateToolbarItems = YES;
+     // OK let's see if anyone else wants it.

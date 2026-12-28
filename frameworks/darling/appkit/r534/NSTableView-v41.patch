@@ -1,0 +1,15 @@
+--- a/NSTableView.m
++++ b/NSTableView.m
+@@ -2111,8 +2111,10 @@
+ 
+         // The stripes carry on below the last row at the height of a row, the colors
+         // continuing in sequence with the rows
+-        CGFloat pitch = numberOfRows > 0 ? [self rectOfRow: 0].size.height
+-                                         : [self _effectiveRowHeight] + _intercellSpacing.height;
++        // LogicBridge: at the height of the table's rowHeight, not that of row 0, which a delegate with rows of several
++        // heights can make a point high (Logic's browser: the empty part of the list then took hundreds of stripes, half
++        // a second). [INFERRED: with rows of one height both are the same; the first row says nothing about empty ones.]
++        CGFloat pitch = [self _effectiveRowHeight] + _intercellSpacing.height;
+         if (pitch > 0.) {
+             CGFloat y = numberOfRows > 0 ? NSMaxY([self rectOfRow: numberOfRows - 1]) : 0.;
+             NSInteger index = numberOfRows;

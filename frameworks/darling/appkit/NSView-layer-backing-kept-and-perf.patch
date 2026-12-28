@@ -1,0 +1,214 @@
+--- a/NSView.m
++++ AppKit/NSView.m
+@@ -252,6 +252,65 @@
+ @implementation NSView (NSViewLayerDelegate)
+ @end
+ 
++
++// LogicBridge diagnostic (LB_PERF=1): where the time of a display pass goes. -drawRect: time per view class (the
++// time of a view excludes its subviews, which are drawn after it) and the time of rendering layer trees.
++// LBPerfReport prints the entries of the pass, largest first, and clears them.
++#include <objc/runtime.h>
++#define LB_PERF_SLOTS 256
++static struct { const char *name; double seconds; double area; unsigned calls; } LBPerfSlots[LB_PERF_SLOTS];
++static int LBPerfCount;
++BOOL LBPerfEnabled(void) {
++    static int enabled = -1;
++    if (enabled < 0)
++        enabled = getenv("LB_PERF") != NULL;
++    return enabled;
++}
++void LBPerfAdd(const char *name, double seconds, double area) {
++    int i;
++    for (i = 0; i < LBPerfCount; i++)
++        if (LBPerfSlots[i].name == name || strcmp(LBPerfSlots[i].name, name) == 0)
++            break;
++    if (i == LBPerfCount) {
++        if (LBPerfCount == LB_PERF_SLOTS)
++            return;
++        LBPerfSlots[LBPerfCount++].name = name;
++        LBPerfSlots[i].seconds = 0; LBPerfSlots[i].area = 0; LBPerfSlots[i].calls = 0;
++    }
++    LBPerfSlots[i].seconds += seconds; LBPerfSlots[i].area += area; LBPerfSlots[i].calls++;
++}
++void LBPerfReport(int top) {
++    double all = 0;
++    unsigned calls = 0;
++    for (int i = 0; i < LBPerfCount; i++) { all += LBPerfSlots[i].seconds; calls += LBPerfSlots[i].calls; }
++    fprintf(stderr, "LB_PERF   accounted %.1fms in %d entries, %u calls\n", all * 1000.0, LBPerfCount, calls);
++    for (int n = 0; n < top; n++) {
++        int best = -1;
++        for (int i = 0; i < LBPerfCount; i++)
++            if (LBPerfSlots[i].seconds > 0 && (best < 0 || LBPerfSlots[i].seconds > LBPerfSlots[best].seconds))
++                best = i;
++        if (best < 0)
++            break;
++        fprintf(stderr, "LB_PERF   %-40s %7.1fms calls=%u area=%.0f\n", LBPerfSlots[best].name, LBPerfSlots[best].seconds * 1000.0,
++                LBPerfSlots[best].calls, LBPerfSlots[best].area);
++        LBPerfSlots[best].seconds = 0;
++    }
++    LBPerfCount = 0;
++}
++
++// LogicBridge: the bitmap a layer-backed view draws into is kept with the view between display passes (it used to be
++// allocated, zeroed and filled with a copy of the layer's contents for every pass of every view), and a view that
++// has nothing to draw gets none: a view whose class does not override -drawRect: draws nothing, and a view that
++// updates its layer itself (-wantsUpdateLayer) needs no bitmap either. Measured on the Logic main window
++// (3072x1628): clearing, allocating and copying these bitmaps was about 70 % of a display pass.
++static char LBBackingContextKey;
++static __thread int LBLockFocusWithoutBacking;
++static BOOL LBViewOverridesDrawRect(NSView *view) {
++    static IMP base;
++    if (base == NULL)
++        base = [NSView instanceMethodForSelector: @selector(drawRect:)];
++    return [view methodForSelector: @selector(drawRect:)] != base;
++}
+ @implementation NSView
+ 
+ // QUIRK: a new view needs its constraints updated and needs layout, so the first layout pass over it calls
+@@ -3819,13 +3878,21 @@
+             CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+             CGFloat width = _frame.size.width;
+             CGFloat height = _frame.size.height;
+-            CGContextRef graphicsPort = CGBitmapContextCreate(
++            BOOL withoutBacking = LBLockFocusWithoutBacking > 0;
++            if (withoutBacking)
++                width = height = 1;
++            CGContextRef kept = withoutBacking ? NULL : (CGContextRef) objc_getAssociatedObject(self, &LBBackingContextKey);
++            if (kept != NULL && (CGBitmapContextGetWidth(kept) != (size_t) width || CGBitmapContextGetHeight(kept) != (size_t) height))
++                kept = NULL;
++            CGContextRef graphicsPort = kept != NULL ? CGContextRetain(kept) : CGBitmapContextCreate(
+                     NULL, width, height, 8, 0, colorSpace,
+                     kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
++            if (kept == NULL && !withoutBacking && graphicsPort != NULL)
++                objc_setAssociatedObject(self, &LBBackingContextKey, (id) graphicsPort, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+             // The layer keeps what the view drew before: drawing (a redisplay
+             // of a dirty rect, or a lockFocus of the view) only changes the
+-            // part it draws, as in a window's backing store.
+-            id previous = [_layer contents];
++            // part it draws, as in a window's backing store. The kept bitmap holds it already.
++            id previous = (kept != NULL || withoutBacking) ? nil : [_layer contents];
+             if (graphicsPort != NULL && previous != nil &&
+                 CFGetTypeID((CFTypeRef) previous) == CGImageGetTypeID()) {
+                 CGImageRef image = (CGImageRef) previous;
+@@ -3911,10 +3978,27 @@
+     NSGraphicsContext *graphicsContext = [NSGraphicsContext currentContext];
+     CGContextRef context = [graphicsContext graphicsPort];
+ 
+-    if (viewBeingPrinted == nil && [self _viewDrawingBecomesLayerContents]) {
+-        CGImageRef image = CGBitmapContextCreateImage(context);
+-        [_layer setContents:(id)image];
+-        CGImageRelease(image);
++    if (viewBeingPrinted == nil && LBLockFocusWithoutBacking == 0 && [self _viewDrawingBecomesLayerContents]) {
++        // LogicBridge: the bitmap kept with the view is the layer's contents itself (its surface is an image); a
++        // copy of the whole bitmap per display pass is not made any more. LB_COPY_LAYER_CONTENTS=1 brings the
++        // copies back (for comparing).
++        static int copies = -1;
++        if (copies < 0)
++            copies = getenv("LB_COPY_LAYER_CONTENTS") != NULL;
++        id surface = nil;
++        if (!copies && (id) context == objc_getAssociatedObject(self, &LBBackingContextKey) &&
++            [(id) context respondsToSelector: @selector(surface)])
++            surface = [(id) context surface];
++        if (surface != nil) {
++            if ([_layer contents] != surface)
++                [_layer setContents: surface];
++            else if ([_layer respondsToSelector: @selector(_startContextTimer)])
++                [_layer performSelector: @selector(_startContextTimer)];
++        } else {
++            CGImageRef image = CGBitmapContextCreateImage(context);
++            [_layer setContents:(id)image];
++            CGImageRelease(image);
++        }
+     }
+ 
+     CGContextRestoreGState(context);
+@@ -4208,9 +4292,21 @@
+     BOOL shouldFlush = NO;
+ 
+     if ([self canDraw]) {
++        // LogicBridge: see LBBackingContextKey above.
++        BOOL layered = _layer != nil && viewBeingPrinted == nil;
++        BOOL updatesLayer = layered && [self wantsUpdateLayer];
++        BOOL nothingToDraw = layered && !updatesLayer && !LBViewOverridesDrawRect(self) && !NSShowAllViews &&
++                             ![NSGraphicsContext inQuartzDebugMode];
++        if (nothingToDraw)
++            goto subviews;
++        if (updatesLayer)
++            LBLockFocusWithoutBacking++;
+         // This view must be locked/unlocked prior to drawing subviews otherwise
+         // gState changes may affect subviews.
++        CFAbsoluteTime perfLock = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+         [self lockFocus];
++        if (perfLock != 0)
++            LBPerfAdd("(lockFocus)", CFAbsoluteTimeGetCurrent() - perfLock, 0);
+ 
+         NSGraphicsContext *context = [NSGraphicsContext currentContext];
+         CGContextRef graphicsPort = [context graphicsPort];
+@@ -4229,8 +4325,13 @@
+ 
+         // A layer keeps its earlier contents (see -_lockFocusInContext:), so
+         // the part being redrawn starts out clear, as a new layer does.
+-        if (_layer != nil && viewBeingPrinted == nil)
++        // An opaque view paints every pixel of what it redraws; clearing first is wasted work for it.
++        if (_layer != nil && viewBeingPrinted == nil && !updatesLayer && ![self isOpaque]) {
++            CFAbsoluteTime perfClear = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+             CGContextClearRect(graphicsPort, rect);
++            if (perfClear != 0)
++                LBPerfAdd("(clear layer rect)", CFAbsoluteTimeGetCurrent() - perfClear, rect.size.width * rect.size.height);
++        }
+ 
+         // [_window dirtyRect:[self convertRect:rect toView:nil]];
+         if ([NSGraphicsContext inQuartzDebugMode]) {
+@@ -4240,7 +4341,10 @@
+             NSAppearance *previousAppearance = NSAppearanceBeginCurrentDrawing([self effectiveAppearance]);
+             @try {
+                 if (_layer != nil && [self wantsUpdateLayer]) {
++                    CFAbsoluteTime perfUpdate = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+                     [self updateLayer];
++                    if (perfUpdate != 0)
++                        LBPerfAdd("(updateLayer)", CFAbsoluteTimeGetCurrent() - perfUpdate, 0);
+                     // A custom backing layer may implement -display (e.g. a Metal
+                     // blit layer). View invalidation must also invalidate that layer.
+                     // The backing layer AppKit made has no drawing of its own, and
+@@ -4248,7 +4352,11 @@
+                     if (![_layer isKindOfClass: [NSViewBackingLayer class]])
+                         [_layer setNeedsDisplay];
+                 }
+-                else
++                else if (LBPerfEnabled()) {
++                    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++                    [self drawRect: rect];
++                    LBPerfAdd(class_getName([self class]), CFAbsoluteTimeGetCurrent() - started, rect.size.width * rect.size.height);
++                } else
+                     [self drawRect: rect];
+             } @finally {
+                 NSAppearanceEndCurrentDrawing(previousAppearance);
+@@ -4259,7 +4367,13 @@
+             }
+         }
+ 
++        CFAbsoluteTime perfUnlock = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
+         [self unlockFocus];
++        if (perfUnlock != 0)
++            LBPerfAdd("(unlockFocus)", CFAbsoluteTimeGetCurrent() - perfUnlock, 0);
++        if (updatesLayer)
++            LBLockFocusWithoutBacking--;
++    subviews:;
+ 
+         SubviewSnapshot snapshot;
+         takeSubviewSnapshot(self, &snapshot);
+@@ -4284,7 +4398,12 @@
+         }
+     }
+ 
+-    [NS_EXTRA(NSView, self)->_layerContext render];
++    if (LBPerfEnabled() && NS_EXTRA(NSView, self)->_layerContext != nil) {
++        CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
++        [NS_EXTRA(NSView, self)->_layerContext render];
++        LBPerfAdd("(layer tree render)", CFAbsoluteTimeGetCurrent() - started, 0);
++    } else
++        [NS_EXTRA(NSView, self)->_layerContext render];
+ 
+     // Don't do anything to interfere with what will be drawn in non-debug mode
+     if ([NSGraphicsContext inQuartzDebugMode] == NO) {

@@ -1,0 +1,97 @@
+--- a/lb_cell_extra.m
++++ b/lb_cell_extra.m
+@@ -44,7 +44,7 @@
+ @implementation NSCell (LBCellExtraPrivate)
+ 
+ // Whether the cell centres its text vertically in its frame (stored; read by -_centerInnerBounds: below).
+-static char LBVerticallyCenteredKey, LBCurrentlyEditingKey, LBMouseDownFlagsKey;
++static char LBVerticallyCenteredKey, LBMouseDownFlagsKey;
+ - (void)_setVerticallyCentered:(BOOL)flag
+ {
+     objc_setAssociatedObject(self, &LBVerticallyCenteredKey, flag ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+@@ -65,13 +65,14 @@
+     return bounds;
+ }
+ 
++// LogicBridge (R564): kept where MAToolKit looks for it, at bit 50 of the cell's flags. (The fields of the control bar do not draw the value that is being typed.)
+ - (void)_setCurrentlyEditing:(BOOL)flag
+ {
+-    objc_setAssociatedObject(self, &LBCurrentlyEditingKey, flag ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if (flag) _cFlags |= (NSUInteger)1 << 50; else _cFlags &= ~((NSUInteger)1 << 50);
+ }
+ - (BOOL)_currentlyEditing
+ {
+-    return objc_getAssociatedObject(self, &LBCurrentlyEditingKey) != nil;
++    return (_cFlags >> 50) & 1;
+ }
+ 
+ - (void)_setMouseDownFlags:(NSInteger)flags
+@@ -89,11 +90,43 @@
+ // Where the button's image goes inside the given rectangle. This is the primitive behind -imageRectForBounds::
+ // subclasses override the public method and call this one from it (MAToolKit's MAButtonCell does), so it runs
+ // NSButtonCell's own computation and never the receiver's override.
+-- (NSRect)_imageRectWithRect:(NSRect)rect
+-{
++// The rectangle comes by reference (MAButtonCell passes its address; read by value it was whatever lay on the stack).
++- (NSRect)_imageRectWithRect:(const NSRect *)bounds
++{
++    NSRect rect = bounds != NULL ? *bounds : NSZeroRect;
+     SEL sel = @selector(imageRectForBounds:);
+     NSRect (*base)(id, SEL, NSRect) = (NSRect (*)(id, SEL, NSRect))class_getMethodImplementation([NSButtonCell class], sel);
+-    return base(self, sel, rect);
++    // LogicBridge: -imageRectForBounds: here gives the image's size at the rectangle's origin, and
++    // -[NSButtonCell drawInteriorWithFrame:inView:] places it afterwards. A caller of this primitive draws its image in
++    // the returned rectangle, so it gets the place: centred, or at the edge the image position names. Without this
++    // MAToolKit's image-only buttons drew their image in the corner (the plug-in window's link button, cut at the top).
++    NSRect image = base(self, sel, rect);
++    if (NSWidth(image) <= 0 || NSHeight(image) <= 0)
++        return image;
++    CGFloat dx = floor((NSWidth(rect) - NSWidth(image)) / 2), dy = floor((NSHeight(rect) - NSHeight(image)) / 2);
++    CGFloat bottom = [[self controlView] isFlipped] ? 2 * dy : 0, top = [[self controlView] isFlipped] ? 0 : 2 * dy;
++    if (getenv("LB_TRACE_BUTTON_IMAGE") != NULL)
++        fprintf(stderr, "LB_BUTTON_IMAGE %s in %s %s flipped %d position %d rect %s image %s frame %s\n", object_getClassName(self),
++                object_getClassName([self controlView]), object_getClassName([[self controlView] superview]), [[self controlView] isFlipped],
++                (int) [self imagePosition], [NSStringFromRect(rect) UTF8String], [NSStringFromRect(image) UTF8String],
++                [NSStringFromRect([[self controlView] frame]) UTF8String]);
++    switch ((int) [self imagePosition]) {
++    case NSImageOnly:
++    case NSImageOverlaps:
++        return NSOffsetRect(image, dx, dy);
++    case NSImageLeft:
++    case 7: // NSImageLeading
++        return NSOffsetRect(image, 0, dy);
++    case NSImageRight:
++    case 8: // NSImageTrailing
++        return NSOffsetRect(image, NSWidth(rect) - NSWidth(image), dy);
++    case NSImageAbove:
++        return NSOffsetRect(image, dx, top);
++    case NSImageBelow:
++        return NSOffsetRect(image, dx, bottom);
++    default:
++        return image;
++    }
+ }
+ 
+ // The contents shown in the alternate state (AppKit's _altContents ivar): the alternate title.
+@@ -168,3 +201,21 @@
+ }
+ 
+ @end
++
++// LogicBridge (R564): +popUpContextMenu:withEvent:forView: shows nothing for a menu without items, but asked the menu's delegate for
++// the items only after that check, once the menu was open. A menu that its delegate fills at the first opening (the Edit, Functions
++// and View menus above Logic's tracks) therefore never opened. The delegate is asked first, as macOS does.
++@interface NSMenu (LBUpdateWithoutSubmenus)
++- (void)_updateWithoutSubmenus;
++@end
++static void (*sPopUpContext)(id, SEL, NSMenu *, NSEvent *, NSView *);
++static void LBPopUpContext(id self, SEL _cmd, NSMenu *menu, NSEvent *event, NSView *view)
++{
++    if (menu != nil && [menu numberOfItems] == 0) [menu _updateWithoutSubmenus];
++    sPopUpContext(self, _cmd, menu, event, view);
++}
++__attribute__((constructor)) static void LBInstallPopUpContext(void)
++{
++    Method method = class_getClassMethod(objc_getClass("NSMenu"), sel_registerName("popUpContextMenu:withEvent:forView:"));
++    if (method != NULL) sPopUpContext = (void *)method_setImplementation(method, (IMP)LBPopUpContext);
++}

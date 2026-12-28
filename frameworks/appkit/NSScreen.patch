@@ -1,0 +1,28 @@
+--- a/NSScreen.m
++++ b/NSScreen.m
+@@ -26,6 +26,8 @@
+ #import <AppKit/NSWindow.h>
+ #import <AppKit/NSWindow-Private.h>
+ #import <CoreGraphics/CoreGraphicsPrivate.h>
++#import <QuartzCore/CADisplayLink.h>
++#import "NSDisplayLinkInternal.h"
+ #include <math.h>
+ 
+ NSNotificationName const NSScreenColorSpaceDidChangeNotification = @"NSScreenColorSpaceDidChangeNotification";
+@@ -419,6 +421,16 @@
+     nil];
+ }
+ 
++// A display link that calls back at the refresh rate of this screen. (R562: Sample Alchemy asks the screen for it, not a view; without it the plug-in's
++// window ended the program.)
++- (CADisplayLink *) displayLinkWithTarget: (id) target selector: (SEL) selector {
++    _NSDisplayLinkTarget *proxy = [[_NSDisplayLinkTarget alloc] initWithOwner: self target: target selector: selector];
++    CADisplayLink *link = [proxy displayLink];
++
++    [proxy release];
++    return link;
++}
++
+ @end
+ 
+ @implementation NSScreen (Darling)

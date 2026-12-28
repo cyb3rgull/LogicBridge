@@ -1,0 +1,26 @@
+--- a/NSViewController.m
++++ b/NSViewController.m
+@@ -35,6 +35,10 @@
+                  withZone: (NSZone *) zone;
+ @end
+ 
++@interface NSBundle (NSNibLoadingBundle)
+++ (NSBundle *) currentNibLoadingBundle;
++@end
++
+ @implementation NSViewController
+ 
+ NS_EXTRA_SYNTHESIZE_COPY(NSViewController, identifier, _identifier, NSUserInterfaceItemIdentifier, identifier, setIdentifier:)
+@@ -59,6 +63,12 @@
+                 [coder decodeObjectForKey: @"NSNibBundleIdentifier"];
+         if (bundleIdentifier != nil)
+             _nibBundle = [NSBundle bundleWithIdentifier: bundleIdentifier];
++        else if (_nibName != nil) {
++            // R562: a controller in a nib that names no bundle for its view's nib means the one it is loaded from, whatever bundle its class is in
++            NSBundle *loading = [NSBundle currentNibLoadingBundle];
++            if ([loading pathForResource: _nibName ofType: @"nib"] != nil)
++                _nibBundle = [loading retain];
++        }
+         NS_EXTRA(NSViewController, self)->_storyboard = [[NSStoryboard _instantiatingStoryboard] retain];
+ 
+         // The objects the view's nib asks its loader for; a storyboard scene archives them with the

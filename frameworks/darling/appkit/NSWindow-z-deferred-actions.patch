@@ -1,0 +1,50 @@
+--- NSWindow.m
++++ NSWindow.m
+@@ -78,6 +78,10 @@
+ #import <objc/runtime.h>
+ #import <objc/objc-internal.h>
+ #import "NSGestureRecognizer-Private.h"
++@interface NSGestureRecognizer (LBDeferredActions)
++- (void) _lbBeginGestureEvent;
++- (void) _lbEndGestureEvent;
++@end
+ #import "private-include/AppKit/NSEventTime.h"
+ #include <pthread.h>
+ 
+@@ -4014,8 +4018,10 @@
+         NSGestureRecognizerState before = [recognizer state];
+         [recognizer _receiveEvent: event];
+         NSGestureRecognizerState state = [recognizer state];
++        // A handler can begin and report its first change in the same event.
+         if (before == NSGestureRecognizerStatePossible &&
+-            (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateEnded)) {
++            (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged ||
++             state == NSGestureRecognizerStateEnded)) {
+             // A pan may still be waiting for motion when a later recognizer
+             // wins. Check both earlier and later candidates in the chain.
+             for (NSGestureRecognizer *other in chain) {
+@@ -4097,11 +4103,20 @@
+     uint64_t lbBegan = pointerSequence && lbTraceMouse ? mach_absolute_time() : 0;
+     const char *lbHit = "-";
+     BOOL lbWithheld = NO;
+-    if (pointerSequence && ([recognizers count] || [event type] != NSLeftMouseDragged))
+-        [self _lbSendPrimaryEvent: event toRecognizers: recognizers];
+-    else
++    // Do not deliver target actions on a recognizer's event-handler stack.
++    // Open the next turn only after the whole chain has finished arbitration.
++    for (NSGestureRecognizer *recognizer in recognizers)
++        [recognizer _lbBeginGestureEvent];
++    @try {
++        if (pointerSequence && ([recognizers count] || [event type] != NSLeftMouseDragged))
++            [self _lbSendPrimaryEvent: event toRecognizers: recognizers];
++        else
++            for (NSGestureRecognizer *recognizer in recognizers)
++                [recognizer _receiveEvent: event];
++    } @finally {
+         for (NSGestureRecognizer *recognizer in recognizers)
+-            [recognizer _receiveEvent: event];
++            [recognizer _lbEndGestureEvent];
++    }
+ 
+     BOOL shouldValidateToolbarItems = YES;
+     // OK let's see if anyone else wants it.

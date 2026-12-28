@@ -1,0 +1,19 @@
+--- a/NSPropertyDescription.m
++++ b/darling-cocotron/CoreData/NSPropertyDescription.m
+@@ -57,6 +57,16 @@
+ 
+     _entity = [coder decodeObjectForKey: @"NSEntity"];
+     _propertyName = [[coder decodeObjectForKey: @"NSPropertyName"] copy];
++    // LogicBridge: the flags and descriptions a compiled model (.mom) stores with each property; they were not read,
++    // so every property counted as required and persistent (Logic's MASearchKitIndex has transient ones).
++    _optional = [coder decodeBoolForKey: @"NSIsOptional"];
++    _transient = [coder decodeBoolForKey: @"NSIsTransient"];
++    id userInfo = [coder decodeObjectForKey: @"NSUserInfo"];
++    _userInfo = [userInfo isKindOfClass: [NSDictionary class]] ? [userInfo copy] : nil;
++    id predicates = [coder decodeObjectForKey: @"NSValidationPredicates"];
++    id warnings = [coder decodeObjectForKey: @"NSValidationWarnings"];
++    _validationPredicates = [predicates isKindOfClass: [NSArray class]] ? [predicates copy] : nil;
++    _validationWarnings = [warnings isKindOfClass: [NSArray class]] ? [warnings copy] : nil;
+ 
+     return self;
+ }

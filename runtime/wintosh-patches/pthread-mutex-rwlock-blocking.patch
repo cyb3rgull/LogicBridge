@@ -1,0 +1,48 @@
+--- a/darling_windows_stdio.cpp
++++ darling_windows_stdio.cpp
+@@ -4433,16 +4433,11 @@
+ 	auto* value = PthreadMutexFromStorage(mutex);
+ 	if (value == nullptr) return 22;
+ 	darling_windows_pthread_testcancel();
+-	if (value->type == 2) {
+-		const auto result = value->lock_result();
+-		if (result != 0) return result;
+-		return 0;
+-	}
+-	while (!value->try_lock()) {
+-		Sleep(1);
+-		darling_windows_pthread_testcancel();
+-	}
+-	return 0;
++	// LogicBridge: a contended lock waits in the lock itself (an SRW lock, woken when the owner unlocks), as Darwin's
++	// mutex does. It used to poll with Sleep(1), which lasts up to a timer tick (15.6 ms by default) per attempt: every
++	// short contention between two threads (an atomic property, the run loop, the audio and display threads) cost
++	// milliseconds, and a polling waiter could miss a lock that another thread kept taking again.
++	return value->lock_result();
+ }
+ 
+ extern "C" int darling_windows_pthread_mutex_trylock(void* mutex)
+@@ -4910,10 +4905,7 @@
+ 	auto* value = PthreadRwlockFromStorage(lock);
+ 	if (value == nullptr) return 22;
+ 	darling_windows_pthread_testcancel();
+-	while (!value->try_lock_shared()) {
+-		Sleep(1);
+-		darling_windows_pthread_testcancel();
+-	}
++	value->lock_shared();   // LogicBridge: waits in the SRW lock instead of polling with Sleep(1) (see mutex_lock)
+ 	darling_rwlock_read_modes[lock] = true;
+ 	return 0;
+ }
+@@ -4923,10 +4915,7 @@
+ 	auto* value = PthreadRwlockFromStorage(lock);
+ 	if (value == nullptr) return 22;
+ 	darling_windows_pthread_testcancel();
+-	while (!value->try_lock()) {
+-		Sleep(1);
+-		darling_windows_pthread_testcancel();
+-	}
++	value->lock();   // LogicBridge: waits in the SRW lock instead of polling with Sleep(1) (see mutex_lock)
+ 	darling_rwlock_read_modes[lock] = false;
+ 	return 0;
+ }

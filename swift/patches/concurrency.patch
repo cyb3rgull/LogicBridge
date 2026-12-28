@@ -1,0 +1,24 @@
+--- Runtimes/Core/Concurrency/DispatchGlobalExecutor.cpp
++++ Runtimes/Core/Concurrency/DispatchGlobalExecutor.cpp
+@@ -76,7 +76,7 @@
+ static void dispatchEnqueue(dispatch_queue_t queue, SwiftJob *job,
+                             dispatch_qos_class_t qos, void *executorQueue) {
+   job->schedulerPrivate[Job::DispatchQueueIndex] = executorQueue;
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && !defined(LOGICBRIDGE)
+   // dispatch_async_swift_job is SPI available in macOS 12 and iOS 15, so older
+   // deployment targets need the dispatch_async_f fallback below.
+   if (__builtin_available(macOS 12.0, iOS 15.0, tvOS 15.0, watchOS 8.0, *)) {
+--- Runtimes/Core/cmake/modules/AvailabilityMacros.cmake
++++ Runtimes/Core/cmake/modules/AvailabilityMacros.cmake
+@@ -25,6 +25,10 @@
+         endif()
+       else()
+         string(REGEX MATCH "${SwiftCore_SWIFT_AVAILABILITY_PLATFORM} ([0-9]+(\.[0-9]+)+)" platform_version "${def}")
++        # LogicBridge: newer entries use the "anyAppleOS <version>" shorthand.
++        if(NOT platform_version)
++          string(REGEX MATCH "anyAppleOS ([0-9]+(\.[0-9]+)+)" platform_version "${def}")
++        endif()
+         string(REGEX MATCH "[0-9]+(\.[0-9]+)+" version "${platform_version}")
+         if(NOT version STREQUAL "9999" AND version VERSION_GREATER CMAKE_OSX_DEPLOYMENT_TARGET)
+           string(REGEX REPLACE ":.*" ":${SwiftCore_SWIFT_AVAILABILITY_PLATFORM} ${CMAKE_OSX_DEPLOYMENT_TARGET}" current "${current}")

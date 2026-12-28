@@ -1,0 +1,59 @@
+--- a/NSSQLiteApple.m
++++ b/darling-cocotron/CoreData/NSSQLitePersistentStore+Apple.m
+@@ -453,6 +453,15 @@
+ 
+ @implementation NSSQLitePersistentStore (AppleFormat)
+ 
++// Every connection waits for another connection's write transaction to end (an import that runs in another context
++// or coordinator) instead of failing at once with SQLITE_BUSY, as Core Data's own SQLite connections do.
++static const int kAPBusyTimeoutMS = 30000;
++static int apOpen(NSString *path, int flags, sqlite3 **database) {
++    int rc = sqlite3_open_v2([path fileSystemRepresentation], database, flags, NULL);
++    if (rc == SQLITE_OK) sqlite3_busy_timeout(*database, kAPBusyTimeoutMS);
++    return rc;
++}
++
+ + (BOOL)_isAppleFormatAtPath:(NSString *)path {
+     sqlite3 *database = NULL;
+     sqlite3_stmt *statement = NULL;
+@@ -462,9 +471,12 @@
+     // A read-only connection cannot roll back an interrupted save (a hot journal), so a writable one is tried too.
+     for (int attempt = 0; attempt < 2 && !result; attempt++) {
+         int flags = (attempt ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY) | SQLITE_OPEN_FULLMUTEX;
+-        if (sqlite3_open_v2([path fileSystemRepresentation], &database, flags, NULL) == SQLITE_OK &&
++        if (apOpen(path, flags, &database) == SQLITE_OK &&
+             sqlite3_prepare_v2(database, "SELECT Z_UUID FROM Z_METADATA", -1, &statement, NULL) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW)
+             result = YES;
++        if (!result && getenv("LB_TRACE_COREDATA"))
++            fprintf(stderr, "LB_COREDATA format check attempt %d of %s: %s\n", attempt, [path fileSystemRepresentation],
++                    database ? sqlite3_errmsg(database) : "no connection");
+         sqlite3_finalize(statement);
+         statement = NULL;
+         sqlite3_close(database);
+@@ -477,7 +489,7 @@
+     sqlite3 *database = NULL;
+     sqlite3_stmt *statement = NULL;
+     NSMutableDictionary *metadata = nil;
+-    if (sqlite3_open_v2([path fileSystemRepresentation], &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK &&
++    if (apOpen(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, &database) == SQLITE_OK &&
+         sqlite3_prepare_v2(database, "SELECT Z_UUID, Z_PLIST FROM Z_METADATA", -1, &statement, NULL) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW) {
+         NSData *plist = blobColumn(statement, 1);
+         id stored = plist ? [NSPropertyListSerialization propertyListWithData:plist options:NSPropertyListMutableContainers format:NULL error:NULL] : nil;
+@@ -497,7 +509,7 @@
+     NSMutableDictionary *stored = [NSMutableDictionary dictionaryWithDictionary:metadata];
+     [stored removeObjectForKey:NSStoreUUIDKey];
+     NSData *plist = [NSPropertyListSerialization dataWithPropertyList:stored format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+-    BOOL result = plist && sqlite3_open_v2([path fileSystemRepresentation], &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK &&
++    BOOL result = plist && apOpen(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, &database) == SQLITE_OK &&
+         sqlite3_prepare_v2(database, "UPDATE Z_METADATA SET Z_PLIST=?", -1, &statement, NULL) == SQLITE_OK &&
+         sqlite3_bind_blob(statement, 1, [plist bytes], (int)[plist length], SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE;
+     sqlite3_finalize(statement);
+@@ -511,7 +523,7 @@
+     NSString *path = [[self URL] path];
+     int flags = (_isReadOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX;
+     if (sqlite3_open_v2([path fileSystemRepresentation], &_database, flags, NULL) != SQLITE_OK) return AP_ERROR(error, NSPersistentStoreOpenError);
+-    sqlite3_busy_timeout(_database, 5000);
++    sqlite3_busy_timeout(_database, kAPBusyTimeoutMS);
+     NSDictionary *pragmas = [[self options] objectForKey:NSSQLitePragmasOption];
+     if (!_isReadOnly && [pragmas isKindOfClass:[NSDictionary class]]) {
+         for (NSString *name in pragmas) {

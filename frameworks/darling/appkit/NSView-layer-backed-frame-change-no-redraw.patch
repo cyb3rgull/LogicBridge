@@ -1,0 +1,12 @@
+2286a2287,2297
+>     // LogicBridge: a view with a layer of its own is composited from that layer, as on macOS (where every view is
+>     // layer-backed and the flags stay clear): moving it changes nothing that was drawn, so neither it nor its
+>     // superview is drawn again; a new size redraws the view itself (layerContentsRedrawPolicy
+>     // NSViewLayerContentsRedrawDuringViewResize, the default). Views without a layer keep the repaint above.
+>     if (self->_layer != nil && self->_superview != nil && [self->_superview layer] != nil) {
+>         if (!NSEqualSizes(oldFrameSize, frame.size))
+>             [self setNeedsDisplay: YES];
+>         else
+>             ((void (*)(id, SEL)) objc_msgSend)(self, @selector(_lbVisibleRectChanged));   // a large view's bitmap follows what is now visible (only new parts drawn)
+>         return YES;
+>     }

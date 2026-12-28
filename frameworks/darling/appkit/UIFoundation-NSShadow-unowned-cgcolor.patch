@@ -1,0 +1,16 @@
+--- a/NSShadow.m
++++ b/darling/src/private-frameworks/UIFoundation/src/NSShadow.m
+@@ -140,9 +140,11 @@
+ 
+     CGColorRef color = [(id<_UIFoundationShadowColor>) _color CGColorRef];
+ 
++    // LogicBridge: -CGColorRef answers the colour's own CGColor (as -CGColor does), which the caller does not own;
++    // releasing it here over-released it and crashed once catalog colours (Logic's DarkButtonShadow) reached a shadow.
++    // [INFERRED: the ownership of the private -CGColorRef is not documented; AppKit's implementations here return
++    // the unowned -CGColor.]
+     CGContextSetShadowWithColor(context, _offset, _blurRadius, color);
+-
+-    CGColorRelease(color);
+ }
+ 
+ @end

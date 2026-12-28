@@ -1,0 +1,15 @@
+--- a/NSSubqueryExpression.m
++++ b/darling-foundation/src/NSSubqueryExpression.m
+@@ -248,6 +248,12 @@
+     }
+ 
+     NSString *variable = [self variable];
++    // LogicBridge: a predicate evaluated without substitution variables has no context; the iterator variable still
++    // needs somewhere to be bound ("Cannot evaluate unbound variable" for every SUBQUERY otherwise).
++    if (context == nil)
++    {
++        context = [NSMutableDictionary dictionary];
++    }
+     id originalContextBinding = [context valueForKey:variable];
+     NSMutableArray *selectedValues = [NSMutableArray array];
+ 
