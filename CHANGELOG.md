@@ -2,6 +2,13 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.576 (R576) · 28 December 2026
+
+**Fixed**
+- Knobs, sliders and buttons have smooth edges at scales such as 125 % and 150 %. Before, pixels were left out when a picture was made smaller.
+- The knob of the master volume sits in the middle, and the dark line at the right end of its groove is gone.
+- Texts, symbols and controls no longer sit up to one pixel too low.
+
 ## 0.575 (R575) · 28 December 2026
 
 **Fixed**

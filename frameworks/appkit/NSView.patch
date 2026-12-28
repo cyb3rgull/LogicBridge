@@ -1543,7 +1543,7 @@
      } else {
          CGAffineTransform transform = CGAffineTransformIdentity;
          if (viewBeingPrinted != nil) {
-@@ -4158,7 +4960,7 @@
+@@ -4158,11 +4960,23 @@
          NSView *targetView = viewBeingPrinted == nil ? self : viewBeingPrinted;
          transform = CGAffineTransformConcat(transform,
                                              [targetView transformToLayer]);
@@ -1552,7 +1552,23 @@
          if (partial != nil) {
              CGRect layerPart = CGRectApplyAffineTransform(NSRectToCGRect([partial rectValue]), [self transformToLayer]);
              transform = CGAffineTransformConcat(transform, CGAffineTransformMakeTranslation(-layerPart.origin.x, -layerPart.origin.y));
-@@ -4174,7 +4976,7 @@
+         }
++        // LogicBridge, R576: a bitmap of a fraction of a pixel more than its view has that fraction at the end of the view's coordinates. In a flipped
++        // view that is the last row. (It was the first one in any view: the layer shows the bitmap from the upper edge of a flipped view, so all that
++        // was drawn there lay up to a pixel too low, and lines at whole points between two rows. The knob of the master volume.)
++        static int fromBelow = -1;
++        if (fromBelow < 0)
++            fromBelow = getenv("LB_NO_TOP_ROW") != NULL;
++        if (!fromBelow && viewBeingPrinted == nil && [self isFlipped] && object_getClass((id) graphicsPort) == [NSViewScaledLayerContext class]) {
++            CGFloat points = partial != nil ? [partial rectValue].size.height : _bounds.size.height, scale = CGContextGetUserSpaceToDeviceSpaceTransform(graphicsPort).a;
++            CGFloat more = CGBitmapContextGetHeight(graphicsPort) / fabs(scale) - points;
++            if (scale != 0 && more > 0 && more * fabs(scale) < 1)
++                transform = CGAffineTransformConcat(transform, CGAffineTransformMakeTranslation(0, more));
++        }
+         CGContextSetCTM(graphicsPort, transform);
+     }
+ 
+@@ -4174,7 +4988,7 @@
  }
  
  - (void) _lbRedisplayPartial {
@@ -1561,7 +1577,7 @@
      if (partial != nil)
          [self setNeedsDisplayInRect: [partial rectValue]];
  }
-@@ -4191,19 +4993,41 @@
+@@ -4191,19 +5005,41 @@
          for (NSView *subview in _subviews)
              if (!subview.hidden)
                  [subview _lbVisibleRectChanged];
@@ -1606,7 +1622,7 @@
      if (bytes == NULL || !NSEqualSizes(moved.size, old.size)) {
          if (LBPerfEnabled())
              fprintf(stderr, "LB_PERF partial backing cannot move %s (%s -> %s)\n", class_getName([self class]),
-@@ -4219,6 +5043,7 @@
+@@ -4219,6 +5055,7 @@
      // (old.x - new.x, new.maxY - old.maxY) pixels.
      long dx = lround((CGRectGetMinX(oldLayer) - CGRectGetMinX(newLayer)) * scale);
      long dy = lround((CGRectGetMaxY(newLayer) - CGRectGetMaxY(oldLayer)) * scale);
@@ -1614,7 +1630,7 @@
      if (labs(dx) >= (long) width || labs(dy) >= (long) height) {
          memset(bytes, 0, rowBytes * height);
      } else {
-@@ -4244,13 +5069,17 @@
+@@ -4244,13 +5081,17 @@
      if (perfMove != 0)
          fprintf(stderr, "LB_PERF partial backing moved %s by %ld,%ld px in %.1fms\n", class_getName([self class]), dx, dy,
                  (CFAbsoluteTimeGetCurrent() - perfMove) * 1000.0);
@@ -1635,7 +1651,7 @@
      if ([_layer respondsToSelector: @selector(_lbContentsDidChange)])
          [_layer performSelector: @selector(_lbContentsDidChange)];
      // What comes into the bitmap: the parts of the new part that the old one did not have.
-@@ -4301,44 +5130,54 @@
+@@ -4301,44 +5142,54 @@
      NSGraphicsContext *graphicsContext = [NSGraphicsContext currentContext];
      CGContextRef context = [graphicsContext graphicsPort];
  
@@ -1728,7 +1744,7 @@
  }
  
  - (BOOL) needsToDrawRect: (NSRect) rect {
-@@ -4467,35 +5306,12 @@
+@@ -4467,35 +5318,12 @@
      [self displayRect: [self visibleRect]];
  }
  
@@ -1768,7 +1784,7 @@
          int count = NS_EXTRA(NSView, self)->_invalidRectCount;
          // Many small separate areas (the level meters of all tracks) are drawn one by one, not as their union.
          NSRect stackRects[64], *rects = stackRects;
-@@ -4509,6 +5325,12 @@
+@@ -4509,6 +5337,12 @@
                  for (int i = 0; i < count; i++) {
                      for (int j = i + 1; j < count; j++) {
                          if (NSIntersectsRect(rects[i], rects[j])) {
@@ -1781,7 +1797,7 @@
                              rects[i] = NSUnionRect(rects[i], rects[j]);
                              rects[j] = rects[--count];
                              j = i;
-@@ -4526,17 +5348,39 @@
+@@ -4526,17 +5360,39 @@
                  }
                  CGFloat uniArea = uni.size.width * uni.size.height;
                  if (uniArea > sumArea * 1.5) {
@@ -1825,7 +1841,7 @@
      }
  
  display_subviews:
-@@ -4544,11 +5388,14 @@
+@@ -4544,11 +5400,14 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1845,7 +1861,7 @@
  }
  
  - (void) displayIfNeeded {
-@@ -4565,15 +5412,18 @@
+@@ -4565,15 +5424,18 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1873,7 +1889,7 @@
  }
  
  - (void) displayIfNeededInRectIgnoringOpacity: (NSRect) rect {
-@@ -4585,16 +5435,19 @@
+@@ -4585,16 +5447,19 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1903,7 +1919,7 @@
  }
  
  - (void) displayIfNeededIgnoringOpacity {
-@@ -4604,11 +5457,14 @@
+@@ -4604,11 +5469,14 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1923,7 +1939,7 @@
  }
  
  - (void) displayRect: (NSRect) rect {
-@@ -4649,7 +5505,1102 @@
+@@ -4649,7 +5517,1102 @@
      return rect;
  }
  
@@ -2202,9 +2218,9 @@
 +        wide > LBMaxBackingSide || high > LBMaxBackingSide || wide * high > LBMaxBackingPixels)
 +        return NO;
 +    // Row 0 is the top: the first point of a flipped view, the last one of any other. A bitmap of a fraction of a pixel more than its
-+    // part has that fraction in its first row.
++    // part has that fraction at the end of the view's coordinates (R576), in its last or first row.
 +    CGFloat right = (from.origin.x - to.origin.x) * scale, down = [view isFlipped] ?
-+            (from.origin.y - to.origin.y) * scale - ((CGFloat) height - from.size.height * scale) :
++            (from.origin.y - to.origin.y) * scale - (getenv("LB_NO_TOP_ROW") != NULL ? (CGFloat) height - from.size.height * scale : 0) :
 +            (NSMaxY(to) - from.origin.y) * scale - (CGFloat) height;
 +    CGContextRef made = NSViewCreateScaledLayerContext((size_t) wide, (size_t) high, scale);
 +    uint8_t *target = made != NULL ? CGBitmapContextGetData(made) : NULL, *source = CGBitmapContextGetData(kept);
@@ -3026,7 +3042,7 @@
      NSRect visibleRect = [self visibleRect];
  
      rect = NSIntersectionRect(rect, visibleRect);
-@@ -4659,10 +6610,17 @@
+@@ -4659,10 +6622,17 @@
  
      [self _layerBackSubviewsOverLayerBackedSiblings];
  
@@ -3047,7 +3063,7 @@
      if ([self canDraw]) {
          // LogicBridge: see LBBackingContextKey above.
          BOOL layered = _layer != nil && viewBeingPrinted == nil;
-@@ -4671,177 +6629,338 @@
+@@ -4671,177 +6641,338 @@
                               ![NSGraphicsContext inQuartzDebugMode];
          if (LBTraceDrawMatches(self))
              fprintf(stderr, "LB_DRAW display %s layered %d updatesLayer %d nothingToDraw %d rect %s\n",
@@ -3534,7 +3550,7 @@
          CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
          [NS_EXTRA(NSView, self)->_layerContext render];
          LBPerfAdd("(layer tree render)", CFAbsoluteTimeGetCurrent() - started, 0);
-@@ -4850,7 +6969,7 @@
+@@ -4850,7 +6981,7 @@
  
      // Don't do anything to interfere with what will be drawn in non-debug mode
      if ([NSGraphicsContext inQuartzDebugMode] == NO) {
@@ -3543,7 +3559,7 @@
  
          // Rects being drawn are only valid while we redraw
          clearRectsBeingRedrawn(self);
-@@ -5493,10 +7612,12 @@
+@@ -5493,10 +7624,12 @@
          if (!NS_EXTRA(NSView, self)->_needsUpdateConstraints)
              NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = YES;
          NS_EXTRA(NSView, self)->_needsUpdateConstraints = YES;
@@ -3556,7 +3572,7 @@
      [self->_window setViewsNeedDisplay: YES];
      [[self superview] _subviewIntrinsicContentSizeDidChange: self];
  }
-@@ -5823,7 +7944,9 @@
+@@ -5823,7 +7956,9 @@
      NS_EXTRA(NSView, self)->_needsUpdateConstraints = flag;
      NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = NO;
      if (flag) {
@@ -3566,7 +3582,7 @@
          layoutInputsChanged(self);
      }
  }
-@@ -5859,30 +7982,120 @@
+@@ -5859,30 +7994,120 @@
  }
  
  - (void) updateConstraintsForSubtreeIfNeeded {
@@ -3693,7 +3709,7 @@
      if (NS_EXTRA(NSView, self)->_needsLayout) {
          NSViewController *controller = [NS_EXTRA(NSView, self)->_viewController retain];
          @try {
-@@ -5893,15 +8106,39 @@
+@@ -5893,15 +8118,39 @@
              [controller release];
          }
      }
@@ -3739,7 +3755,7 @@
      }
  }
  
-@@ -5910,16 +8147,22 @@
+@@ -5910,16 +8159,22 @@
  // the update before that pass ran with this size, so it would only start the pass again (a host whose -layout
  // invalidates its intrinsic size and whose -updateConstraints asks for a layout is one such loop).
  - (BOOL) _subtreeNeedsUpdateConstraintsAfterPassAt: (uint64_t) passStart inPassOver: (NSView *) root {
@@ -3767,7 +3783,7 @@
      }
      if (!NS_EXTRA(NSView, self)->_needsUpdateConstraints)
          return needs;
-@@ -6121,8 +8364,13 @@
+@@ -6121,8 +8376,13 @@
      NS_EXTRA(NSView, self)->_frameTransform = transform;
      if (NS_EXTRA(NSView, self)->_hasFrameTransform)
          configureLayerFrameTransform(self);

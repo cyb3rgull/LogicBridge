@@ -1,6 +1,24 @@
 --- a/NSSliderCell.m
 +++ b/NSSliderCell.m
-@@ -702,17 +702,22 @@
+@@ -550,7 +550,16 @@
+ }
+ 
+ - (void) drawKnob {
+-    [self drawKnob: [self knobRectFlipped: [[self controlView] isFlipped]]];
++    NSView *view = [self controlView], *around = [view superview];
++    NSRect knob = [self knobRectFlipped: [view isFlipped]];
++    // LogicBridge, R576: a slider a point lower than the view behind it, which draws its groove (Logic's master volume: 21 points in 22), has the knob half
++    // a point off the middle of the groove. In whole pixels that is one or none. Where a point is not a whole number of pixels it became one, at a groove of
++    // 24 pixels, to be seen at once: there the half point is taken out.
++    CGFloat scale = [[view window] backingScaleFactor];
++    if (scale != floor(scale) && [self isVertical] == 0 && _numberOfTickMarks <= 0 && [view isFlipped] && ![around isFlipped] &&
++        NSMinY([view frame]) == 0 && NSHeight([view bounds]) == 21 && NSHeight([around bounds]) == 22)
++        knob.origin.y -= 0.5;
++    [self drawKnob: knob];
+ }
+ 
+ - (void) drawKnob: (NSRect) rect {
+@@ -702,17 +711,22 @@
  // 	1. test hit in knob.. if so, go on to 3
  //	2. test hit in bar. if hit, move knob to click location
  //	3. track knob.
@@ -30,7 +48,7 @@
  
      double percentPixels = length > 0 ? (position - g.k / 2) / length : 0;
  
-@@ -748,31 +753,29 @@
+@@ -748,31 +762,29 @@
  
      double value = (percentAngle * (_maxValue - _minValue)) + _minValue;
  
@@ -70,7 +88,7 @@
      return YES;
  }
  
-@@ -794,8 +797,7 @@
+@@ -794,8 +806,7 @@
                                            at: (NSPoint) currentPoint
                                        inView: (NSView *) controlView
  {
@@ -80,7 +98,7 @@
      [controlView setNeedsDisplayInRect: _lastRect];
  
      return YES;
-@@ -805,8 +807,7 @@
+@@ -805,8 +816,7 @@
                                              at: (NSPoint) currentPoint
                                          inView: (NSView *) controlView
  {

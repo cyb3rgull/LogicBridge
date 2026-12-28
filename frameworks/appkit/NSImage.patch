@@ -8,7 +8,42 @@
  @end
  
  static CGFloat symbolTextStylePointSize(NSFontTextStyle style);
-@@ -2565,6 +2566,28 @@
+@@ -2171,6 +2172,25 @@
+ }
+ 
+ // The image drawn as one piece, stretched to fill the rectangle.
++// LogicBridge, R576: where the parts of one image are drawn side by side (the ends and the stretched middle of the master volume), they meet in a
++// line that at 125 % often lies within a pixel. A clip takes such a pixel in as a whole, so both parts were laid over it: a dark line. An edge at
++// which the image goes on is therefore moved to the next whole pixel, by the same rule for both sides; one at the end of the image stays.
++static NSRect partOnPixels(CGContextRef context, NSRect rect, NSRect whole) {
++    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform(context);
++    if (t.a == 0 || t.d == 0 || fabs(t.b) > 1e-9 || fabs(t.c) > 1e-9 || rect.size.width < 0 || rect.size.height < 0 || getenv("LB_NO_FINE_IMAGES") != NULL)
++        return rect;
++    CGFloat edges[4] = {NSMinX(rect), NSMaxX(rect), NSMinY(rect), NSMaxY(rect)};
++    const CGFloat ends[4] = {NSMinX(whole), NSMaxX(whole), NSMinY(whole), NSMaxY(whole)};
++    for (int i = 0; i < 4; i++) {
++        const CGFloat scale = i < 2 ? t.a : t.d, move = i < 2 ? t.tx : t.ty;
++        if (fabs((edges[i] - ends[i]) * scale) > 0.01)
++            edges[i] = (floor(edges[i] * scale + move + 0.5 + 1.0 / 4096) - move) / scale;
++    }
++    if ((edges[1] - edges[0]) * fabs(t.a) < 0.99 || (edges[3] - edges[2]) * fabs(t.d) < 0.99)
++        return rect;
++    return NSMakeRect(edges[0], edges[2], edges[1] - edges[0], edges[3] - edges[2]);
++}
++
+ - (void) _drawPlainInRect: (NSRect) rect
+                  fromRect: (NSRect) source
+                 operation: (NSCompositingOperation) operation
+@@ -2225,7 +2245,7 @@
+                                       fullRect.size.width * sx, fullRect.size.height * sy);
+             context = NSCurrentGraphicsPort();
+             CGContextSaveGState(context);
+-            CGContextClipToRect(context, NSRectToCGRect(rect));
++            CGContextClipToRect(context, NSRectToCGRect(partOnPixels(context, rect, whole)));
+             CGContextSetAlpha(context, fraction);
+             [[NSGraphicsContext currentContext] setCompositingOperation: operation];
+             [self drawRepresentation: any inRect: whole];
+@@ -2565,6 +2585,28 @@
      NS_EXTRA(NSImage, self)->_accessibilityDescription = description;
  }
  
@@ -37,7 +72,7 @@
  // Darling does not ship SF Symbols artwork (it is Apple's proprietary asset
  // catalog). A few symbols that apps commonly use have simple drawings of our
  // own (NSImageSymbolGlyphs.m), sized like a symbol at the configured point
-@@ -2632,6 +2655,7 @@
+@@ -2632,6 +2674,7 @@
      [image unlockFocus];
  #endif /* __BLOCKS__ */
      [image setTemplate: YES];
@@ -45,7 +80,7 @@
      [image setAccessibilityDescription: description];
      NS_EXTRA(NSImage, image)->_symbolConfiguration = [configuration retain];
      NS_EXTRA(NSImage, image)->_symbolName = [glyph copy];
-@@ -2709,6 +2733,14 @@
+@@ -2709,6 +2752,14 @@
      // configuration of any other kind does not change its size.
      // Test: tests/appkit-nsimage-symbol-name-catalog-actool.m
      NSAssetCatalog *source = NS_EXTRA(NSImage, self)->_catalogSymbolSource;
@@ -60,7 +95,7 @@
      if (source != nil) {
          CGFloat pointSize = [configuration _requestedPointSize];
          if (pointSize <= 0 && [configuration _requestedTextStyle] != nil)
-@@ -2718,6 +2750,11 @@
+@@ -2718,6 +2769,11 @@
                                             weight: [configuration _requestedWeight]
                                              scale: [configuration _requestedScale]];
          if (image != nil) {
@@ -72,7 +107,7 @@
              [NS_EXTRA(NSImage, image)->_symbolConfiguration release];
              NS_EXTRA(NSImage, image)->_symbolConfiguration =
                      [(configuration != nil ? configuration : [NSImageSymbolConfiguration configurationWithScale: 0]) retain];
-@@ -2799,9 +2836,18 @@
+@@ -2799,9 +2855,18 @@
  
  + (instancetype) configurationWithHierarchicalColor: (NSColor *) color {
      NSImageSymbolConfiguration *result = [[[self alloc] init] autorelease];

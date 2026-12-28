@@ -550,7 +550,16 @@ typedef struct {
 }
 
 - (void) drawKnob {
-    [self drawKnob: [self knobRectFlipped: [[self controlView] isFlipped]]];
+    NSView *view = [self controlView], *around = [view superview];
+    NSRect knob = [self knobRectFlipped: [view isFlipped]];
+    // LogicBridge, R576: a slider a point lower than the view behind it, which draws its groove (Logic's master volume: 21 points in 22), has the knob half
+    // a point off the middle of the groove. In whole pixels that is one or none. Where a point is not a whole number of pixels it became one, at a groove of
+    // 24 pixels, to be seen at once: there the half point is taken out.
+    CGFloat scale = [[view window] backingScaleFactor];
+    if (scale != floor(scale) && [self isVertical] == 0 && _numberOfTickMarks <= 0 && [view isFlipped] && ![around isFlipped] &&
+        NSMinY([view frame]) == 0 && NSHeight([view bounds]) == 21 && NSHeight([around bounds]) == 22)
+        knob.origin.y -= 0.5;
+    [self drawKnob: knob];
 }
 
 - (void) drawKnob: (NSRect) rect {

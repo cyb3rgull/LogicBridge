@@ -132,11 +132,99 @@ static void forget(Kept *k) {
     free(k->bytes);
     memset(k, 0, sizeof *k);
 }
+// ---- the pixels of an image in another size (R576) ----
+// Logic brings its controls in the size of a Retina screen, twice the points, and draws many of them without interpolation: there a pixel of the
+// image is one of the screen. At 125 % 8 pixels become 5. Onyx2D took the nearest one of them and left the others out (or mixed two, for the other
+// qualities): the rims of the volume and pan knobs were in tatters. Here each pixel is what the image has in its place, by area. An image that is
+// enlarged with interpolation is still mixed from its neighbours, one enlarged without keeps its edges, all of the same width.
+// An edge of the place that lies within a pixel: where the image is clear there, it stays there. Where it is not, it goes to the next whole pixel:
+// the parts of a stretched picture meet in it, and both would be laid over it in part (a line at the end of the slider for the master volume).
+// An image with the pixels of its place is shown pixel for pixel. LB_NO_FINE_IMAGES=1: as before.
+static BOOL making;
+static BOOL clearEdge(const uint32_t *p, size_t start, size_t step, size_t n) {
+    for (size_t i = 0; i < n; i++) if (p[start + i * step] >> 24 > 8) return NO;
+    return YES;
+}
+typedef struct { long at, count; double from, to, size; BOOL area, mirrored; } Along; // one direction: the pixels at..at+count show the source between from and to
+static double weight(const Along *a, long pixel, long k) {
+    const double low = fmax(pixel, a->from), high = fmin(pixel + 1.0, a->to), unit = a->size / (a->to - a->from);
+    if (high <= low) return 0;
+    if (a->mirrored) k = (long) a->size - 1 - k;
+    if (a->area) { const double l = fmax((low - a->from) * unit, k), h = fmin((high - a->from) * unit, k + 1.0); return h > l ? (h - l) / unit : 0; }
+    const double c = fmin(fmax((pixel + 0.5 - a->from) * unit - 0.5, 0), a->size - 1);
+    return fmax(0, 1 - fabs(c - k)) * (high - low);
+}
+static void span(const Along *a, long pixel, long *first, long *last) {
+    const double unit = a->size / (a->to - a->from), c = (pixel + 0.5 - a->from) * unit, reach = fmax(unit / 2, 0.5) + 1.5;
+    long l = (long) fmax(0, floor(c - reach)), h = (long) fmin(a->size - 1, ceil(c + reach));
+    if (l > h) l = h = l >= (long) a->size ? (long) a->size - 1 : 0; // (beyond an end)
+    if (l < 0) l = 0;
+    if (a->mirrored) { const long m = (long) a->size - 1 - h; h = (long) a->size - 1 - l; l = m; }
+    *first = l; *last = h;
+}
+static Along along(double from, double to, size_t size, BOOL mirrored, BOOL sharp, BOOL clearLow, BOOL clearHigh, BOOL alike) {
+    if (alike) { from = floor(from + 0.5 + 1.0 / 4096); to = from + size; }
+    else {
+        const double l = clearLow ? from : floor(from + 0.5 + 1.0 / 4096), h = clearHigh ? to : floor(to + 0.5 + 1.0 / 4096);
+        if (h - l >= 1) { from = l; to = h; }
+    }
+    return (Along) {(long) floor(from), (long) ceil(to) - (long) floor(from), from, to, size, sharp || to - from < size, mirrored};
+}
+static uint32_t *LBFine(id surface, SEL cmd, id image, size_t w, size_t h, double left, double right, double top, double bottom, BOOL mirroredX, BOOL mirroredY, BOOL sharp, long *x, long *y, long *wide, long *high) {
+    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, w * 4, (CGColorSpaceRef) f.space(surface), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    if (c == NULL) return NULL;
+    making = YES;
+    ((void (*)(id, SEL, id, CGRect)) objc_msgSend)((id) c, cmd, image, CGRectMake(0, 0, w, h));
+    making = NO;
+    const uint32_t *p = CGBitmapContextGetData(c);
+    const size_t line = CGBitmapContextGetBytesPerRow(c) / 4;
+    if (p == NULL) { CGContextRelease(c); return NULL; }
+    const BOOL l = clearEdge(p, 0, line, h), r = clearEdge(p, w - 1, line, h), t = clearEdge(p, 0, 1, w), b = clearEdge(p, (h - 1) * line, 1, w);
+    const BOOL alike = w - (right - left) < 1 && right - left - w <= 0.5 && h - (bottom - top) < 1 && bottom - top - h <= 0.5;
+    const Along ax = along(left, right, w, mirroredX, sharp, mirroredX ? r : l, mirroredX ? l : r, alike), ay = along(top, bottom, h, mirroredY, sharp, mirroredY ? b : t, mirroredY ? t : b, alike);
+    uint32_t *made = ax.count > 0 && ay.count > 0 ? calloc((size_t) (ax.count * ay.count), 4) : NULL;
+    float *row = made ? malloc((size_t) ax.count * h * 4 * sizeof(float)) : NULL;
+    if (row == NULL) { free(made); CGContextRelease(c); return NULL; }
+    for (long i = 0; i < ax.count; i++) {
+        long k0, k1;
+        span(&ax, ax.at + i, &k0, &k1);
+        for (size_t j = 0; j < h; j++) memset(row + (j * (size_t) ax.count + (size_t) i) * 4, 0, 4 * sizeof(float));
+        for (long k = k0; k <= k1; k++) {
+            const float v = (float) weight(&ax, ax.at + i, k);
+            if (v == 0) continue;
+            for (size_t j = 0; j < h; j++) {
+                const uint8_t *from = (const uint8_t *) (p + j * line + (size_t) k);
+                float *to = row + (j * (size_t) ax.count + (size_t) i) * 4;
+                for (int n = 0; n < 4; n++) to[n] += v * from[n];
+            }
+        }
+    }
+    for (long j = 0; j < ay.count; j++) {
+        long k0, k1;
+        span(&ay, ay.at + j, &k0, &k1);
+        for (long i = 0; i < ax.count; i++) {
+            float sum[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+            for (long k = k0; k <= k1; k++) {
+                const float v = (float) weight(&ay, ay.at + j, k), *from = row + (k * ax.count + i) * 4;
+                for (int n = 0; n < 4; n++) sum[n] += v * from[n];
+            }
+            uint8_t *to = (uint8_t *) (made + j * ax.count + i);
+            to[3] = (uint8_t) fminf(sum[3], 255);
+            for (int n = 0; n < 3; n++) to[n] = (uint8_t) fminf(sum[n], to[3]);
+        }
+    }
+    free(row);
+    CGContextRelease(c);
+    *x = ax.at; *y = ay.at; *wide = ax.count; *high = ay.count;
+    return made;
+}
 static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
-    static BOOL making;
     id surface = AT(id, self, oSurface), state = AT(id, self, oState), layers = AT(id, self, oLayers);
-    if (!sScaled || making || image == nil || surface == nil || state == nil || !pthread_main_np() || AT(id, self, oMask) != nil || (layers && ((unsigned long (*)(id, SEL)) objc_msgSend)(layers, sel_registerName("count")) > 0) ||
-        AT(int, state, oBlend) != 0 || AT(CGFloat, state, oAlpha) != 1 || CGImageIsMask((CGImageRef) image) || CGImageGetDecode((CGImageRef) image) != NULL || f.mask(image) != nil) return NO;
+    if (!sScaled || making || image == nil || surface == nil || state == nil || !pthread_main_np() || CGImageIsMask((CGImageRef) image) || CGImageGetDecode((CGImageRef) image) != NULL || f.mask(image) != nil) return NO;
+    static int coarse = -1;
+    if (coarse < 0) coarse = getenv("LB_NO_FINE_IMAGES") != NULL;
+    const BOOL plain = AT(id, self, oMask) == nil && !(layers && ((unsigned long (*)(id, SEL)) objc_msgSend)(layers, sel_registerName("count")) > 0) && AT(int, state, oBlend) == 0 && AT(CGFloat, state, oAlpha) == 1;
+    if (coarse && !plain) return NO;
     // (The surface of a transparency layer is laid over in a way of its own, and changes all the time.)
     if (object_getClass(image) != sPlainImage) return NO;
     const size_t w = f.width(image), h = f.height(image), rows = CGImageGetBytesPerRow((CGImageRef) image);
@@ -150,6 +238,9 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
     const double left = fmin(x0, x1), right = fmax(x0, x1), top = fmin(y0, y1), bottom = fmax(y0, y1);
     if (!(right - left > 0.5) || !(bottom - top > 0.5) || right - left > 512 || bottom - top > 512 || !(fabs(left) < 1e6) || !(fabs(top) < 1e6)) return NO;
     if (fabs(right - left - w) < 1e-3 && fabs(bottom - top - h) < 1e-3 && fabs(left - round(left)) < 1e-4 && fabs(top - round(top)) < 1e-4) return NO; // pixel for pixel: fast already
+    const int quality = AT(int, state, oQuality); // 1: none
+    const BOOL larger = right - left > w && bottom - top > h, fine = !coarse && (quality == 1 || !larger || (right - left - w <= 0.5 && bottom - top - h <= 0.5));
+    if (!plain && (!fine || t.a <= 0 || t.d >= 0)) return NO;
     const uint8_t *bytes = ((const uint8_t *(*)(id, SEL)) objc_msgSend)(image, sel_registerName("directBytes"));
     id data = ((id (*)(id, SEL)) objc_msgSend)(image, sel_registerName("directData"));
     if (bytes == NULL || data == nil || ((unsigned long (*)(id, SEL)) objc_msgSend)(data, sel_registerName("length")) < rows * h) return NO;
@@ -169,7 +260,11 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
         if (k->used < oldest->used) oldest = k;
     }
     static unsigned made, drawn;
-    if (found == NULL) {
+    long offX = 0, offY = 0;
+    uint32_t *copy = NULL;
+    if (found == NULL && fine && (copy = LBFine(surface, cmd, image, w, h, left, right, top, bottom, t.a < 0, t.d > 0, quality == 1, &offX, &offY, &wide, &high)) != NULL) { offX -= ix; offY -= iy; }
+    else if (found == NULL) {
+        if (!plain) return NO;
         CGContextRef c = CGBitmapContextCreate(NULL, (size_t) wide, (size_t) high, 8, 0, (CGColorSpaceRef) f.space(surface), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
         id its = c ? AT(id, (id) c, oState) : nil;
         if (its == nil) { if (c) CGContextRelease(c); return NO; }
@@ -184,10 +279,12 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
         making = NO;
         const uint8_t *result = CGBitmapContextGetData(c);
         const size_t line = CGBitmapContextGetBytesPerRow(c);
-        uint32_t *copy = result ? malloc((size_t) (wide * high * 4)) : NULL;
+        copy = result ? malloc((size_t) (wide * high * 4)) : NULL;
         if (copy) for (long y = 0; y < high; y++) memcpy(copy + y * wide, result + (size_t) y * line, (size_t) wide * 4);
         CGContextRelease(c);
         if (copy == NULL) return NO;
+    }
+    if (found == NULL) {
         forget(oldest);
         while (keptBytes + (size_t) (wide * high * 4) > kMostBytes) {
             Kept *first = NULL;
@@ -195,7 +292,7 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
             if (first == NULL) break;
             forget(first);
         }
-        *oldest = (Kept) {key, copy, wide, high, 0, 0, 0};
+        *oldest = (Kept) {key, copy, wide, high, offX, offY, 0};
         keptBytes += (size_t) (wide * high * 4);
         found = oldest;
         made++;
@@ -205,10 +302,28 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
     // (Two places that are the same to 1/1024 of a pixel may round up to sizes one apart: the kept picture's own size counts, R556. Before,
     // the last row or column was read from behind it.)
     wide = found->width; high = found->height;
+    if (!plain) { // half transparent, within a mask, in another way of mixing: Onyx2D lays it over, pixel for pixel
+        const size_t size = (size_t) (wide * high * 4);
+        void *own = malloc(size);
+        memcpy(own, found->bytes, size);
+        id provider = f.provider(own, own, size, freeBytes);
+        id whole = f.make((size_t) wide, (size_t) high, 8, 32, (size_t) wide * 4, f.space(surface), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, provider, NULL, NO, 0);
+        f.dropProvider(provider);
+        if (whole == nil) return NO;
+        const double x = (ix + found->x - t.tx) / t.a, y = (iy + found->y + high - t.ty) / t.d;
+        AT(int, state, oQuality) = 1;
+        making = YES;
+        sDraw(self, cmd, whole, CGRectMake(x, y, wide / t.a, -high / t.d));
+        making = NO;
+        AT(int, state, oQuality) = quality;
+        f.dropImage(whole);
+        return YES;
+    }
     // Laid over what is there, inside the clip.
     const int *v = &AT(int, self, oView);
+    const long px = ix + found->x, py = iy + found->y;
     const long W = (long) f.width(surface), H = (long) f.height(surface);
-    const long l = (long) fmax(ix, fmax(v[0], 0)), r = (long) fmin(ix + wide, fmin((double) v[0] + v[2], W)), u = (long) fmax(iy, fmax(v[1], 0)), b = (long) fmin(iy + high, fmin((double) v[1] + v[3], H));
+    const long l = (long) fmax(px, fmax(v[0], 0)), r = (long) fmin(px + wide, fmin((double) v[0] + v[2], W)), u = (long) fmax(py, fmax(v[1], 0)), b = (long) fmin(py + high, fmin((double) v[1] + v[3], H));
     uint8_t *pixels = f.bytes(surface);
     const size_t line = f.rowBytes(surface);
     static int verify = -1;
@@ -228,7 +343,7 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
         old = before;
     }
     for (long y = u; y < b; y++) {
-        const uint32_t *source = found->bytes + (y - iy) * wide + (l - ix);
+        const uint32_t *source = found->bytes + (y - py) * wide + (l - px);
         uint32_t *target = (uint32_t *) (void *) (pixels + (size_t) y * line) + l;
         for (long i = 0; i < r - l; i++) {
             uint32_t pixel = source[i], under = target[i], keep = 255 - (pixel >> 24);

@@ -2172,6 +2172,25 @@ static NSUInteger scaledRepCacheBytes(NSArray *cache) {
 }
 
 // The image drawn as one piece, stretched to fill the rectangle.
+// LogicBridge, R576: where the parts of one image are drawn side by side (the ends and the stretched middle of the master volume), they meet in a
+// line that at 125 % often lies within a pixel. A clip takes such a pixel in as a whole, so both parts were laid over it: a dark line. An edge at
+// which the image goes on is therefore moved to the next whole pixel, by the same rule for both sides; one at the end of the image stays.
+static NSRect partOnPixels(CGContextRef context, NSRect rect, NSRect whole) {
+    CGAffineTransform t = CGContextGetUserSpaceToDeviceSpaceTransform(context);
+    if (t.a == 0 || t.d == 0 || fabs(t.b) > 1e-9 || fabs(t.c) > 1e-9 || rect.size.width < 0 || rect.size.height < 0 || getenv("LB_NO_FINE_IMAGES") != NULL)
+        return rect;
+    CGFloat edges[4] = {NSMinX(rect), NSMaxX(rect), NSMinY(rect), NSMaxY(rect)};
+    const CGFloat ends[4] = {NSMinX(whole), NSMaxX(whole), NSMinY(whole), NSMaxY(whole)};
+    for (int i = 0; i < 4; i++) {
+        const CGFloat scale = i < 2 ? t.a : t.d, move = i < 2 ? t.tx : t.ty;
+        if (fabs((edges[i] - ends[i]) * scale) > 0.01)
+            edges[i] = (floor(edges[i] * scale + move + 0.5 + 1.0 / 4096) - move) / scale;
+    }
+    if ((edges[1] - edges[0]) * fabs(t.a) < 0.99 || (edges[3] - edges[2]) * fabs(t.d) < 0.99)
+        return rect;
+    return NSMakeRect(edges[0], edges[2], edges[1] - edges[0], edges[3] - edges[2]);
+}
+
 - (void) _drawPlainInRect: (NSRect) rect
                  fromRect: (NSRect) source
                 operation: (NSCompositingOperation) operation
@@ -2226,7 +2245,7 @@ static NSUInteger scaledRepCacheBytes(NSArray *cache) {
                                       fullRect.size.width * sx, fullRect.size.height * sy);
             context = NSCurrentGraphicsPort();
             CGContextSaveGState(context);
-            CGContextClipToRect(context, NSRectToCGRect(rect));
+            CGContextClipToRect(context, NSRectToCGRect(partOnPixels(context, rect, whole)));
             CGContextSetAlpha(context, fraction);
             [[NSGraphicsContext currentContext] setCompositingOperation: operation];
             [self drawRepresentation: any inRect: whole];

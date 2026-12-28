@@ -4965,6 +4965,18 @@ static void releaseSubviewSnapshot(SubviewSnapshot *snapshot) {
             CGRect layerPart = CGRectApplyAffineTransform(NSRectToCGRect([partial rectValue]), [self transformToLayer]);
             transform = CGAffineTransformConcat(transform, CGAffineTransformMakeTranslation(-layerPart.origin.x, -layerPart.origin.y));
         }
+        // LogicBridge, R576: a bitmap of a fraction of a pixel more than its view has that fraction at the end of the view's coordinates. In a flipped
+        // view that is the last row. (It was the first one in any view: the layer shows the bitmap from the upper edge of a flipped view, so all that
+        // was drawn there lay up to a pixel too low, and lines at whole points between two rows. The knob of the master volume.)
+        static int fromBelow = -1;
+        if (fromBelow < 0)
+            fromBelow = getenv("LB_NO_TOP_ROW") != NULL;
+        if (!fromBelow && viewBeingPrinted == nil && [self isFlipped] && object_getClass((id) graphicsPort) == [NSViewScaledLayerContext class]) {
+            CGFloat points = partial != nil ? [partial rectValue].size.height : _bounds.size.height, scale = CGContextGetUserSpaceToDeviceSpaceTransform(graphicsPort).a;
+            CGFloat more = CGBitmapContextGetHeight(graphicsPort) / fabs(scale) - points;
+            if (scale != 0 && more > 0 && more * fabs(scale) < 1)
+                transform = CGAffineTransformConcat(transform, CGAffineTransformMakeTranslation(0, more));
+        }
         CGContextSetCTM(graphicsPort, transform);
     }
 
@@ -5780,9 +5792,9 @@ static BOOL LBMakeRoom(NSView *view, NSRect from, NSRect to) {
         wide > LBMaxBackingSide || high > LBMaxBackingSide || wide * high > LBMaxBackingPixels)
         return NO;
     // Row 0 is the top: the first point of a flipped view, the last one of any other. A bitmap of a fraction of a pixel more than its
-    // part has that fraction in its first row.
+    // part has that fraction at the end of the view's coordinates (R576), in its last or first row.
     CGFloat right = (from.origin.x - to.origin.x) * scale, down = [view isFlipped] ?
-            (from.origin.y - to.origin.y) * scale - ((CGFloat) height - from.size.height * scale) :
+            (from.origin.y - to.origin.y) * scale - (getenv("LB_NO_TOP_ROW") != NULL ? (CGFloat) height - from.size.height * scale : 0) :
             (NSMaxY(to) - from.origin.y) * scale - (CGFloat) height;
     CGContextRef made = NSViewCreateScaledLayerContext((size_t) wide, (size_t) high, scale);
     uint8_t *target = made != NULL ? CGBitmapContextGetData(made) : NULL, *source = CGBitmapContextGetData(kept);
