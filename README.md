@@ -153,7 +153,6 @@ Known gaps and plans are in the **[Roadmap](docs/roadmap.md)**.
 
 - It does not contain, download or help to get Logic Pro.
 - It does not remove or skip copy protection. When the program checks its own signature, [`host/lb_security.hpp`](host/lb_security.hpp) really verifies hashes, signature and certificate chain and reports the real result.
-- It contains nothing made for altered copies of Logic Pro, and there is no support for them.
 - It does not change the files of the program.
 
 For openness: the Stem Splitter and ChromaGlow are part of the program, but Logic offers them only on Apple processors. The companion makes them available when the PC is able to run them.
