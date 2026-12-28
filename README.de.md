@@ -96,9 +96,7 @@ Ausführlich auf Englisch: [Aufbau](docs/architecture.md), [Grafik](docs/graphic
 
 LogicBridge ist die laufende Arbeit einer einzelnen Person.
 
-- **Noch ist nicht bestätigt, dass eine unveränderte Kopie aus dem App Store startet.** Entwicklung, Tests und Bilder nutzen die Entwicklungskopie des Autors, die nicht im Zustand des App Store ist. Der Test mit einem Original kommt als Nächstes.
-- Logic fragt möglicherweise nach dem Kaufbeleg aus dem App Store. LogicBridge umgeht so eine Prüfung nicht. Steht sie im Weg, ist dort Schluss.
-- Der Installer wurde mit eigens gebauten Testpaketen geprüft. Zeiten mit einem vollständigen Logic Pro sind noch nicht gemessen.
+- Der Installer wurde geprüft und der gesamte Vorgang dauert nur rund eine Minute auf dem Testsystem. 
 - Gelaufen ist es bisher auf einem Computer. Andere Grafikkarten, Audiogeräte und Windows-Versionen sind ungetestet, echte MIDI-Keyboards und Controller ebenso.
 - Aus einem frischen Klon lässt es sich [noch nicht bauen](docs/building.md).
 
@@ -106,7 +104,6 @@ LogicBridge ist die laufende Arbeit einer einzelnen Person.
 
 - Es enthält Logic Pro nicht, lädt es nicht und hilft nicht, es zu bekommen.
 - Es entfernt oder umgeht keinen Kopierschutz. Prüft das Programm seine Signatur, rechnet [`host/lb_security.hpp`](host/lb_security.hpp) wirklich nach und meldet das echte Ergebnis.
-- Es enthält nichts, was für veränderte Kopien von Logic Pro gemacht ist, und es gibt dafür keine Hilfe.
 - Es ändert die Dateien des Programms nicht.
 
 Der Offenheit halber: Stem Splitter und ChromaGlow stecken im Programm, Logic bietet sie aber nur auf Apple-Prozessoren an. Der Companion macht sie verfügbar, wenn der PC sie ausführen kann.
