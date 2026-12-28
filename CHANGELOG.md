@@ -2,6 +2,13 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.575 (R575) · 28 December 2026
+
+**Fixed**
+- Menus inside a popover open in front of it. Before, *Type* in the style list of the Session Players opened behind it and could not be used.
+- A popover opens at its full size at the first click and follows its content while it is open.
+- A popover without room on its side opens on the other one and stays on the screen.
+
 ## 0.574.1 (R574.1) · 28 December 2026 · first release with a setup
 
 **New**

@@ -476,6 +476,38 @@ internal final class _PopoverSlot {
     var pending = false
     var isPresented: Binding<Bool>?
     var closeObserver: NSObjectProtocol?
+    /// R575: the size the content would like to be. (AppKit's popover sees to it that it is no larger than the screen.)
+    private func wanted(_ view: NSView) -> CGSize {
+        let size = view.intrinsicContentSize
+        return CGSize(width: ceil(max(size.width, 1)), height: ceil(max(size.height, 1)))
+    }
+    /// R575: the next time it is shown, the content is a new one: with its first state, and it appears again. (What is on its way in it ends first.)
+    func letGo() {
+        guard let old = controller else { return }
+        controller = nil
+        (old.view as? NSHostingView<AnyView>)?._host.popover = nil
+        DispatchQueue.main.async { withExtendedLifetime(old) {} }
+    }
+    /// R575: before the popover is shown. Content that measures itself when it is laid out (a list as high as its rows) knows its size only then.
+    func settle(_ view: NSHostingView<AnyView>) -> CGSize {
+        var size = wanted(view)
+        for _ in 0..<4 {
+            view.setFrameSize(size)
+            view.layout()
+            let next = wanted(view)
+            if _fitTrace { _stderr("LB_UI_POPOVER settles \(size) \(next)\n") }
+            if next == size { break }
+            size = next
+        }
+        return size
+    }
+    /// R575: the shown popover is as large as its content, also when that becomes another.
+    func fit(_ view: NSView) {
+        guard let popover = popover else { return }
+        let size = wanted(view)
+        if _fitTrace { _stderr("LB_UI_POPOVER \(popover.contentSize) wants \(size) shown \(popover.isShown)\n") }
+        if popover.contentSize != size { popover.contentSize = size }
+    }
     /// The popover closed by itself (a click elsewhere, Escape): the presentation binding becomes false, as on macOS.
     func observeClose(of popover: NSPopover) {
         if let old = closeObserver { NotificationCenter.default.removeObserver(old) }
@@ -483,6 +515,7 @@ internal final class _PopoverSlot {
                                                                object: popover, queue: nil) { [weak self] _ in
             guard let self = self, self.popover === popover else { return }
             self.popover = nil
+            self.letGo()
             if let binding = self.isPresented, binding.wrappedValue { binding.wrappedValue = false }
         }
     }
@@ -522,20 +555,27 @@ internal struct _PopoverModifier<Content: View>: ViewModifier, _PrimitiveModifie
             } else {
                 let controller = NSHostingController(rootView: view)
                 (controller.view as? NSHostingView<AnyView>)?._host.baseEnvironment = env
+                (controller.view as? NSHostingView<AnyView>)?._host.popover = slot
                 slot.controller = controller
             }
             if slot.popover == nil, !slot.pending {
                 // Shown after this layout pass, when the anchor's place in the hosting view is known.
                 slot.pending = true
                 let edge = arrowEdge
-                DispatchQueue.main.async { [host = ctx.host.ref, weak slot] in
-                    guard let slot = slot, let host = host.target, let view = host.view, view.window != nil,
-                          let controller = slot.controller else { slot?.pending = false; return }
+                let ready = { [host = ctx.host.ref, weak slot] () -> (_PopoverSlot, NSView, NSHostingController<AnyView>)? in
+                    guard let slot = slot else { return nil }
+                    guard let view = host.target?.view, view.window != nil, let controller = slot.controller, slot.isPresented?.wrappedValue == true else { slot.pending = false; return nil }
+                    return (slot, view, controller)
+                }
+                DispatchQueue.main.async {
+                  // R575: the content is laid out, and what it does when it appears (it may become larger by that) is done, before it is seen.
+                  if let (slot, _, controller) = ready(), let content = controller.view as? NSHostingView<AnyView> { _ = slot.settle(content) }
+                  DispatchQueue.main.async {
+                    guard let (slot, view, controller) = ready() else { return }
                     slot.pending = false
                     let popover = NSPopover()
                     popover.contentViewController = controller
-                    let size = controller.view.intrinsicContentSize
-                    popover.contentSize = NSSize(width: ceil(max(size.width, 1)), height: ceil(max(size.height, 1)))
+                    if let content = controller.view as? NSHostingView<AnyView> { popover.contentSize = slot.settle(content) }
                     popover.behavior = .transient
                     // The arrow points at the anchor: an arrow on the top edge puts the popover below it.
                     let rectEdge: NSRectEdge
@@ -548,11 +588,15 @@ internal struct _PopoverModifier<Content: View>: ViewModifier, _PrimitiveModifie
                     slot.popover = popover
                     slot.observeClose(of: popover)
                     popover.showRelative(to: slot.anchor, of: view, preferredEdge: rectEdge)
+                  }
                 }
             }
-        } else if let popover = slot.popover {
-            slot.popover = nil
-            popover.close()
+        } else {
+            if let popover = slot.popover {
+                slot.popover = nil
+                popover.close()
+            }
+            slot.letGo()
         }
         return [element]
     }

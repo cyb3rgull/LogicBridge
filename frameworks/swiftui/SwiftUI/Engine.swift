@@ -203,6 +203,8 @@ internal final class _Host {
     var baseEnvironment = EnvironmentValues()
     /// R562: the sheet this view is the content of.
     weak var sheet: _SheetSlot?
+    /// R575: the popover this view is the content of.
+    weak var popover: _PopoverSlot?
     /// Window chrome the view tree asked for in the last resolve (Navigation.swift).
     var toolbarEntries: [_ToolbarEntry] = []
     var navigationTitle: String?

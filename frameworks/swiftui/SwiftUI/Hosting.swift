@@ -205,6 +205,12 @@ open class NSHostingView<Content: View>: NSView, _KeyReceiver {
     private var addedSize = CGSize(width: 0, height: 0), fittedPass: UInt = .max, fittedSheet = false
     private func fitWindow() {
         if _fitTrace { _stderr("LB_UI_FIT \(type(of: self)) options \(sizingOptions.rawValue) content \(window?.contentView === self) window \(window != nil) \(bounds.size) pass \(_host.passes) fitted \(fittedPass) sheet \(window?.sheetParent != nil) ideal \(_host.root?.sizeThatFits(.unspecified) ?? _zeroSize) wants \(_host.root?.sizeThatFits(_Proposal(bounds.size)) ?? _zeroSize)\n") }
+        if let slot = _host.popover {
+            guard slot.popover != nil, fittedPass != _host.passes else { return }
+            fittedPass = _host.passes
+            DispatchQueue.main.async { [weak self, weak slot] in if let self = self { slot?.fit(self) } }
+            return
+        }
         guard _host.sheet == nil, sizingOptions.contains(.minSize), window?.contentView === self, bounds.size.width > 1, bounds.size.height > 1, fittedPass != _host.passes || fittedSheet != (window?.sheetParent != nil) else { return }
         if !fittedSheet, window?.sheetParent != nil { _host.syncWindowChrome() }
         fittedPass = _host.passes; fittedSheet = window?.sheetParent != nil

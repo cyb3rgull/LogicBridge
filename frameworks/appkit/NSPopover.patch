@@ -1,0 +1,135 @@
+--- a/NSPopover.m
++++ b/NSPopover.m
+@@ -21,8 +21,10 @@
+ #import "NSDelegateNotifications.h"
+ #import <AppKit/NSPanel.h>
+ #import <AppKit/NSPopover.h>
++#import <AppKit/NSScreen.h>
+ #import <AppKit/NSView.h>
+ #import <AppKit/NSViewController.h>
++#import <objc/runtime.h>
+ 
+ NSNotificationName const NSPopoverDidCloseNotification = @"NSPopoverDidCloseNotification";
+ NSNotificationName const NSPopoverWillCloseNotification = @"NSPopoverWillCloseNotification";
+@@ -42,6 +44,59 @@
+ - (BOOL) canBecomeMainWindow { return NO; }
+ - (void) cancelOperation: (id) sender { [_popover performClose: sender]; }
+ @end
++
++// R575: where a shown popover is attached: the place in screen coordinates and the edge it was shown at.
++typedef struct { NSRect anchor; NSRectEdge edge; } LBPopoverPlace;
++static char LBPopoverPlaceKey;
++
++static NSRect LBPopoverFrame(NSRect anchor, NSSize size, NSRectEdge edge) {
++    NSPoint origin;
++    switch (edge) {
++    case NSMinXEdge:
++        origin = NSMakePoint(NSMinX(anchor) - size.width, NSMidY(anchor) - size.height / 2);
++        break;
++    case NSMaxXEdge:
++        origin = NSMakePoint(NSMaxX(anchor), NSMidY(anchor) - size.height / 2);
++        break;
++    case NSMinYEdge:
++        origin = NSMakePoint(NSMidX(anchor) - size.width / 2, NSMinY(anchor) - size.height);
++        break;
++    default:
++        origin = NSMakePoint(NSMidX(anchor) - size.width / 2, NSMaxY(anchor));
++        break;
++    }
++    return NSMakeRect(origin.x, origin.y, size.width, size.height);
++}
++
++// The edge at which there is room on the screen: the wanted one, else the one across; without room at either the wanted one.
++static NSRectEdge LBPopoverEdge(NSRect anchor, NSSize size, NSRectEdge edge, NSRect screen) {
++    NSRectEdge across = edge == NSMinXEdge ? NSMaxXEdge : edge == NSMaxXEdge ? NSMinXEdge : edge == NSMinYEdge ? NSMaxYEdge : NSMinYEdge;
++    BOOL sideways = edge == NSMinXEdge || edge == NSMaxXEdge;
++    NSRect here = LBPopoverFrame(anchor, size, edge), there = LBPopoverFrame(anchor, size, across);
++    if (sideways)
++        return (NSMinX(here) >= NSMinX(screen) && NSMaxX(here) <= NSMaxX(screen)) || NSMinX(there) < NSMinX(screen) || NSMaxX(there) > NSMaxX(screen) ? edge : across;
++    return (NSMinY(here) >= NSMinY(screen) && NSMaxY(here) <= NSMaxY(screen)) || NSMinY(there) < NSMinY(screen) || NSMaxY(there) > NSMaxY(screen) ? edge : across;
++}
++
++// Moved as far as needed to be on the screen, and no larger than it.
++static NSRect LBPopoverOnScreen(NSRect frame, NSRect screen) {
++    if (NSIsEmptyRect(screen))
++        return frame;
++    if (frame.size.height > screen.size.height) {
++        frame.origin.y = NSMinY(screen);
++        frame.size.height = screen.size.height;
++    }
++    frame.size.width = MIN(frame.size.width, screen.size.width);
++    if (NSMaxX(frame) > NSMaxX(screen))
++        frame.origin.x = NSMaxX(screen) - frame.size.width;
++    if (frame.origin.x < NSMinX(screen))
++        frame.origin.x = NSMinX(screen);
++    if (NSMinY(frame) < NSMinY(screen))
++        frame.origin.y = NSMinY(screen);
++    if (NSMaxY(frame) > NSMaxY(screen))
++        frame.origin.y = NSMaxY(screen) - frame.size.height;
++    return frame;
++}
+ 
+ @interface NSPopover (LBTransient)
+ - (void) _lbPanelDidResignKey: (NSNotification *) note;
+@@ -74,6 +129,18 @@
+         _contentViewController = [[coder decodeObjectForKey: @"NSContentViewController"] retain];
+     }
+     return self;
++}
++
++// R575: a popover that is shown takes its new size at once and stays attached where it is.
++- (void) setContentSize: (NSSize) size {
++    if (NSEqualSizes(size, _contentSize))
++        return;
++    _contentSize = size;
++    CFDataRef kept = (CFDataRef) objc_getAssociatedObject(self, &LBPopoverPlaceKey);
++    if (![self isShown] || kept == NULL || size.width <= 0 || size.height <= 0)
++        return;
++    LBPopoverPlace place = *(const LBPopoverPlace *) CFDataGetBytePtr(kept);
++    [_panel setFrame: LBPopoverOnScreen(LBPopoverFrame(place.anchor, size, place.edge), [[_panel screen] visibleFrame]) display: YES];
+ }
+ 
+ - (id<NSPopoverDelegate>) delegate {
+@@ -170,21 +237,18 @@
+     if ([positioningView isFlipped] && (preferredEdge == NSMinYEdge || preferredEdge == NSMaxYEdge))
+         preferredEdge = preferredEdge == NSMinYEdge ? NSMaxYEdge : NSMinYEdge;
+     NSRect anchor = [window convertRectToScreen: [positioningView convertRect: positioningRect toView: nil]];
+-    NSPoint origin;
+-    switch (preferredEdge) {
+-    case NSMinXEdge:
+-        origin = NSMakePoint(NSMinX(anchor) - size.width, NSMidY(anchor) - size.height / 2);
+-        break;
+-    case NSMaxXEdge:
+-        origin = NSMakePoint(NSMaxX(anchor), NSMidY(anchor) - size.height / 2);
+-        break;
+-    case NSMinYEdge:
+-        origin = NSMakePoint(NSMidX(anchor) - size.width / 2, NSMinY(anchor) - size.height);
+-        break;
+-    default:
+-        origin = NSMakePoint(NSMidX(anchor) - size.width / 2, NSMaxY(anchor));
+-        break;
+-    }
++    LBPopoverPlace place = {.anchor = anchor, .edge = preferredEdge};
++    NSScreen *screen = [window screen];
++    NSRect frame;
++    if (screen != nil) {
++        place.edge = LBPopoverEdge(anchor, size, preferredEdge, [screen visibleFrame]);
++        frame = LBPopoverOnScreen(LBPopoverFrame(anchor, size, place.edge), [screen visibleFrame]);
++    } else
++        frame = LBPopoverFrame(anchor, size, place.edge);
++    CFDataRef kept = CFDataCreate(NULL, (const UInt8 *) &place, sizeof(place));
++    objc_setAssociatedObject(self, &LBPopoverPlaceKey, (id) kept, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if (kept != NULL)
++        CFRelease(kept);
+ 
+     if (_panel == nil) {
+         NSPopoverWindow *panel = [[NSPopoverWindow alloc] initWithContentRect: NSMakeRect(0, 0, size.width, size.height)
+@@ -202,7 +266,7 @@
+     }
+     [_panel setAppearance: [self effectiveAppearance]];
+     [_panel setContentView: content];
+-    [_panel setFrame: NSMakeRect(origin.x, origin.y, size.width, size.height) display: NO];
++    [_panel setFrame: frame display: NO];
+ 
+     [self _notify: NSPopoverWillShowNotification delegateSelector: @selector(popoverWillShow:)];
+     // A shown popover is the key window, so its content gets the keyboard and the scroll wheel.
