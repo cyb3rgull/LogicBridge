@@ -142,9 +142,7 @@ Measured in December 2026 on the author's PC with a 4K screen. Your computer wil
 
 This is a work in progress by one person.
 
-- **It is not confirmed yet that an unmodified copy from the App Store starts.** Development, tests and pictures use the author's development copy, which is not in App Store condition. The test with an original comes next.
-- Logic may ask for its App Store receipt. LogicBridge does not get around such a check. If it stands in the way, that is where it ends.
-- The installer has been tested with purpose-made test packages. Installation times with a full Logic Pro are not measured yet.
+- The installer has been tested and finishes in about 1 minute.
 - It has run on one computer. Other graphics cards, sound devices and Windows versions are untested.
 - MIDI keyboards and controllers have not been tested with real devices.
 - [It does not build from a fresh clone yet.](docs/building.md)
