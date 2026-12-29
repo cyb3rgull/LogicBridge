@@ -20,8 +20,8 @@ inline wstring userName() { wchar_t b[257]; DWORD n = 257; wstring r; if (GetUse
 inline void put(const wstring& p, const string& text) { makeDirs(p.substr(0, p.find_last_of(L'\\'))); HANDLE h = CreateFileW(raw(p).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); DWORD n = 0; const bool good = h != INVALID_HANDLE_VALUE && WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr); if (h != INVALID_HANDLE_VALUE) CloseHandle(h); if (!good) throw Failure{Fault::Write, p}; }
 // The icon is named as a file of its own, not as the program: Windows keeps the picture of a program it has seen once, and an installation over an older one went on showing that.
 inline wstring iconOf(const wstring& exe) { const wstring own = exe.substr(0, exe.find_last_of(L'\\')) + L"\\Runtime\\icons\\app.ico"; return isFile(own) ? own : exe; }
-inline bool shortcut(const wstring& at, const wstring& exe) {
-	IShellLinkW* l = nullptr; if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&l)))) return false; l->SetPath(exe.c_str()); l->SetWorkingDirectory(exe.substr(0, exe.find_last_of(L'\\')).c_str()); l->SetDescription(L"Logic Pro"); l->SetIconLocation(iconOf(exe).c_str(), 0);
+inline bool shortcut(const wstring& at, const wstring& exe, const wchar_t* about = L"Logic Pro", const wstring& icon = L"") {
+	IShellLinkW* l = nullptr; if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&l)))) return false; l->SetPath(exe.c_str()); l->SetWorkingDirectory(exe.substr(0, exe.find_last_of(L'\\')).c_str()); l->SetDescription(about); l->SetIconLocation((icon.empty() ? iconOf(exe) : icon).c_str(), 0);
 	IPersistFile* f = nullptr; bool good = SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&f))) && SUCCEEDED(f->Save(at.c_str(), TRUE)); if (f) f->Release(); l->Release(); return good;
 }
 inline wstring leadsTo(const wstring& lnk) { // the program a shortcut opens
@@ -30,6 +30,9 @@ inline wstring leadsTo(const wstring& lnk) { // the program a shortcut opens
 }
 constexpr const wchar_t* kLinks[] = {L"\\Logic Pro.lnk", L"\\Logic Pro 13.lnk", L"\\Logic Pro (2).lnk"};
 inline void offer(const wstring& dir, const wstring& exe) { for (const wchar_t* n : kLinks) { const wstring to = leadsTo(dir + n); if (isFile(dir + n) && lower(to) != lower(exe) && (to.empty() || isFile(to))) continue; shortcut(dir + n, exe); return; } } // (a shortcut of something else stays)
+constexpr const wchar_t* kManager = L"\\LogicBridge Manager.exe"; constexpr const wchar_t* kManagerLink = L"\\LogicBridge Manager.lnk"; // (quellen/manager)
+inline void offerManager(const wstring& dir, const wstring& target) { if (const wstring exe = target + kManager; isFile(exe)) shortcut(dir + kManagerLink, exe, L"LogicBridge Manager", exe); }
+inline void withdrawManager(const wstring& dir, const wstring& target) { if (lower(leadsTo(dir + kManagerLink)) == lower(target + kManager)) DeleteFileW((dir + kManagerLink).c_str()); }
 inline void withdraw(const wstring& dir, const wstring& exe) { for (const wchar_t* n : kLinks) if (lower(leadsTo(dir + n)) == lower(exe)) DeleteFileW((dir + n).c_str()); }
 inline int run(wstring line, const wstring& cwd, DWORD wait) { STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi)) return -1; DWORD code = 1; if (WaitForSingleObject(pi.hProcess, wait) == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 124); WaitForSingleObject(pi.hProcess, 5000); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return int(code); }
 // A helper that prints "done total": its share is passed on. A cancel ends it.
@@ -72,8 +75,13 @@ inline void addCarried(const seven::Volume& v, const wstring& root, Progress& p)
 	unpack(v, root, p); const string gone = slurp(root + L"\\remove.txt"); DeleteFileW(raw(root + L"\\remove.txt").c_str());
 	for (size_t at = 0; at < gone.size();) { const size_t e = std::min(gone.find('\n', at), gone.size()); const string l = gone.substr(at, e - at); at = e + 1; if (!l.empty() && l.find("..") == string::npos) DeleteFileW(raw(root + L"\\" + wide(l)).c_str()); }
 }
-inline bool running(const wstring& target) { // a program of this folder is open: its file cannot be opened for writing
-	for (const wchar_t* n : {L"\\Logic Pro.exe", L"\\Runtime\\bin\\LogicPro.exe"}) { if (!isFile(target + n)) continue; HANDLE h = CreateFileW(raw(target + n).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) return true; if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } return false; }
+inline void closeManager(const wstring& target) { // an open manager of this folder closes by itself, unless it records
+	for (HWND h = nullptr; (h = FindWindowExW(nullptr, h, L"LogicBridgeManager", nullptr));) { DWORD pid = 0, n = 32768; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid); if (!p) continue; wstring b(n, 0); const bool ours = QueryFullProcessImageNameW(p, 0, b.data(), &n) && lower(b.substr(0, n)) == lower(target + kManager); if (ours) { PostMessageW(h, WM_CLOSE, 0, 0); WaitForSingleObject(p, 6000); } CloseHandle(p); if (ours) h = nullptr; if (ours) break; }
+}
+inline bool opened(const wstring& target, std::initializer_list<const wchar_t*> names) { // one of these programs is open: its file cannot be opened for writing
+	for (const wchar_t* n : names) { if (!isFile(target + n)) continue; HANDLE h = CreateFileW(raw(target + n).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) return true; if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } return false; }
+inline bool logicOpen(const wstring& target) { return opened(target, {L"\\Logic Pro.exe", L"\\Runtime\\bin\\LogicPro.exe"}); }
+inline bool running(const wstring& target) { closeManager(target); return logicOpen(target) || opened(target, {kManager}); } // (for the setup and the removal)
 inline void setValue(const wstring& key, const wchar_t* name, const wstring& v) { RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, v.c_str(), DWORD(v.size() * 2 + 2)); }
 inline void setValue(const wstring& key, const wchar_t* name, DWORD v) { RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_DWORD, &v, 4); }
 inline wstring readValue(const wstring& key, const wchar_t* name) { wchar_t b[2048]; DWORD n = sizeof b; return RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_REG_SZ, nullptr, b, &n) == ERROR_SUCCESS ? wstring(b) : L""; }
@@ -117,11 +125,12 @@ inline Report install(Source& s, const Bundle& windows, const Choice& c, Progres
 	} catch (...) { removeTree(part); if (moved) MoveFileExW(raw(old).c_str(), raw(c.target).c_str(), 0); throw; }
 	const wstring exe = c.target + L"\\Logic Pro.exe";
 	if (c.shell) {
-		offer(known(FOLDERID_Programs), exe); if (c.desktop) offer(known(FOLDERID_Desktop), exe);
+		offer(known(FOLDERID_Programs), exe); if (c.desktop) offer(known(FOLDERID_Desktop), exe); offerManager(known(FOLDERID_Programs), c.target); if (c.desktop) offerManager(known(FOLDERID_Desktop), c.target);
 		setValue(kRemove, L"DisplayName", L"Logic Pro"); setValue(kRemove, L"DisplayVersion", s.version); setValue(kRemove, L"DisplayIcon", iconOf(exe) + L",0"); setValue(kRemove, L"InstallLocation", c.target); setValue(kRemove, L"UninstallString", L"\"" + c.target + L"\\Runtime\\Uninstall.exe\""); setValue(kRemove, L"QuietUninstallString", L"\"" + c.target + L"\\Runtime\\Uninstall.exe\" --quiet"); setValue(kRemove, L"NoModify", 1); setValue(kRemove, L"NoRepair", 1); setValue(kRemove, L"EstimatedSize", DWORD(p.total / 1024));
 		if (c.projects) run(L"\"" + exe + L"\" --integrate", c.target, 120000);
 		SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exe.c_str(), nullptr); SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr); // (Explorer draws its icons again)
 	}
+	if (isDir(c.data + L"\\mac-plugins") && isFile(c.target + kManager)) run(L"\"" + c.target + kManager + L"\" --restore", c.target, 60000); // (macOS plug-ins reach into the program's folder, which is new)
 	if (moved) removeTree(old); p.done = p.total; r.windows = lap(); r.all = double(t0.QuadPart - began.QuadPart) / hz.QuadPart; return r;
 }
 inline string noted(const wstring& target, const string& key) { const string t = "\n" + slurp(target + L"\\" + kOwn); const size_t i = t.find("\n" + key + "="); return i == string::npos ? "" : t.substr(i + key.size() + 2, t.find('\n', i + 1) - i - key.size() - 2); }
@@ -137,7 +146,7 @@ inline void rescue(const wstring& dir, const wstring& music) {
 inline void uninstall(const wstring& target, bool shell, bool keep, Progress* p = nullptr) {
 	if (!isFile(target + L"\\" + kOwn)) throw Failure{Fault::NotLogic, target}; if (running(target)) throw Failure{Fault::InUse, L""}; Progress none; if (!p) p = &none; p->total = std::max(1, atoi(noted(target, "files").c_str())); const wstring data = wide(noted(target, "data")), music = wide(noted(target, "music"));
 	if (!keep && isFile(data + kData)) rescue(data + L"\\Users", music); // (first: it may fail, and then nothing is lost)
-	if (shell) { run(L"\"" + target + L"\\Logic Pro.exe\" --disintegrate", target, 300000); for (const wstring& d : {known(FOLDERID_Programs), known(FOLDERID_Desktop)}) withdraw(d, target + L"\\Logic Pro.exe"); if (lower(readValue(kRemove, L"InstallLocation")) == lower(target)) RegDeleteTreeW(HKEY_CURRENT_USER, kRemove); }
+	if (shell) { run(L"\"" + target + L"\\Logic Pro.exe\" --disintegrate", target, 300000); for (const wstring& d : {known(FOLDERID_Programs), known(FOLDERID_Desktop)}) withdraw(d, target + L"\\Logic Pro.exe"), withdrawManager(d, target); if (lower(readValue(kRemove, L"InstallLocation")) == lower(target)) RegDeleteTreeW(HKEY_CURRENT_USER, kRemove); }
 	const wstring gone = target + L".alt"; removeTree(gone); if (!MoveFileExW(raw(target).c_str(), raw(gone).c_str(), 0)) throw Failure{Fault::InUse, L""}; removeTree(gone, p);
 	if (!keep && isFile(data + kData)) removeTree(data, p); else if (!data.empty()) removeTree(data + L"\\Logs");
 }

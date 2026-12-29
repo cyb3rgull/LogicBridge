@@ -34,6 +34,8 @@ Diese Funktionen wurden im Entwicklungsaufbau auf einem Windows-11-PC benutzt od
 | **Editoren** | Pianorolle, Step Sequencer, Notation, Session Player, Drum Machine Designer, Event-Liste, Environment. |
 | **Logics eigene Plug-ins** | Instrumente und Effekte mit ihren Originalfenstern, zum Beispiel Alchemy, Channel EQ, Multipressor, Limiter, ChromaGlow und der Mastering-Assistent. |
 | **Windows-Plug-ins** | VST-3-Instrumente und -Effekte (64 Bit). Logic listet und prüft sie selbst, als wären es Audio Units. |
+| **macOS-Plug-ins** | Audio Units für macOS mit Intel-Teil: `.dmg` oder `.pkg` in den LogicBridge Manager ziehen. Er installiert sie und prüft jedes einzelne. |
+| **MIDI** | Die MIDI-Geräte von Windows, auch wenn sie erst später angesteckt werden. |
 | **Audio** | WASAPI gemeinsam, WASAPI exklusiv und ASIO, wählbar in Logics eigenen Einstellungen. Aufnahme mit Latenzausgleich. |
 | **Maschinelles Lernen** | Stem Splitter auf der Grafikkarte über DirectML, ersatzweise auf dem Prozessor. Takterkennung von Smart Tempo. |
 | **Einbindung in Windows** | Windows-Dateidialoge, Drag & Drop aus dem Explorer, `.logicx`-Projekte mit Symbol und Doppelklick, Startmenü, normaler Eintrag unter „Installierte Apps“. |
@@ -80,6 +82,16 @@ Ein frisch installiertes Windows 11 genügt: Das Setup bringt alles Nötige mit 
 
 Nötig sind Windows 11 (64 Bit), ein x86-64-Prozessor, eine Grafikkarte mit Direct3D 11 und rund 5 GB freier Platz, dazu Platz für Sound-Pakete.
 
+### LogicBridge Manager
+
+Das Setup installiert ein zweites Programm mit eigenem Symbol auf dem Desktop.
+
+- **Plug-ins:** `.dmg`, `.pkg`, `.zip` oder `.component` in das Fenster ziehen. Der Manager installiert die Audio Units darin, prüft jede einzelne und sagt klar, ob sie funktioniert.
+- **Protokoll:** Aufzeichnung starten, den Fehler nachstellen, den Moment mit *Strg+Alt+M* markieren. Heraus kommt eine ZIP-Datei für den Fehlerbericht. Namen, Pfade und Adressen werden vorher entfernt, und nichts wird von selbst verschickt.
+- **Einstellungen:** Sprache, Verknüpfungen, Dateityp `.logicx`, Ordner und Updates.
+
+Plug-ins nur für Apple-Prozessoren laufen nicht, und Kopierschutz wie iLok wird nicht umgangen.
+
 ## So funktioniert es
 
 <p align="center"><img src="docs/images/layers.webp" alt="Schichten: Logic Pro, Companion, Frameworks, Systembibliotheken, Host, Windows" width="100%"></p>
@@ -97,7 +109,7 @@ Ausführlich auf Englisch: [Aufbau](docs/architecture.md), [Grafik](docs/graphic
 LogicBridge ist die laufende Arbeit einer einzelnen Person.
 
 - Der Installer wurde geprüft und der gesamte Vorgang dauert nur rund eine Minute auf dem Testsystem. 
-- Gelaufen ist es bisher auf einem Computer. Andere Grafikkarten, Audiogeräte und Windows-Versionen sind ungetestet, echte MIDI-Keyboards und Controller ebenso.
+- Gelaufen ist es bisher auf zwei Computern, einer davon gehört einem Tester und hat Windows 10. Andere Grafikkarten, Audiogeräte und Windows-Versionen sind ungetestet, echte MIDI-Keyboards und Controller ebenso.
 - Aus einem frischen Klon lässt es sich [noch nicht bauen](docs/building.md).
 
 ## Was es nicht tut

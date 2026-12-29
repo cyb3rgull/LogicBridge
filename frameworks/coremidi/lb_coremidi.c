@@ -1,4 +1,9 @@
-/* LogicBridge CoreMIDI: process-local virtual MIDI endpoints. */
+/* LogicBridge CoreMIDI: process-local virtual MIDI endpoints, and the MIDI devices of Windows (R578).
+ *
+ * The host lists the ports of Windows (runtime/lb_midi.hpp, lbmi_*). Here they are devices, entities and endpoints as CoreMIDI has them. An unplugged
+ * device keeps its objects, its unique IDs and its connections; its endpoints are offline and not counted until it is back. What a port of Windows sends
+ * and takes are bytes. A client can use them as packets or as Universal MIDI Packets of either protocol, as on a Mac: the endpoint is translated to the
+ * format of the port. */
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -47,8 +52,19 @@ typedef void (^MIDINotifyBlock)(const MIDINotification *);
 extern void *_Block_copy(const void *);
 extern void _Block_release(const void *);
 
-enum { kClient = 1, kInputPort, kOutputPort, kSource, kDestination };
-enum { kLegacy = 0, kProtocol1 = 1, kProtocol2 = 2, kMaxListSize = 65536 };
+enum { kClient = 1, kInputPort, kOutputPort, kSource, kDestination, kDevice, kEntity };
+enum { kLegacy = 0, kProtocol1 = 1, kProtocol2 = 2, kHardware = 3, kMaxListSize = 65536 };
+
+// The host (keep in sync with lb_midi.hpp).
+typedef struct { uint32_t key, input, online, number, usb; int32_t id; char name[128], device[128], unit[160], serial[64]; } HostPort;
+typedef struct { uint32_t key, size; uint64_t time; } HostArrival;
+extern uint32_t lbmi_wait_change(uint32_t known, uint32_t ms);
+extern int lbmi_port_at(uint32_t index, HostPort *out);
+extern void lbmi_listen(uint32_t key, uint32_t on);
+extern int lbmi_read(HostArrival *what, uint8_t *data, uint32_t room, uint32_t ms);
+extern void lbmi_send(uint32_t key, const uint8_t *data, uint32_t size, uint64_t time);
+extern void lbmi_flush(uint32_t key);
+extern void lbmi_rescan(void);
 typedef struct LBObject {
     struct LBObject *next;
     MIDIObjectRef ref, owner;
@@ -65,6 +81,8 @@ typedef struct LBObject {
     void *refCon;
     unsigned pins;
     bool removed;
+    uint32_t port, number;   // a port of Windows: the host's key and its place in the device
+    bool offline, sysex;     // sysex: in the middle of one that comes in parts
 } LBObject;
 
 typedef struct LBConnection {
@@ -103,6 +121,7 @@ static LBObject *findKind(MIDIObjectRef ref, int kind) {
     return o && o->kind == kind ? o : NULL;
 }
 static bool isEndpoint(LBObject *o) { return o && (o->kind == kSource || o->kind == kDestination); }
+static void startHardware(void);
 static bool validProtocol(int32_t protocol) { return protocol == kProtocol1 || protocol == kProtocol2; }
 static OSStatus endpointStatus(LBObject *o, int kind) {
     if (!isEndpoint(o)) return kMIDIUnknownEndpoint;
@@ -214,6 +233,7 @@ static void LBMIDINotifyPerform(void *info) {
 static OSStatus createClient(CFStringRef name, MIDIObjectRef *out, MIDINotifyProc proc, void *refCon, MIDINotifyBlock block) {
     if (!out || !validName(name)) return kParamErr;
     *out = 0;
+    startHardware();
     LBObject *o = allocateObject(kClient, kLegacy, name);
     if (!o) return kMemoryFull;
     o->notifyProc = proc;
@@ -297,11 +317,19 @@ EXPORT OSStatus MIDIDestinationCreateWithProtocol(MIDIObjectRef client, CFString
     return createChild(client, name, kDestination, protocol, NULL, NULL, block, out);
 }
 
+// Windows gives an input to one program at a time: it is open only while a port here is connected to it.
+static void listenIfConnected(MIDIObjectRef source) {
+    LBObject *s = findKind(source, kSource);
+    if (!s || !s->port) return;
+    bool connected = false;
+    for (LBConnection *c = g_connections; c; c = c->next) connected |= c->source == source;
+    lbmi_listen(s->port, connected);
+}
 static void removeConnections(MIDIObjectRef ref) {
     LBConnection **slot = &g_connections;
     while (*slot) {
         LBConnection *c = *slot;
-        if (c->source == ref || c->port == ref) { *slot = c->next; free(c); }
+        if (c->source == ref || c->port == ref) { MIDIObjectRef source = c->source; *slot = c->next; free(c); listenIfConnected(source); }
         else slot = &c->next;
     }
 }
@@ -309,7 +337,7 @@ static OSStatus dispose(MIDIObjectRef ref, int kind) {
     pthread_mutex_lock(&g_lock);
     LBObject *o = find(ref);
     bool matches = kind == kClient ? o && o->kind == kClient :
-                   kind == kInputPort ? o && (o->kind == kInputPort || o->kind == kOutputPort) : isEndpoint(o);
+                   kind == kInputPort ? o && (o->kind == kInputPort || o->kind == kOutputPort) : isEndpoint(o) && !o->port;
     if (!matches) {
         pthread_mutex_unlock(&g_lock);
         return kind == kClient ? kMIDIInvalidClient : kind == kInputPort ? kMIDIInvalidPort : kMIDIUnknownEndpoint;
@@ -343,7 +371,7 @@ EXPORT OSStatus MIDIPortConnectSource(MIDIObjectRef port, MIDIObjectRef source, 
     pthread_mutex_lock(&g_lock);
     LBObject *p = findKind(port, kInputPort), *s = find(source);
     OSStatus status = p ? endpointStatus(s, kSource) : kMIDIInvalidPort;
-    if (!status && p->format != s->format) status = kUnimplemented;
+    if (!status && p->format != s->format && s->format != kHardware) status = kUnimplemented;
     if (!status) {
         for (LBConnection *c = g_connections; c; c = c->next) {
             if (c->port == port && c->source == source) {
@@ -359,6 +387,7 @@ EXPORT OSStatus MIDIPortConnectSource(MIDIObjectRef port, MIDIObjectRef source, 
         else {
             *c = (LBConnection){g_connections, ++g_lastConnection, port, source, refCon};
             g_connections = c;
+            listenIfConnected(source);
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -376,6 +405,7 @@ EXPORT OSStatus MIDIPortDisconnectSource(MIDIObjectRef port, MIDIObjectRef sourc
             uint64_t serial = c->serial;
             *slot = c->next;
             free(c);
+            listenIfConnected(source);
             while (!ownsCallback() && activeConnection(serial)) pthread_cond_wait(&g_changed, &g_lock);
         }
     }
@@ -472,6 +502,163 @@ static OSStatus routeReceived(MIDIObjectRef source, const void *list, bool moder
     pthread_mutex_unlock(&g_lock);
     return status;
 }
+// ---- translation between bytes and Universal MIDI Packets ----
+typedef struct { uint8_t bytes[kMaxListSize]; } List;
+// One arrival of bytes (a whole short message, or a part of a SysEx) as a list of the given format. Returns NULL when there is nothing to tell.
+static const void *listOf(LBObject *s, int format, bool begins, const uint8_t *b, uint32_t n, uint64_t time, uint8_t *room) {
+    if (format == kLegacy) {
+        const uint32_t one = 1; const uint16_t length = (uint16_t)n;
+        memcpy(room, &one, 4); memcpy(room + 4, &time, 8); memcpy(room + 12, &length, 2); memcpy(room + 14, b, n);
+        return room;
+    }
+    uint32_t words[2], packets = 0;
+    size_t off = 8;
+#define EVENT(count) do { const uint32_t c_ = (count); memcpy(room + off, &time, 8); memcpy(room + off + 8, &c_, 4); memcpy(room + off + 12, words, c_ * 4); off += 12 + c_ * 4; ++packets; } while (0)
+    if (begins || s->sysex || b[0] < 0x80 || b[0] == 0xF7) { // SysEx: six bytes in each packet, which says whether it is the first, a middle or the last one
+        const bool ends = b[n - 1] == 0xF7;
+        uint32_t at = begins, end = n - ends;
+        bool first = begins;
+        do {
+            const uint32_t take = end - at > 6 ? 6 : end - at;
+            const bool last = ends && at + take == end;
+            uint8_t v[6] = {0};
+            memcpy(v, b + at, take); at += take;
+            words[0] = 0x30000000u | (first ? last ? 0 : 1 : last ? 3 : 2) << 20 | take << 16 | v[0] << 8 | v[1];
+            words[1] = (uint32_t)v[2] << 24 | v[3] << 16 | v[4] << 8 | v[5];
+            if (off + 20 > kMaxListSize) break;
+            EVENT(2);
+            first = false;
+        } while (at < end);
+    } else if (b[0] >= 0xF0) {
+        words[0] = 0x10000000u | b[0] << 16 | (n > 1 ? b[1] : 0) << 8 | (n > 2 ? b[2] : 0);
+        EVENT(1);
+    } else if (format == kProtocol1) {
+        words[0] = 0x20000000u | b[0] << 16 | b[1] << 8 | (n > 2 ? b[2] : 0);
+        EVENT(1);
+    } else { // MIDI 2.0: larger numbers, the middle stays the middle (M2-115: scaling up by repeating the lower bits above the middle)
+        const uint32_t kind = b[0] >> 4, one = b[1], two = n > 2 ? b[2] : 0;
+#define UP(v, from, to) ({ uint32_t x_ = (v), u_ = x_ << ((to) - (from)); if (x_ > 1u << ((from) - 1)) { uint32_t r_ = x_ & ((1u << ((from) - 1)) - 1); int k_ = (int)(to) - (int)(from) - ((int)(from) - 1); \
+                           while (k_ > -(int)(from)) { u_ |= k_ >= 0 ? r_ << k_ : r_ >> -k_; k_ -= (int)(from) - 1; } } u_; })
+        words[0] = 0x40000000u | b[0] << 16 | (kind == 0xC || kind == 0xD || kind == 0xE ? 0 : one << 8);
+        words[1] = 0;
+        if (kind == 8 || (kind == 9 && two)) words[1] = UP(two, 7, 16) << 16;
+        else if (kind == 9) { words[0] = 0x40000000u | (b[0] & 0x8F) << 16 | one << 8; words[1] = 0; }  // velocity 0 is a note off
+        else if (kind == 0xA || kind == 0xB) words[1] = UP(two, 7, 32);
+        else if (kind == 0xC) words[1] = one << 24;
+        else if (kind == 0xD) words[1] = UP(one, 7, 32);
+        else words[1] = UP(one | two << 7, 14, 32);
+#undef UP
+        EVENT(2);
+    }
+#undef EVENT
+    const int32_t protocol = format;
+    memcpy(room, &protocol, 4); memcpy(room + 4, &packets, 4);
+    return packets ? room : NULL;
+}
+// What a port of Windows received, to every port connected to it. Only the thread below calls this.
+static void routeHardware(uint32_t key, const uint8_t *b, uint32_t n, uint64_t time) {
+    static List rooms[3];
+    const void *lists[3] = {0};
+    bool made[3] = {false};
+    const bool begins = b[0] == 0xF0;
+    pthread_mutex_lock(&g_lock);
+    awaitCallbackAdmission();
+    LBObject *s = g_objects;
+    while (s && (s->kind != kSource || s->port != key)) s = s->next;
+    const MIDIObjectRef source = s ? s->ref : 0;
+    uint64_t limit = g_lastConnection, last = 0;
+    while ((s = findKind(source, kSource))) {
+        LBConnection *next = NULL;
+        for (LBConnection *c = g_connections; c; c = c->next) {
+            if (c->source == source && c->serial > last && c->serial <= limit && (!next || c->serial < next->serial)) next = c;
+        }
+        if (!next) break;
+        last = next->serial;
+        LBObject *p = findKind(next->port, kInputPort);
+        if (!p) continue;
+        const int f = p->format;
+        if (!made[f]) { made[f] = true; lists[f] = listOf(s, f, begins, b, n, time, rooms[f].bytes); }
+        if (!lists[f]) continue;
+        LBFrame frame = { .target = p, .source = source, .sourceOwner = s->owner, .connection = last };
+        invoke(&frame, lists[f], next->refCon);
+        awaitCallbackAdmission();
+    }
+    if ((s = findKind(source, kSource)) && (begins || s->sysex || b[0] < 0x80)) {
+        // (real-time messages come between the parts of a SysEx and do not end it)
+        if (b[n - 1] == 0xF7) s->sysex = false; else if (begins) s->sysex = true; else if (b[0] >= 0x80 && b[0] < 0xF8) s->sysex = false;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+static void *hardwareReader(void *context) {
+    static uint8_t data[8192];
+    HostArrival a;
+    for (;;) if (lbmi_read(&a, data, sizeof data, 1000) && a.size) routeHardware(a.key, data, a.size, a.time);
+    return context;
+}
+// Universal MIDI Packets as bytes for a port of Windows.
+static void sendWords(uint32_t key, const uint32_t *w, uint32_t count, uint64_t time) {
+    static const uint8_t sizes[16] = {1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4};
+    for (uint32_t i = 0; i < count; i += sizes[w[i] >> 28]) {
+        const uint32_t kind = w[i] >> 28, a = w[i], b = i + 1 < count ? w[i + 1] : 0;
+        uint8_t out[8]; uint32_t n = 0;
+        const uint8_t status = a >> 16;
+        if (i + sizes[kind] > count) return;
+        if (kind == 1 || kind == 2) {
+            out[n++] = status;
+            const bool two = kind == 2 ? (status & 0xE0) != 0xC0 : status == 0xF2, one = kind == 2 || two || status == 0xF1 || status == 0xF3;
+            if (one) out[n++] = a >> 8 & 0x7F;
+            if (two) out[n++] = a & 0x7F;
+        } else if (kind == 3) {
+            const uint32_t part = a >> 20 & 15, size = a >> 16 & 15;
+            const uint8_t v[6] = {a >> 8, a, b >> 24, b >> 16, b >> 8, b};
+            if (part > 3 || size > 6) continue;
+            if (part < 2) out[n++] = 0xF0;
+            for (uint32_t k = 0; k < size; ++k) out[n++] = v[k] & 0x7F;
+            if (part == 0 || part == 3) out[n++] = 0xF7;
+        } else if (kind == 4) {
+            const uint8_t index = a >> 8 & 0x7F, channel = status & 15;
+            switch (status >> 4) {
+                case 0x8: out[0] = status; out[1] = index; out[2] = b >> 25; n = 3; break;
+                case 0x9: out[0] = status; out[1] = index; out[2] = b >> 25; if (!out[2]) out[2] = 1; n = 3; break;  // (0 would be a note off)
+                case 0xA: case 0xB: out[0] = status; out[1] = index; out[2] = b >> 25; n = 3; break;
+                case 0xC:
+                    if (a & 1) { const uint8_t bank[6] = {0xB0 | channel, 0, b >> 8 & 0x7F, 0xB0 | channel, 32, b & 0x7F}; lbmi_send(key, bank, 6, time); }
+                    out[0] = status; out[1] = b >> 24 & 0x7F; n = 2; break;
+                case 0xD: out[0] = status; out[1] = b >> 25; n = 2; break;
+                case 0xE: out[0] = status; out[1] = b >> 18 & 0x7F; out[2] = b >> 25; n = 3; break;
+                case 0x2: case 0x3: { // a registered or assignable controller in one message
+                    const uint8_t c = 0xB0 | channel, high = status >> 4 == 2 ? 101 : 99;
+                    const uint8_t all[12] = {c, high, index, c, high - 1, a & 0x7F, c, 6, b >> 25, c, 38, b >> 18 & 0x7F};
+                    lbmi_send(key, all, 12, time); break; }
+                default: break;
+            }
+        }
+        if (n) lbmi_send(key, out, n, time);
+    }
+}
+static void sendHardware(uint32_t key, const uint8_t *bytes, bool modern) {
+    size_t off = modern ? 8 : 4;
+    uint32_t count;
+    memcpy(&count, bytes + off - 4, 4);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t time;
+        memcpy(&time, bytes + off, 8);
+        if (modern) {
+            uint32_t length, words[64];
+            memcpy(&length, bytes + off + 8, 4);
+            for (uint32_t at = 0; at < length;) { // (a packet has up to 64 words, a message up to 4)
+                const uint32_t take = length - at < 64 ? length - at : 64;
+                memcpy(words, bytes + off + 12 + at * 4, take * 4); sendWords(key, words, take, time); at += take;
+            }
+            off += 12 + length * 4;
+        } else {
+            uint16_t length;
+            memcpy(&length, bytes + off + 8, 2);
+            lbmi_send(key, bytes + off + 10, length, time);
+            off += 10 + length;
+        }
+    }
+}
 static OSStatus routeSend(MIDIObjectRef port, MIDIObjectRef dest, const void *list, bool modern) {
     int format;
     size_t size;
@@ -479,6 +666,16 @@ static OSStatus routeSend(MIDIObjectRef port, MIDIObjectRef dest, const void *li
     // exactly the same timestamp for every zero-time event in this send.
     uint64_t now = mach_absolute_time();
     OSStatus status = validateList(list, modern, true, now, &format, &size);
+    pthread_mutex_lock(&g_lock);
+    LBObject *h = find(dest);
+    const uint32_t key = h && h->kind == kDestination ? h->port : 0;
+    const bool there = findKind(port, kOutputPort) != NULL;
+    pthread_mutex_unlock(&g_lock);
+    if (key && (!status || status == kUnimplemented)) { // (a port of Windows sends each message at its time)
+        if (!there) return kMIDIInvalidPort;
+        sendHardware(key, list, modern);
+        return 0;
+    }
     if (status) return status;
     uint8_t *copy = malloc(size);
     if (!copy) return kMemoryFull;
@@ -502,45 +699,165 @@ EXPORT OSStatus MIDIReceivedEventList(MIDIObjectRef source, const MIDIEventList 
 EXPORT OSStatus MIDISend(MIDIObjectRef port, MIDIObjectRef dest, const MIDIPacketList *list) { return routeSend(port, dest, list, false); }
 EXPORT OSStatus MIDISendEventList(MIDIObjectRef port, MIDIObjectRef dest, const MIDIEventList *list) { return routeSend(port, dest, list, true); }
 EXPORT OSStatus MIDIFlushOutput(MIDIObjectRef dest) {
-    // No scheduled events exist. Validate a specified destination; zero means all.
+    // Only ports of Windows have events that wait. Validate a specified destination; zero means all.
     pthread_mutex_lock(&g_lock);
-    OSStatus status = dest ? endpointStatus(find(dest), kDestination) : 0;
+    LBObject *d = find(dest);
+    OSStatus status = dest ? endpointStatus(d, kDestination) : 0;
+    const uint32_t key = !status && dest ? d->port : 0;
     pthread_mutex_unlock(&g_lock);
+    if (!status && (!dest || key)) lbmi_flush(key);
     return status;
 }
-EXPORT OSStatus MIDIRestart(void) { return kUnimplemented; }
+EXPORT OSStatus MIDIRestart(void) { startHardware(); lbmi_rescan(); return 0; }
+
+// ---- the devices of Windows ----
+static void setString(LBObject *o, CFStringRef key, const char *text) {
+    CFStringRef s = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+    if (s) { CFDictionarySetValue(o->props, key, s); CFRelease(s); }
+}
+static void setNumber(LBObject *o, CFStringRef key, int32_t value) {
+    CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt32Type, &value);
+    if (n) { CFDictionarySetValue(o->props, key, n); CFRelease(n); }
+}
+static LBObject *addHardware(int kind, MIDIObjectRef owner, const HostPort *p, const char *name, int32_t id) {
+    CFStringRef s = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    LBObject *o = s ? allocateObject(kind, kHardware, s) : NULL;
+    if (s) CFRelease(s);
+    if (!o) return NULL;
+    if (!assignIdentity(o)) { freeObject(o); return NULL; }
+    o->owner = owner;
+    while (idInUse(id, NULL)) id = (id + 1) & 0x7FFFFFFF ? (id + 1) & 0x7FFFFFFF : 1;
+    o->uniqueID = id;
+    setString(o, kMIDIPropertyManufacturer, "");
+    setString(o, kMIDIPropertyModel, p->device);
+    setString(o, kMIDIPropertyDriverOwner, "com.apple.AppleMIDIUSBDriver");
+    if (p->usb) setNumber(o, CFSTR("USBVendorProduct"), (int32_t)p->usb);
+    if (p->serial[0]) setString(o, CFSTR("SerialNumber"), p->serial);
+    publish(o);
+    return o;
+}
+static int32_t hashed(const char *text, uint32_t more) {
+    uint32_t h = 2166136261u ^ more;
+    for (; *text; ++text) h = (h ^ (uint8_t)*text) * 16777619u;
+    h &= 0x7FFFFFFF;
+    return h ? (int32_t)h : 1;
+}
+static void setOffline(LBObject *o, bool offline) { o->offline = offline; setNumber(o, kMIDIPropertyOffline, offline); if (offline) o->sysex = false; }
+static void readHardware(void) {
+    bool news = false;
+    HostPort p;
+    pthread_mutex_lock(&g_lock);
+    for (uint32_t i = 0; lbmi_port_at(i, &p); ++i) {
+        LBObject *o = g_objects;
+        while (o && o->port != p.key) o = o->next;
+        if (!o) {
+            // The device, its entity with this number, and the endpoint in it.
+            LBObject *device = NULL, *entity = NULL;
+            CFStringRef unit = CFStringCreateWithCString(NULL, p.unit, kCFStringEncodingUTF8);
+            for (LBObject *d = g_objects; d && unit; d = d->next) {
+                CFTypeRef u = d->kind == kDevice ? CFDictionaryGetValue(d->props, CFSTR("LBUnit")) : NULL;
+                if (u && CFEqual(u, unit)) { device = d; break; }
+            }
+            if (!device && unit && (device = addHardware(kDevice, 0, &p, p.device, hashed(p.unit, 'd')))) CFDictionarySetValue(device->props, CFSTR("LBUnit"), unit);
+            if (unit) CFRelease(unit);
+            if (!device) continue;
+            for (LBObject *e = g_objects; e; e = e->next) if (e->kind == kEntity && e->owner == device->ref && e->number == p.number) { entity = e; break; }
+            if (!entity && (entity = addHardware(kEntity, device->ref, &p, p.name, hashed(p.unit, 'e' + 256 * p.number)))) entity->number = p.number;
+            if (!entity) continue;
+            o = addHardware(p.input ? kSource : kDestination, entity->ref, &p, p.name, p.id);
+            if (!o) continue;
+            o->port = p.key;
+            o->offline = true;
+        }
+        if (o->offline != !p.online) { setOffline(o, !p.online); news = true; }
+    }
+    // A device and an entity are there as long as one of their endpoints is.
+    for (int level = kEntity; news && level >= kDevice; --level) {
+        for (LBObject *o = g_objects; o; o = o->next) {
+            if (o->kind != level) continue;
+            bool there = false;
+            for (LBObject *c = g_objects; c; c = c->next) there |= c->owner == o->ref && !c->offline;
+            if (o->offline != !there || !CFDictionaryContainsKey(o->props, kMIDIPropertyOffline)) setOffline(o, !there);
+        }
+    }
+    if (news) setupChanged();
+    pthread_mutex_unlock(&g_lock);
+}
+static uint32_t g_hardwareList;
+static void *hardwareWatcher(void *context) {
+    for (;;) {
+        const uint32_t now = lbmi_wait_change(g_hardwareList, 60000);
+        if (now != g_hardwareList) { g_hardwareList = now; readHardware(); }
+    }
+    return context;
+}
+static void beginHardware(void) {
+    pthread_t thread;
+    g_hardwareList = lbmi_wait_change(0, 3000); // (a client that asks for the devices at once gets them)
+    readHardware();
+    if (pthread_create(&thread, NULL, hardwareWatcher, NULL) == 0) pthread_detach(thread);
+    if (pthread_create(&thread, NULL, hardwareReader, NULL) == 0) pthread_detach(thread);
+}
+static void startHardware(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, beginHardware);
+}
+static MIDIObjectRef childOf(MIDIObjectRef owner, int kind, unsigned long index) {
+    MIDIObjectRef ref = 0;
+    pthread_mutex_lock(&g_lock);
+    for (LBObject *o = g_objects; o; o = o->next) if (o->kind == kind && o->owner == owner && index-- == 0) { ref = o->ref; break; }
+    pthread_mutex_unlock(&g_lock);
+    return ref;
+}
+static unsigned long childrenOf(MIDIObjectRef owner, int kind) {
+    unsigned long count = 0;
+    pthread_mutex_lock(&g_lock);
+    for (LBObject *o = g_objects; o; o = o->next) count += o->kind == kind && o->owner == owner;
+    pthread_mutex_unlock(&g_lock);
+    return count;
+}
+static OSStatus ownerOf(MIDIObjectRef ref, int kind, MIDIObjectRef *owner) {
+    if (owner) *owner = 0;
+    pthread_mutex_lock(&g_lock);
+    LBObject *o = find(ref), *up = o ? findKind(o->owner, kind) : NULL;
+    if (up && owner) *owner = up->ref;
+    pthread_mutex_unlock(&g_lock);
+    return up ? 0 : kMIDIObjectNotFound;
+}
 
 static unsigned long countKind(int kind) {
     unsigned long count = 0;
     pthread_mutex_lock(&g_lock);
-    for (LBObject *o = g_objects; o; o = o->next) if (o->kind == kind) ++count;
+    for (LBObject *o = g_objects; o; o = o->next) if (o->kind == kind && (!o->offline || kind == kDevice)) ++count;
     pthread_mutex_unlock(&g_lock);
     return count;
 }
 static MIDIObjectRef nthKind(int kind, unsigned long index) {
     MIDIObjectRef ref = 0;
     pthread_mutex_lock(&g_lock);
-    for (LBObject *o = g_objects; o; o = o->next) if (o->kind == kind && index-- == 0) { ref = o->ref; break; }
+    for (LBObject *o = g_objects; o; o = o->next) if (o->kind == kind && (!o->offline || kind == kDevice) && index-- == 0) { ref = o->ref; break; }
     pthread_mutex_unlock(&g_lock);
     return ref;
 }
-EXPORT unsigned long MIDIGetNumberOfDevices(void) { return 0; }
-EXPORT MIDIObjectRef MIDIGetDevice(unsigned long i) { return 0; }
-EXPORT unsigned long MIDIGetNumberOfSources(void) { return countKind(kSource); }
+EXPORT unsigned long MIDIGetNumberOfDevices(void) { startHardware(); return countKind(kDevice); }
+EXPORT MIDIObjectRef MIDIGetDevice(unsigned long i) { return nthKind(kDevice, i); }
+EXPORT unsigned long MIDIGetNumberOfSources(void) { startHardware(); return countKind(kSource); }
 EXPORT MIDIObjectRef MIDIGetSource(unsigned long i) { return nthKind(kSource, i); }
-EXPORT unsigned long MIDIGetNumberOfDestinations(void) { return countKind(kDestination); }
+EXPORT unsigned long MIDIGetNumberOfDestinations(void) { startHardware(); return countKind(kDestination); }
 EXPORT MIDIObjectRef MIDIGetDestination(unsigned long i) { return nthKind(kDestination, i); }
-EXPORT unsigned long MIDIDeviceGetNumberOfEntities(MIDIObjectRef d) { return 0; }
-EXPORT MIDIObjectRef MIDIDeviceGetEntity(MIDIObjectRef d, unsigned long i) { return 0; }
-EXPORT unsigned long MIDIEntityGetNumberOfSources(MIDIObjectRef e) { return 0; }
-EXPORT MIDIObjectRef MIDIEntityGetSource(MIDIObjectRef e, unsigned long i) { return 0; }
-EXPORT unsigned long MIDIEntityGetNumberOfDestinations(MIDIObjectRef e) { return 0; }
-EXPORT MIDIObjectRef MIDIEntityGetDestination(MIDIObjectRef e, unsigned long i) { return 0; }
-EXPORT OSStatus MIDIEntityGetDevice(MIDIObjectRef e, MIDIObjectRef *d) { if (d) *d = 0; return kMIDIObjectNotFound; }
+EXPORT unsigned long MIDIDeviceGetNumberOfEntities(MIDIObjectRef d) { return childrenOf(d, kEntity); }
+EXPORT MIDIObjectRef MIDIDeviceGetEntity(MIDIObjectRef d, unsigned long i) { return childOf(d, kEntity, i); }
+EXPORT unsigned long MIDIEntityGetNumberOfSources(MIDIObjectRef e) { return childrenOf(e, kSource); }
+EXPORT MIDIObjectRef MIDIEntityGetSource(MIDIObjectRef e, unsigned long i) { return childOf(e, kSource, i); }
+EXPORT unsigned long MIDIEntityGetNumberOfDestinations(MIDIObjectRef e) { return childrenOf(e, kDestination); }
+EXPORT MIDIObjectRef MIDIEntityGetDestination(MIDIObjectRef e, unsigned long i) { return childOf(e, kDestination, i); }
+EXPORT OSStatus MIDIEntityGetDevice(MIDIObjectRef e, MIDIObjectRef *d) { return ownerOf(e, kDevice, d); }
 EXPORT OSStatus MIDIEndpointGetEntity(MIDIObjectRef e, MIDIObjectRef *entity) {
     if (entity) *entity = 0;
     pthread_mutex_lock(&g_lock);
-    OSStatus status = isEndpoint(find(e)) ? 0 : kMIDIUnknownEndpoint;
+    LBObject *o = find(e);
+    OSStatus status = isEndpoint(o) ? 0 : kMIDIUnknownEndpoint;
+    if (!status && o->port && entity) *entity = o->owner;
     pthread_mutex_unlock(&g_lock);
     return status;
 }
@@ -552,7 +869,7 @@ EXPORT OSStatus MIDIObjectFindByUniqueID(int32_t id, MIDIObjectRef *object, int3
     for (LBObject *o = g_objects; o; o = o->next) {
         if (o->uniqueID == id) {
             if (object) *object = o->ref;
-            if (type) *type = o->kind == kSource ? 2 : o->kind == kDestination ? 3 : -1;
+            if (type) *type = o->kind == kSource ? 2 : o->kind == kDestination ? 3 : o->kind == kDevice ? 0 : o->kind == kEntity ? 1 : -1;
             status = 0;
             break;
         }
@@ -569,7 +886,7 @@ static bool stringProperty(CFStringRef key) {
 }
 static bool computedInteger(LBObject *o, CFStringRef key, int32_t *value) {
     if (CFEqual(key, kMIDIPropertyUniqueID)) *value = o->uniqueID;
-    else if (CFEqual(key, kMIDIPropertyProtocolID) && isEndpoint(o)) *value = o->format ? o->format : kProtocol1;
+    else if (CFEqual(key, kMIDIPropertyProtocolID) && isEndpoint(o)) *value = o->format && o->format != kHardware ? o->format : kProtocol1;
     else return false;
     return true;
 }

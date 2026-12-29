@@ -46,6 +46,8 @@ These functions have been used or tested in the author's development setup on on
 | **Editors** | Piano Roll, Step Sequencer, Score, Session Player, Drum Machine Designer, Event List, Environment. |
 | **Logic's own plug-ins** | Instruments and effects with their original windows, for example Alchemy, Channel EQ, Multipressor, Limiter, ChromaGlow and the Mastering Assistant. |
 | **Windows plug-ins** | 64-bit VST 3 instruments and effects, listed and checked by Logic itself as if they were Audio Units. |
+| **macOS plug-ins** | Audio Units for macOS with an Intel part: drop their `.dmg` or `.pkg` into the LogicBridge Manager. It installs them and tests each one. |
+| **MIDI** | The MIDI devices of Windows, also when they are plugged in later. |
 | **Audio** | WASAPI shared, WASAPI exclusive and ASIO, selectable in Logic's own settings. Recording with latency compensation. |
 | **Machine learning** | Stem Splitter on the graphics card through DirectML, with the processor as fallback. Smart Tempo beat detection. |
 | **Windows integration** | Native file dialogs, drag and drop from Explorer, `.logicx` projects with icon and double click, Start menu entry, a normal entry under *Installed apps*. |
@@ -102,6 +104,16 @@ A freshly installed Windows 11 is enough: the setup contains every part it needs
 | Free space | About 5 GB, plus room for sound packs |
 | Logic Pro | Your own copy of version 13.0 |
 
+### LogicBridge Manager
+
+The setup installs a second program with its own icon on the desktop.
+
+- **Plug-ins:** drop a `.dmg`, `.pkg`, `.zip` or `.component` into the window. The manager installs the Audio Units in it, tests each one and says plainly whether it works.
+- **Log:** record while you reproduce a fault, mark the moment with *Ctrl+Alt+M* and get one zip file for a bug report. Names, paths and addresses are removed first, and nothing is sent by itself.
+- **Settings:** language, shortcuts, the `.logicx` file type, folders and updates.
+
+Plug-ins made only for Apple processors do not run, and copy protection such as iLok is not bypassed.
+
 ## How it works in one minute
 
 <p align="center"><img src="docs/images/layers.webp" alt="Layers: Logic Pro, companion, frameworks, system libraries, host, Windows" width="100%"></p>
@@ -143,7 +155,7 @@ Measured in December 2026 on the author's PC with a 4K screen. Your computer wil
 This is a work in progress by one person.
 
 - The installer has been tested and finishes in about 1 minute.
-- It has run on one computer. Other graphics cards, sound devices and Windows versions are untested.
+- It has run on two computers, one of them a tester's with Windows 10. Other graphics cards, sound devices and Windows versions are untested.
 - MIDI keyboards and controllers have not been tested with real devices.
 - [It does not build from a fresh clone yet.](docs/building.md)
 
@@ -171,6 +183,7 @@ Whether you may run your copy on a computer that is not made by Apple depends on
 | [`plugins/`](plugins) | VST 3 host and plug-in checker, audio device scanner, Audio Unit tests. |
 | [`starter/`](starter) | The small program that starts everything. |
 | [`installer/`](installer) | The installer with its tests. |
+| [`manager/`](manager) | The LogicBridge Manager: macOS plug-ins, log for bug reports, settings. |
 | [`fonts/`](fonts) | Scripts that prepare free fonts and symbols. |
 | [`tools/`](tools) | Translator from Metal shaders to HLSL and other helpers. |
 | [`docs/`](docs) | The pages linked above. |

@@ -67,7 +67,7 @@ enum { kV3Automate = 1, kV3ReadOnly = 2, kV3List = 8, kV3Hidden = 16, kV3Program
 HOST int32_t lbv3_validate(int32_t); HOST int32_t lbv3_about(int32_t, char *, int32_t); HOST void lbv3_restart(void *); HOST int32_t lbv3_count(void); HOST int32_t lbv3_entry(int32_t, V3Entry *); HOST void *lbv3_open(int32_t); HOST void lbv3_close(void *);
 HOST int32_t lbv3_bus_count(void *, int32_t type, int32_t dir); HOST int32_t lbv3_bus(void *, int32_t type, int32_t dir, int32_t index, V3Bus *);
 HOST int32_t lbv3_arrange(void *, int32_t *in, int32_t ins, int32_t *out, int32_t outs); HOST int32_t lbv3_activate_bus(void *, int32_t type, int32_t dir, int32_t index, int32_t on);
-HOST int32_t lbv3_activate(void *, int32_t on, double rate, int32_t frames, int32_t offline); HOST int32_t lbv3_latency(void *); HOST uint32_t lbv3_tail(void *); HOST int32_t lbv3_process(void *, V3Process *);
+HOST int32_t lbv3_activate(void *, int32_t on, double rate, int32_t frames, int32_t offline); HOST int32_t lbv3_latency(void *); HOST uint32_t lbv3_tail(void *); HOST int32_t lbv3_process(void *, V3Process *); HOST int32_t lbv3_process_midi(void *, V3Process *, V3Midi *out, int32_t room, int32_t *made);
 HOST int32_t lbv3_param_count(void *); HOST int32_t lbv3_param(void *, int32_t, V3Param *); HOST int32_t lbv3_params_again(void *); HOST double lbv3_param_get(void *, uint32_t);
 HOST int32_t lbv3_param_text(void *, uint32_t, double, char *, int32_t); HOST int32_t lbv3_param_parse(void *, uint32_t, const char *, double *); HOST void lbv3_param_set(void *, uint32_t, double, int32_t);
 HOST int32_t lbv3_state_get(void *, void **, uint64_t *); HOST int32_t lbv3_state_set(void *, const void *, uint64_t); HOST void lbv3_free(void *); HOST int32_t lbv3_next_note(void *, V3Note *);

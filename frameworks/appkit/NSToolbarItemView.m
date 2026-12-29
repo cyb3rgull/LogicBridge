@@ -18,6 +18,8 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import "NSToolbarItemView.h"
 #include <stdlib.h>
+#include <math.h>
+#include <objc/runtime.h>
 #import <AppKit/NSApplication.h>
 #import <AppKit/NSAttributedString.h>
 #import <AppKit/NSColor.h>
@@ -154,6 +156,24 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 - (void) _subviewIntrinsicContentSizeDidChange: (NSView *) subview {
     [super _subviewIntrinsicContentSizeDidChange: subview];
     if (subview == [_toolbarItem _contentView] && [_toolbarItem _sizeFollowsView])
+        [[_toolbarItem toolbar] _itemViewIntrinsicSizeDidChange: _toolbarItem];
+}
+
+// (R578: see LBToolbarItemConstraintsChanged in NSView.m)
+static char LBConstraintsInsideChanged;
+- (void) _lbConstraintsInsideChanged {
+    objc_setAssociatedObject(self, &LBConstraintsInsideChanged, self, OBJC_ASSOCIATION_ASSIGN);
+}
+- (void) updateConstraintsForSubtreeIfNeeded {
+    [super updateConstraintsForSubtreeIfNeeded];
+    if (objc_getAssociatedObject(self, &LBConstraintsInsideChanged) == nil)
+        return;
+    objc_setAssociatedObject(self, &LBConstraintsInsideChanged, nil, OBJC_ASSOCIATION_ASSIGN);
+    NSView *view = [_toolbarItem _contentView];
+    if (view == nil || ![_toolbarItem _sizeFollowsView] || NSIsEmptyRect([self bounds]))
+        return;
+    NSSize asks = [_toolbarItem _viewSize], has = [view frame].size;
+    if (fabs(asks.width - has.width) > 0.01 || fabs(asks.height - has.height) > 0.01)
         [[_toolbarItem toolbar] _itemViewIntrinsicSizeDidChange: _toolbarItem];
 }
 

@@ -9,7 +9,7 @@ typedef struct Table { struct Table *older; double since; int count, *order; Val
 typedef struct Plug {
     Interface calls; ComponentRef component; // (AudioComponentInstanceNew writes it: must follow `calls`)
     Unit self; void *v3; int entry;
-    Bus in[kMostBusses], out[kMostBusses]; int ins, outs, midiIns;
+    Bus in[kMostBusses], out[kMostBusses]; int ins, outs, midiIns; BOOL notes; // notes: a MIDI effect; its one output here is silent and not one of the plug-in's
     ChannelInfo channels[16]; int channelCount;
     UInt32 wideOuts; BOOL wide; float *wideIn, *wideOut; // mono by way of stereo: a bit for each number of outputs (1, 2) the plug-in takes with one input, but gives only silence for
     Table * volatile table; LBTurns *turns; NSMutableArray *clumps; int programs /* index of the program parameter or -1 */, bypass /* the same */;
@@ -101,7 +101,7 @@ static OSStatus plugInitialize(Plug *p) {
     const int asked = p->outs ? out[0] : 0;
     p->wide = p->ins && p->outs && in[0] == 1 && asked <= 2 && p->wideOuts >> asked & 1; if (p->wide) in[0] = out[0] = 2;
     { int a = 0, b = 0; for (int i = 0; i < p->ins; i++) a += in[i]; for (int i = 0; i < p->outs; i++) b += out[i]; if (a > kMostChannels || b > kMostChannels) return kFailedInit; }
-    if (lbv3_arrange(p->v3, in, p->ins, out, p->outs) != 0) { TRACE("arrangement refused (in %d, out %d)\n", p->ins ? in[0] : 0, p->outs ? out[0] : 0); if ((p->ins && in[0] != p->in[0].channels) || (p->outs && out[0] != p->out[0].channels)) return kBadFormat; }
+    if (!p->notes && lbv3_arrange(p->v3, in, p->ins, out, p->outs) != 0) { TRACE("arrangement refused (in %d, out %d)\n", p->ins ? in[0] : 0, p->outs ? out[0] : 0); if ((p->ins && in[0] != p->in[0].channels) || (p->outs && out[0] != p->out[0].channels)) return kBadFormat; }
     if (p->wide) { if (in[0] != 2 || out[0] != 2) return kBadFormat; in[0] = 1; out[0] = asked; }
     int total = 0; for (int i = 0; i < p->ins; i++) { p->in[i].channels = in[i]; total += in[i]; } for (int i = 0; i < p->outs; i++) { p->out[i].channels = out[i]; total += out[i]; }
     if (total > 2 * kMostChannels) return kFailedInit;
@@ -148,6 +148,19 @@ static OSStatus pull(Plug *p, int bus, float **to, const Stamp *at, UInt32 frame
     for (int c = 0; c < b->channels; c++) if (l->at[c].data != to[c] && l->at[c].data != NULL) memcpy(to[c], l->at[c].data, frames * 4);
     return noErr;
 }
+// A MIDI effect: what it plays goes to whoever set the callback, in packets whose times are frames of this turn. One that doesn't answer lets everything through.
+static void playNotes(Plug *p, V3Process *x, const Stamp *at, const V3Midi *given) {
+    enum { most = 1024 }; static __thread V3Midi made[most]; int32_t n = 0;
+    if (lbv3_process_midi(p->v3, x, made, most, &n) != 0 || (p->bypassed && p->bypass < 0)) { n = x->midiCount; memcpy(made, given, (size_t) n * sizeof *made); for (int i = 0; i < x->changeCount; i++) lbv3_param_set(p->v3, x->changes[i].id, x->changes[i].value, 0); }
+    if (n) TRACE("MIDI effect: %d in, %d out (first %02x %d %d at %d)%s\n", x->midiCount, n, made[0].status, made[0].data1, made[0].data2, made[0].offset, p->midiOut.proc ? "" : ", nobody listens");
+    if (!n || !p->midiOut.proc) return;
+    static __thread UInt8 room[8 + most * 16]; UInt32 count = 0; UInt8 *w = room + 4;
+    for (int i = 0; i < n; i++, count++) { // MIDIPacketList: a time, a length and the bytes, one right after the other (as on every Mac with an Intel processor)
+        const UInt64 when = (UInt64) made[i].offset; const int kind = made[i].status & 0xF0; const UInt16 length = kind == 0xC0 || kind == 0xD0 ? 2 : 3;
+        memcpy(w, &when, 8); memcpy(w + 8, &length, 2); w[10] = made[i].status; w[11] = made[i].data1; w[12] = made[i].data2; w += 10 + length;
+    }
+    memcpy(room, &count, 4); ((MidiOutput) (void *) p->midiOut.proc)(p->midiOut.ref, at, 0, (void *) room);
+}
 static OSStatus work(Plug *p, const Stamp *at, UInt32 frames) {
     float **ch = p->channelIn; OSStatus r = noErr;
     for (int i = 0; i < p->ins; i++) { OSStatus one = p->in[i].from.source || p->in[i].callback.proc || i == 0 ? pull(p, i, ch, at, frames) : noErr; if (i == 0) r = one; ch += p->in[i].channels; }
@@ -167,7 +180,8 @@ static OSStatus work(Plug *p, const Stamp *at, UInt32 frames) {
         memcpy(p->wideIn, p->channelIn[0], frames * 4); wideFrom[0] = p->channelIn[0]; wideFrom[1] = p->wideIn; memcpy(wideFrom + 2, p->channelIn + 1, (kMostChannels - 1) * sizeof *wideFrom); in[0] = 2; from = wideFrom;
         if (outputs == 1) { wideTo[0] = p->channelOut[0]; wideTo[1] = p->wideOut; memcpy(wideTo + 2, p->channelOut + 1, (kMostChannels - 1) * sizeof *wideTo); out[0] = 2; to = wideTo; }
     }
-    V3Process x = {(int32_t) frames, p->ins, p->outs, notes, sets, p->offline, in, out, from, to, midi, changes, &t, 0};
+    V3Process x = {(int32_t) frames, p->ins, p->notes ? 0 : p->outs, notes, sets, p->offline, in, out, from, to, midi, changes, &t, 0};
+    if (p->notes) { playNotes(p, &x, at, midi); return noErr; }
     if (lbv3_process(p->v3, &x) != 0) {
         for (int i = 0; i < sets; i++) lbv3_param_set(p->v3, changes[i].id, changes[i].value, 0); // (it was being switched off and on: they are for the next turn)
         int n = 0; for (int i = 0; i < p->outs; i++) n += out[i]; for (int c = 0; c < n && c < kMostChannels; c++) memset(p->channelOut[c], 0, frames * 4); }
@@ -443,7 +457,10 @@ static OSStatus plugOpen(void *self, Unit unit) {
     // The layouts the plug-in takes on its main busses, as its check found them. (Asked here one by one, some build themselves anew each time, and one gives nothing but silence once it was
     // asked for mono: "1:1s" says so, see lb_vst3::Check.)
     char about[4096] = "";
-    if (p->outs && lbv3_about(p->entry, about, sizeof about) == 0) {
+    if (p->component->about.type == 'aumi') { // (macOS has one silent output there)
+        p->notes = YES; p->ins = 0; p->outs = 1; p->out[0].channels = 2; p->out[0].format = standard(44100, 2);
+        p->channels[p->channelCount++] = (ChannelInfo) {0, 2}; p->channels[p->channelCount++] = (ChannelInfo) {0, 1};
+    } else if (p->outs && lbv3_about(p->entry, about, sizeof about) == 0) {
         for (char *at = about; *at && *at != '\t' && p->channelCount < (int) COUNT(p->channels);) {
             char *end = at; const long a = strtol(at, &end, 10); if (*end != ':') break; const long b = strtol(end + 1, &end, 10);
             if (*end == 's') { if (b == 1 || b == 2) p->wideOuts |= 1u << b; end++; }

@@ -856,8 +856,7 @@ static void takeSnapshot(void *argument) {
     }
 #endif /* __BLOCKS__ */
     _retainsRegisteredObjects = value;
-    // FIXME: actually release/retain if needed
-    NSUnimplementedMethod();
+    // (this context keeps its registered objects in either case, which is what YES asks for)
 }
 
 - (void) setPropagatesDeletesAtEndOfEvent: (BOOL) value {

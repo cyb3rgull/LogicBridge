@@ -26,8 +26,8 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
-extern uint64_t lbnet_start(const char *method, const char *url, const char *headers, const void *body, uint64_t length,
-                            uint32_t flags, uint32_t connect_ms, uint32_t total_ms);
+extern uint64_t lbnet_start_idle(const char *method, const char *url, const char *headers, const void *body, uint64_t length,
+                                 uint32_t flags, uint32_t connect_ms, uint32_t total_ms, uint32_t idle_ms);
 extern uint32_t lbnet_next(uint64_t id, void *buffer, uint64_t capacity, uint64_t *length, int64_t *code);
 extern int lbnet_ready(uint64_t id);
 extern void lbnet_wait(uint32_t ms);
@@ -44,7 +44,7 @@ typedef struct LBEasy {
     const void *postFields;
     curl_off_t postSize;
     int post, nobody, verifyPeer, verifyHost, connectOnly, noProgress;
-    long connectMs, timeoutMs;
+    long connectMs, timeoutMs, idleMs;   // idleMs: CURLOPT_LOW_SPEED_TIME, the longest silence
     struct curl_slist *headers;
     curl_write_callback writeFunction, headerFunction;
     void *writeData, *headerData;
@@ -127,10 +127,11 @@ EXPORT CURLcode curl_easy_setopt(CURL *handle, CURLoption option, ...) {
     case CURLOPT_CONNECTTIMEOUT: e->connectMs = va_arg(ap, long) * 1000; break;
     case CURLOPT_TIMEOUT_MS: e->timeoutMs = va_arg(ap, long); break;
     case CURLOPT_TIMEOUT: e->timeoutMs = va_arg(ap, long) * 1000; break;
+    case CURLOPT_LOW_SPEED_TIME: e->idleMs = va_arg(ap, long) * 1000; break;
     // Accepted; the transport has its own handling (signals, protocols HTTP/HTTPS only, no redirects, HTTP version
     // negotiated by WinHTTP, proxy from the system settings) or the option has no effect here.
     case CURLOPT_NOSIGNAL: case CURLOPT_PROTOCOLS: case CURLOPT_FOLLOWLOCATION: case CURLOPT_SUPPRESS_CONNECT_HEADERS:
-    case CURLOPT_HTTP_VERSION: case CURLOPT_HTTPPROXYTUNNEL: case CURLOPT_LOW_SPEED_LIMIT: case CURLOPT_LOW_SPEED_TIME:
+    case CURLOPT_HTTP_VERSION: case CURLOPT_HTTPPROXYTUNNEL: case CURLOPT_LOW_SPEED_LIMIT:
     case CURLOPT_VERBOSE: case CURLOPT_FAILONERROR: case CURLOPT_MAXREDIRS: case CURLOPT_TCP_KEEPALIVE:
         (void) va_arg(ap, long); break;
     case CURLOPT_MAX_RECV_SPEED_LARGE: case CURLOPT_MAX_SEND_SPEED_LARGE:
@@ -173,6 +174,7 @@ EXPORT const char *curl_easy_strerror(CURLcode code) {
     case CURLE_COULDNT_RESOLVE_HOST: return "Could not resolve hostname";
     case CURLE_COULDNT_CONNECT: return "Could not connect to server";
     case CURLE_WEIRD_SERVER_REPLY: return "Weird server reply";
+    case CURLE_PARTIAL_FILE: return "Transferred a partial file";
     case CURLE_WRITE_ERROR: return "Failed writing received data to disk/application";
     case CURLE_OPERATION_TIMEDOUT: return "Timeout was reached";
     case CURLE_ABORTED_BY_CALLBACK: return "Operation was aborted by an application callback";
@@ -231,8 +233,9 @@ static CURLcode startTransfer(LBEasy *e) {
                      (e->acceptEncoding != NULL ? kFlagDecompress : 0);
     curl_off_t length = !e->post ? 0 : e->postSize >= 0 ? e->postSize
                         : (e->postFields ? (curl_off_t) strlen((const char *) e->postFields) : 0);
-    e->transfer = lbnet_start(method, e->url, headers, e->post ? e->postFields : NULL, (uint64_t) length, flags,
-                              (uint32_t) e->connectMs, (uint32_t) e->timeoutMs);
+    e->transfer = lbnet_start_idle(method, e->url, headers, e->post ? e->postFields : NULL, (uint64_t) length, flags,
+                              (uint32_t) e->connectMs, (uint32_t) (e->timeoutMs > 0xffffffffL ? 0xffffffffL : e->timeoutMs),
+                              (uint32_t) (e->idleMs > 0xffffffffL ? 0xffffffffL : e->idleMs));
     free(headers);
     if (e->transfer == 0) return CURLE_OUT_OF_MEMORY;
     return CURLE_OK;

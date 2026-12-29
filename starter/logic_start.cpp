@@ -279,7 +279,7 @@ static wstring guestPath(const wstring& path) { // as the runtime names it
 }
 
 static const wchar_t* say(const wchar_t* de, const wchar_t* en) { return german() ? de : en; }
-static wstring gError;
+static wstring gError; static bool gCrash = false; // (the message; Logic itself broke down, so its log is of use)
 static int fail(const wstring& text) { gError = text; if (gSplash) SendMessageW(gSplash, kGone, 0, 0); return 1; }
 static bool plain(const string& s) { return !s.empty() && s[0] != '.' && s[0] != '-' && std::all_of(s.begin(), s.end(), [](unsigned char c) { return isalnum(c) || c == '_' || c == '.' || c == '-'; }); }
 
@@ -317,6 +317,25 @@ static bool cppRuntime() {
         if (versionOf(at) != versionOf(f) && !CopyFileW(f.c_str(), at.c_str(), FALSE)) return false;
     }
     return true;
+}
+
+// Audio Units made for macOS that the LogicBridge Manager installed (quellen/manager/mac.hpp: <data>\mac-plugins\<id>\plugin.txt) and found to work belong
+// to the launch. Where their links are gone (the program was installed anew), the manager lays them again.
+static void macPlugins(const fs::path& home) {
+    std::error_code ec; const fs::path units = home / L"Library/Audio/Plug-Ins/Components" /* (the way on which Logic itself will come, LB_DATA_HOME: the loader goes by names) */; wstring images; bool missing = false;
+    for (int again = 0; again < 2; again++) {
+        images.clear(); missing = false;
+        for (const auto& e : fs::directory_iterator(gSetup.data / L"mac-plugins", ec)) for (const string& l : lines(e.path() / L"plugin.txt")) {
+            std::vector<string> f; for (size_t i = 0;;) { const size_t t = l.find('\t', i); f.push_back(l.substr(i, t - i)); if (t == string::npos) break; i = t + 1; }
+            if (f[0] == "link" && f.size() > 1) { const wstring to = wide(f[1]); if (!fs::exists(fs::symlink_status((lower(to).rfind(L"users\\", 0) ? gRoot / L"prefix-objc4" : gSetup.data) / to, ec))) missing = true; }
+            if (f[0] != "package" || f.size() < 7 || f[6] != "good") continue;
+            fs::path image = units / wide(f[1]) / L"Contents/MacOS" / wide(f[2]); image.make_preferred(); if (fs::is_regular_file(image, ec)) images += image.wstring() + L";"; else missing = true;
+        }
+        const fs::path manager = gRoot.parent_path() / L"LogicBridge Manager.exe"; if (!missing || again || !fs::is_regular_file(manager, ec)) break;
+        const Child c = run(L"\"" + manager.wstring() + L"\" --restore", gRoot, gDir / L"manager.out", gDir / L"manager.err"); if (!c.process) break; WaitForSingleObject(c.process, 60000); CloseHandle(c.process);
+    }
+    if (const wchar_t* more = _wgetenv(L"LB_AU_IMAGES"); more && *more) images += more; // (tests)
+    if (!images.empty()) SetEnvironmentVariableW(L"LB_AU_IMAGES", images.c_str());
 }
 
 static int work(const wstring& project) {
@@ -377,11 +396,12 @@ static int work(const wstring& project) {
     for (const wchar_t* n : {L"LB_GUEST_CLICKS", L"LB_INSERT_LIBRARIES", L"PYTHONIOENCODING", L"PYTHONUTF8"}) SetEnvironmentVariableW(n, nullptr);
     SetEnvironmentVariableW(L"HOME", guestHome.c_str()); SetEnvironmentVariableW(L"TMPDIR", (guestHome + L"/tmp/").c_str()); SetEnvironmentVariableW(L"LB_GUEST_SECONDS", L"0");
     const wstring song = !project.empty() ? guestPath(project) : gSetup.on ? wstring() /* (Logic itself makes a new one) */ : guestHome + L"/Music/Logic/" + copy; SetEnvironmentVariableW(L"LB_GUEST_ARGS", song.empty() ? nullptr : song.c_str()); SetEnvironmentVariableW(L"LB_AUDIO_STATS", L"1");
+    if (gSetup.on) macPlugins(home);
     Child bridge = gSetup.on ? guest(app, song, home / L"tmp") : run(L"\"" + (gRoot / L"LogicBridge.exe").wstring() + L"\" guest \"" + app.wstring() + L"\"", gRoot, gDir / L"session.out", gDir / L"session.err");
     if (!bridge.process) return fail(say(L"Logic konnte nicht gestartet werden (Fehler ", L"Logic could not be started (error ") + std::to_wstring(bridge.error) + L").");
     std::thread record([=] {
         const fs::path fw = gRoot / L"prefix-objc4/System/Library/Frameworks"; std::ofstream f(gDir / L"session.json", std::ios::binary);
-        f << "{\n \"started\": " << json(now()) << ",\n \"project\": " << json(utf8(!project.empty() ? project : copy.empty() ? wstring() : (home / L"Music/Logic" / copy).wstring())) << ",\n \"log\": " << json(utf8((gDir / L"session.err").wstring()));
+        f << "{\n \"started\": " << json(now()) << ",\n \"project\": " << json(utf8(!project.empty() ? project : copy.empty() ? wstring() : (home / L"Music/Logic" / copy).wstring())) << ",\n \"log\": " << json(utf8((gDir / L"session.err").wstring())); if (std::vector<wchar_t> units(32767); GetEnvironmentVariableW(L"LB_AU_IMAGES", units.data(), 32767)) f << ",\n \"mac_plugins\": " << json(utf8(units.data()));
         for (const auto& [n, p] : std::vector<std::pair<const char*, fs::path>>{{"swiftui", fw / L"SwiftUI.framework/SwiftUI"}, {"foundation", fw / L"Foundation.framework/Foundation"}, {"renderer", gRoot / L"prefix-objc4/usr/lib/liblbappkitcompat.dylib"}, {"coregraphics", fw / L"CoreGraphics.framework/CoreGraphics"}, {"appkit", fw / L"AppKit.framework/AppKit"}, {"host", gRoot / L"bin/LogicPro.exe"}}) f << ",\n \"" << n << "\": \"" << digest(p) << "\"";
         f << "\n}\n";
     });
@@ -408,6 +428,7 @@ static int work(const wstring& project) {
     WaitForSingleObject(bridge.process, INFINITE); GetExitCodeProcess(bridge.process, &code); CloseHandle(bridge.process); record.join();
     std::ofstream(gDir / L"session.exit", std::ios::binary) << now() << " exit=" << code << "\n";
     // (1 and -1: ended by the Task Manager)
+    gCrash = code && code != 1 && code != DWORD(-1);
     if (shown && code && code != 1 && code != DWORD(-1)) return fail(say(L"Logic wurde unerwartet beendet (Code ", L"Logic ended unexpectedly (code ") + std::to_wstring(code) + say(L").\n\nProtokoll:\n", L").\n\nLog:\n") + (gDir / L"session.err").wstring());
     if (!shown && code) return fail(say(L"Logic ist beim Start stehen geblieben (Code ", L"Logic stopped while starting (code ") + std::to_wstring(code) + L", " + std::to_wstring((GetTickCount64() - start) / 1000) + say(L" s).\n\nProtokoll:\n", L" s).\n\nLog:\n") + (gDir / L"session.err").wstring());
     return int(code);
@@ -460,6 +481,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         else { result = work(project); ReleaseSemaphore(one, 1, nullptr); } if (gSplash) PostMessageW(gSplash, kGone, 0, 0); });
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     // (the loop ends with the splash; the start's own work goes on until Logic has ended)
-    worker.join(); if (!gError.empty()) MessageBoxW(nullptr, gError.c_str(), L"Logic Pro", MB_ICONERROR);
+    worker.join();
+    if (const fs::path manager = gRoot.parent_path() / L"LogicBridge Manager.exe"; !gError.empty() && gCrash && gSetup.on && fs::is_regular_file(manager, ec)) { // (the manager has the log; while it records, it says so itself)
+        if (!FindWindowW(L"LogicBridgeManager", nullptr) && MessageBoxW(nullptr, say(L"Logic wurde unerwartet beendet.\n\nSoll der LogicBridge Manager das Protokoll dieser Sitzung sichern? Damit lässt sich der Fehler finden.", L"Logic ended unexpectedly.\n\nShall the LogicBridge Manager save the log of this session? It helps to find the fault."), L"Logic Pro", MB_ICONERROR | MB_YESNO) == IDYES) ShellExecuteW(nullptr, nullptr, manager.c_str(), L"--protocol", nullptr, SW_SHOWNORMAL);
+    } else if (!gError.empty()) MessageBoxW(nullptr, gError.c_str(), L"Logic Pro", MB_ICONERROR);
     return result;
 }

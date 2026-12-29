@@ -1,0 +1,32 @@
+--- a/NSImageSystemTemplates.m
++++ b/NSImageSystemTemplates.m
+@@ -199,6 +199,21 @@
+ }
+ 
+ // An open circle with an arrowhead at its end, turning clockwise.
++// LogicBridge R579: an arrow down to a line (the button of a loop that is not on this computer yet)
++static void download(NSRect box) {
++    CGFloat x = NSMidX(box), low = NSMinY(box) + 1, high = NSMaxY(box) - 1, tip = low + 3, wing = NSWidth(box) * 0.27;
++    NSBezierPath *path = [NSBezierPath bezierPath];
++
++    [path moveToPoint: NSMakePoint(x, high)];
++    [path lineToPoint: NSMakePoint(x, tip)];
++    [path moveToPoint: NSMakePoint(x - wing, tip + wing)];
++    [path lineToPoint: NSMakePoint(x, tip)];
++    [path lineToPoint: NSMakePoint(x + wing, tip + wing)];
++    [path moveToPoint: NSMakePoint(NSMinX(box) + 2, low)];
++    [path lineToPoint: NSMakePoint(NSMaxX(box) - 2, low)];
++    strokePath(path);
++}
++
+ static void circularArrow(NSRect box) {
+     CGFloat d = MIN(NSWidth(box), NSHeight(box)) - kLine - 1;
+     NSPoint c = NSMakePoint(NSMidX(box), NSMidY(box) - 0.5);
+@@ -683,6 +698,7 @@
+         {@"NSSlideshowTemplate", 17, 14, slideshow},
+         {@"NSSmartBadgeTemplate", 14, 14, smartBadge},
+         {@"NSStopProgressFreestandingTemplate", 14, 14, stopProgressFreestanding},
++        {@"NSTouchBarDownloadTemplate", 14, 14, download},
+         {@"NSStopProgressTemplate", 11, 11, stopProgress},
+ 
+         {@"NSTouchBarAddTemplate", 14, 30, plus},

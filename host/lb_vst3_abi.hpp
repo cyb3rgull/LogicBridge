@@ -254,6 +254,10 @@ struct IPlugView : FUnknown {
 	virtual tresult canResize() = 0;
 	virtual tresult checkSizeConstraint(ViewRect* rect) = 0;
 };
+struct IPlugInterfaceSupport : FUnknown {
+	LBV3_ID(0x4FB58B9E, 0x9EAA4E0F, 0xAB361C1C, 0xCCB56FEA);
+	virtual tresult isPlugInterfaceSupported(const char* id) = 0;
+};
 struct IPlugViewContentScaleSupport : FUnknown {
 	LBV3_ID(0x65ED9690, 0x8AC44525, 0x8AADEF7A, 0x72EA703F);
 	virtual tresult setContentScaleFactor(float factor) = 0;

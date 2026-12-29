@@ -86,6 +86,7 @@ static __attribute__((sysv_abi)) LBRange lbUnion(LBRange a, LBRange b) {
 #include "../../../../outputs/LogicBridge/runtime/lb_file_stat.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_winsrv.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_audio.hpp"
+#include "../../../../outputs/LogicBridge/runtime/lb_midi.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_vst3.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_media.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_net.hpp"
@@ -2286,10 +2287,27 @@ extern "C" int darling_windows_dup2(int descriptor, int target)
 	}
 }
 
+// A Darwin pipe takes 64 KB before write() waits; Windows' default is 4 KB. The descriptors come from the syscall layer,
+// their two handles are replaced by those of a larger pipe before anybody can know them.
+namespace {
+template <auto Handles, auto Mutex> struct PipeHandles {
+	friend void ReplacePipeHandles(darling::windows_host::DarwinSyscalls& s, const int d[2], HANDLE r, HANDLE w)
+	{
+		std::scoped_lock lock(s.*Mutex);
+		std::swap((s.*Handles)[d[0]], r); std::swap((s.*Handles)[d[1]], w);
+		CloseHandle(r); CloseHandle(w);
+	}
+};
+void ReplacePipeHandles(darling::windows_host::DarwinSyscalls&, const int[2], HANDLE, HANDLE);
+template struct PipeHandles<&darling::windows_host::DarwinSyscalls::m_handles, &darling::windows_host::DarwinSyscalls::m_mutex>;
+}
+
 extern "C" int darling_windows_pipe(int descriptors[2])
 {
 	try {
 		global_syscalls.CreatePipe(descriptors);
+		HANDLE read_end = nullptr, write_end = nullptr;
+		if (::CreatePipe(&read_end, &write_end, nullptr, 65536)) ReplacePipeHandles(global_syscalls, descriptors, read_end, write_end);
 		return 0;
 	} catch (...) {
 		return -1;
@@ -4530,7 +4548,7 @@ extern "C" int darling_windows_pthread_mutexattr_setprotocol(void* attributes, i
 	auto* value = PthreadMutexAttributesFromValue(attributes);
 	if (value == nullptr || (protocol != 0 && protocol != 1 && protocol != 2)) return 22;
 	value->protocol = protocol;
-	return protocol == 0 ? 0 : 95;
+	return 0; // LogicBridge R579: see pthread_mutex_init
 }
 
 extern "C" int darling_windows_pthread_mutexattr_getprotocol(const void* attributes, int* protocol)
@@ -4580,7 +4598,8 @@ extern "C" int darling_windows_pthread_mutex_init(void* mutex, const void* attri
 	if (mutex == nullptr) return 22;
 	const auto* attr = PthreadMutexAttributesFromValue(attributes);
 	if (attributes != nullptr && attr == nullptr) return 22;
-	if (attr != nullptr && (attr->pshared != 0 || attr->protocol != 0 || attr->robust != 0)) return 95;
+	// LogicBridge R579: a protocol for the priority (PTHREAD_PRIO_INHERIT) is no reason to make no lock at all.
+	if (attr != nullptr && (attr->pshared != 0 || attr->robust != 0)) return 95;
 	const int type = attr == nullptr ? 0 : attr->type;
 	auto* fresh = new (std::nothrow) DarlingPthreadMutex(type);
 	if (fresh == nullptr) return 12;
@@ -6463,6 +6482,7 @@ extern "C" std::uintptr_t darling_windows_host_symbol(const char* name)
 	if (auto p = lb_drop::Resolve(name)) return p;
 	if (auto p = lb_winsrv::Resolve(name)) return p;
 	if (auto p = lb_audio::Resolve(name)) return p;
+	if (auto p = lb_midi::Resolve(name)) return p;
 	if (auto p = lb_media::Resolve(name)) return p;
 	if (auto p = lb_vst3::Resolve(name)) { lb_winsrv::PlugIns(&lb_vst3::Runner(), &lb_vst3::ParentWindow()); return p; }
 	if (auto p = lb_net::Resolve(name)) return p;

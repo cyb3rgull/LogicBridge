@@ -1,6 +1,6 @@
 // LogicBridge: looks at one Windows plug-in file and prints its classes (see lb_vst3.hpp). A process of its own, so that a
 // plug-in that crashes or hangs while it is loaded does no harm.
-#include "../../r534/host/silent141/host-source-copy/outputs/LogicBridge/runtime/lb_vst3.hpp"
+#include "../../r534/host/silent164/host-source-copy/outputs/LogicBridge/runtime/lb_vst3.hpp"
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <fcntl.h>
@@ -14,12 +14,13 @@
 static void Say(const std::string& line) { static std::mutex m; std::lock_guard l(m); std::fputs(("\n" + line + "\n").c_str(), stdout); std::fflush(stdout); }
 static void Answer()
 {
-	struct State { std::map<HWND, int> known; } state;
-	for (;; Sleep(150)) EnumWindows([](HWND h, LPARAM p) -> BOOL {
+	// (any other window: a splash, or one that says something and lets the plug-in go on. It counts as a question only when nothing has gone on behind it for 15 seconds)
+	struct State { std::map<HWND, int> known; unsigned step = 0; int still = 0; } state;
+	for (;; Sleep(150)) { if (const unsigned now = lb_vst3::Steps(); now != state.step) { state.step = now; state.still = 0; } else ++state.still; EnumWindows([](HWND h, LPARAM p) -> BOOL {
 		auto& known = reinterpret_cast<State*>(p)->known; DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
 		RECT r{}; if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || !GetWindowRect(h, &r) || r.right - r.left < 100 || r.bottom - r.top < 60) return TRUE;
 		wchar_t cls[64] = L"", title[200] = L""; GetClassNameW(h, cls, 64); GetWindowTextW(h, title, 200); const int times = ++known[h];
-		if (std::wcscmp(cls, L"#32770") != 0) { if (times == 30) { Say("asked\t" + lb_vst3::Clean(lb_vst3::Utf8(title)) + " (window)"); TerminateProcess(GetCurrentProcess(), 98); } return TRUE; }
+		if (std::wcscmp(cls, L"#32770") != 0) { if (times >= 100 && reinterpret_cast<State*>(p)->still >= 100) { Say("asked\t" + lb_vst3::Clean(lb_vst3::Utf8(title)) + " (window)"); TerminateProcess(GetCurrentProcess(), 98); } return TRUE; }
 		if (times == 1) {
 			std::string text = lb_vst3::Utf8(title);
 			EnumChildWindows(h, [](HWND c, LPARAM t) -> BOOL { wchar_t k[32] = L"", w[600] = L""; GetClassNameW(c, k, 32); if (_wcsicmp(k, L"Static") == 0 && GetWindowTextW(c, w, 600)) *reinterpret_cast<std::string*>(t) += ": " + lb_vst3::Utf8(w); return TRUE; }, reinterpret_cast<LPARAM>(&text));
@@ -28,7 +29,7 @@ static void Answer()
 		if (times == 30) TerminateProcess(GetCurrentProcess(), 98); // (it stays: a question, not a message)
 		PostMessageW(h, WM_CLOSE, 0, 0);
 		return TRUE;
-	}, reinterpret_cast<LPARAM>(&state));
+	}, reinterpret_cast<LPARAM>(&state)); }
 }
 // Everything that is new since the last time, each in a process of its own (this program), several at a time. With `--window` a small
 // window shows how far it is when it takes longer than a moment; closing it leaves the rest for the next start.
@@ -46,6 +47,10 @@ static void CheckAll()
 	std::vector<std::thread> threads; const unsigned count = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 8u);
 	for (unsigned k = 0; k < count; k++) threads.emplace_back(one);
 	for (auto& t : threads) t.join();
+	for (int i = 0; i < n && !lb_vst3::Stopping(); i++) if (lb_vst3::WorthAnother(i)) { // (once more, alone)
+		lb_vst3::Entry e{}; lb_vst3::EntryAt(i, &e); { std::lock_guard l(sNameLock); sName = std::string(e.vendor) + ": " + e.name; }
+		if (lb_vst3::Validate(i) == 0) --sBad;
+	}
 	sEnd = true;
 }
 static int Refresh(bool window, bool progress = false)
@@ -189,7 +194,7 @@ int wmain(int argc, wchar_t** argv)
 	const auto list = lb_vst3::Classes(lb_vst3::Utf8(argv[argc - 1]), error);
 	std::string text = "\n";
 	for (const auto& e : list) text += lb_vst3::Line(e);
-	if (list.empty()) text += "failed\t" + lb_vst3::Clean(error.empty() ? "no audio class" : error) + "\n";
+	if (list.empty()) text += "failed\t" + lb_vst3::Clean(error.empty() ? "holds no plug-in for sound or notes" : error) + "\n";
 	std::fwrite(text.data(), 1, text.size(), stdout); std::fflush(stdout);
 	TerminateProcess(GetCurrentProcess(), 0); // (without the plug-in's exit code: some hang there)
 }

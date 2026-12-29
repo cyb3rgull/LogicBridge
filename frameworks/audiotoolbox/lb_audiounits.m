@@ -1,7 +1,7 @@
 // LogicBridge: Audio Components and Audio Units for the guest.
 //
 // * The component list: what a program registers itself (AudioComponentRegister) and the Windows plug-ins (VST 3) that are installed.
-//   Those appear as Audio Units of the types aufx (effect) and aumu (instrument); subtype and manufacturer are made from the plug-in's
+//   Those appear as Audio Units of the types aufx (effect), aumu (instrument) and aumi (notes in and out, no sound); subtype and manufacturer are made from the plug-in's
 //   class identifier and vendor, so a project finds them again.
 // * AudioUnit... and MusicDevice... go through the component's own table of functions, as documented for version 2 units.
 // * AUEventListener and AUParameterListener.
@@ -11,6 +11,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -24,7 +25,7 @@ static int tracing(void) { static int on = -1; if (on < 0) on = getenv("LB_TRACE
 static const char *code(OSType t) { static __thread char s[4][5]; static __thread int n; char *c = s[n++ & 3]; for (int i = 0; i < 4; i++) { char x = (char) (t >> (24 - 8 * i)); c[i] = x >= 32 && x < 127 ? x : '.'; } c[4] = 0; return c; }
 
 // ---- components
-struct Component { Description about; CFStringRef name; UInt32 version; Factory factory; int entry; /* of the host's list, or -1 */ CFURLRef where; };
+struct Component { Description about; CFStringRef name; UInt32 version; Factory factory; int entry; /* of the host's list, or -1 */ CFURLRef where; char *binary, *symbol; /* of a macOS unit: its program and the function that makes it */ };
 struct Instance { UInt32 magic; ComponentRef component; Interface *calls; void *(*lookup)(SInt16); };
 enum { kMagic = 0x4C424155 };
 static struct Component *sComponents[4096]; static int sCount;
@@ -35,16 +36,19 @@ static void makeManager(void);
 static UInt32 hash(const char *s) { UInt32 h = 2166136261u; while (*s) h = (h ^ (UInt8) *s++) * 16777619u; return h; }
 static OSType four(UInt32 h) { static const char set[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"; OSType t = 0; for (int i = 0; i < 4; i++, h /= 62) t = t << 8 | (UInt8) set[h % 62]; return t; }
 static UInt32 versionOf(const char *s) { unsigned a = 0, b = 0, c = 0; sscanf(s, "%u.%u.%u", &a, &b, &c); return (a & 0xFFFF) << 16 | (b & 0xFF) << 8 | (c & 0xFF); }
+static void findMacUnits(void);
 static void findPlugIns(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        findMacUnits();
         if (lbv3_count == NULL || getenv("LB_NO_VST3")) return;
         int n = lbv3_count();
         for (int i = 0; i < n && sCount < (int) COUNT(sComponents); i++) {
             V3Entry e; if (lbv3_entry(i, &e) != 0) continue;
             struct Component *c = calloc(1, sizeof *c);
             char maker[128]; int k = 0; for (const char *p = e.vendor; *p && k < 127; p++) if (*p != ' ') maker[k++] = *p; maker[k] = 0;
-            c->about = (Description) {e.instrument ? 'aumu' : 'aufx', four(hash(e.cid)), four(hash(maker) | 1), 0, 0};
+            char known[4096]; const BOOL notes = lbv3_process_midi && lbv3_about(i, known, sizeof known) == 0 && strstr(known, "\tmidi");
+            c->about = (Description) {notes ? 'aumi' : e.instrument ? 'aumu' : 'aufx', four(hash(e.cid)), four(hash(maker) | 1), 0, 0};
             // A manufacturer code needs a capital letter: Apple keeps those without one.
             if ((c->about.maker >> 24) - 'A' > 25u) c->about.maker = (c->about.maker & 0xFFFFFF) | (UInt32) ('A' + (c->about.maker >> 24) % 26) << 24;
             for (int j = 0; j < sCount; j++) if (sComponents[j]->about.type == c->about.type && sComponents[j]->about.subtype == c->about.subtype && sComponents[j]->about.maker == c->about.maker) { c->about.subtype++; j = -1; }
@@ -56,6 +60,60 @@ static void findPlugIns(void) {
             TRACE("component %s %s %s version %x \"%s\"\n", code(c->about.type), code(c->about.subtype), code(c->about.maker), (unsigned) c->version, [(NSString *) c->name UTF8String]);
         }
     });
+}
+// R579: Audio Units made for macOS (*.component), where macOS has them: the program's own folder of plug-ins and the user's. The list comes from their
+// Info.plist, as on macOS; the program itself is loaded when the first unit is made (InstanceNew).
+static OSType typeOf(NSString *s);
+static BOOL runsHere(NSString *file) { // it has a part for the processor the program runs on (x86_64); one for Apple's own processors alone can't run here
+    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath: file]; NSData *d = [h readDataOfLength: 4096]; [h closeFile];
+    const UInt8 *p = [d bytes]; const NSUInteger n = [d length];
+    #define BE(q) ((UInt32) p[q] << 24 | (UInt32) p[(q) + 1] << 16 | (UInt32) p[(q) + 2] << 8 | p[(q) + 3])
+    if (n < 32) return NO;
+    if (p[0] == 0xCF && p[1] == 0xFA && p[2] == 0xED && p[3] == 0xFE) return p[4] == 7 && p[7] == 1;
+    const UInt32 magic = BE(0), count = BE(4), step = magic == 0xCAFEBABF ? 32 : 20;
+    if (magic != 0xCAFEBABE && magic != 0xCAFEBABF) return NO;
+    for (UInt32 i = 0; i < count && 8 + (NSUInteger) (i + 1) * step <= n; i++) if (BE(8 + i * step) == 0x01000007) return YES;
+    #undef BE
+    return NO;
+}
+static void findMacUnits(void) { // (with nobody else in the list yet)
+    if (getenv("LB_NO_AU")) return;
+    @autoreleasepool {
+        NSFileManager *files = [NSFileManager defaultManager];
+        for (NSString *folder in @[@"/Library/Audio/Plug-Ins/Components", [NSHomeDirectory() stringByAppendingPathComponent: @"Library/Audio/Plug-Ins/Components"]])
+            for (NSString *one in [[files contentsOfDirectoryAtPath: folder error: NULL] sortedArrayUsingSelector: @selector(compare:)]) {
+                if (![[one pathExtension] isEqual: @"component"]) continue;
+                NSString *bundle = [folder stringByAppendingPathComponent: one];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile: [bundle stringByAppendingPathComponent: @"Contents/Info.plist"]];
+                NSString *program = [info objectForKey: @"CFBundleExecutable"]; NSArray *units = [info objectForKey: @"AudioComponents"];
+                if (![program isKindOfClass: [NSString class]] || ![units isKindOfClass: [NSArray class]]) { TRACE("%s: no list of units in it\n", [bundle UTF8String]); continue; }
+                NSString *binary = [[bundle stringByAppendingPathComponent: @"Contents/MacOS"] stringByAppendingPathComponent: program];
+                if (!runsHere(binary)) { fprintf(stderr, "LB_AU %s is not made for Intel processors, left out\n", [bundle UTF8String]); continue; }
+                for (NSDictionary *u in units) {
+                    if (![u isKindOfClass: [NSDictionary class]] || sCount >= (int) COUNT(sComponents)) continue;
+                    NSString *symbol = [u objectForKey: @"factoryFunction"]; id word[3] = {[u objectForKey: @"type"], [u objectForKey: @"subtype"], [u objectForKey: @"manufacturer"]};
+                    if (![symbol isKindOfClass: [NSString class]] || ![word[0] isKindOfClass: [NSString class]] || ![word[1] isKindOfClass: [NSString class]] || ![word[2] isKindOfClass: [NSString class]]) continue;
+                    Description about = {typeOf(word[0]), typeOf(word[1]), typeOf(word[2]), 0, 0}; BOOL known = !about.type;
+                    for (int i = 0; i < sCount; i++) known |= sComponents[i]->about.type == about.type && sComponents[i]->about.subtype == about.subtype && sComponents[i]->about.maker == about.maker;
+                    if (known) continue;
+                    struct Component *c = calloc(1, sizeof *c); NSString *name = [u objectForKey: @"name"];
+                    c->about = about; c->name = CFStringCreateCopy(NULL, (CFStringRef) ([name isKindOfClass: [NSString class]] ? name : one)); c->version = (UInt32) [[u objectForKey: @"version"] integerValue]; c->entry = -1;
+                    c->where = (CFURLRef) [[NSURL fileURLWithPath: bundle] retain]; c->binary = strdup([binary fileSystemRepresentation]); c->symbol = strdup([symbol UTF8String]);
+                    sComponents[sCount++] = c;
+                    TRACE("macOS unit %s %s %s version %x \"%s\"\n", code(about.type), code(about.subtype), code(about.maker), (unsigned) c->version, [(NSString *) c->name UTF8String]);
+                }
+            }
+    }
+}
+static Interface *macUnit(ComponentRef c) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&lock);
+    if (c->factory == NULL && c->binary != NULL) {
+        void *image = dlopen(c->binary, RTLD_LAZY | RTLD_LOCAL); Factory f = image ? (Factory) dlsym(image, c->symbol) : NULL;
+        if (f == NULL) fprintf(stderr, "LB_AU %s %s\n", c->binary, image ? "has no such function" : dlerror());
+        c->factory = f;
+    }
+    pthread_mutex_unlock(&lock);
+    return c->factory ? c->factory(&c->about) : NULL;
 }
 static BOOL matches(const Description *want, const Description *have) {
     return (!want->type || want->type == have->type) && (!want->subtype || want->subtype == have->subtype) && (!want->maker || want->maker == have->maker) && ((want->flags ^ have->flags) & want->mask) == 0;
@@ -95,7 +153,7 @@ EXPORT ComponentRef AudioComponentInstanceGetComponent(Unit u) { return u && u->
 EXPORT OSStatus AudioComponentInstanceNew(ComponentRef c, Unit *out) {
     if (!c || !out) return kParamError;
     *out = NULL;
-    Interface *calls = c->factory(&c->about);
+    Interface *calls = macUnit(c);
     if (calls == NULL) return -3000 /* invalidComponentID */;
     struct Instance *u = calloc(1, sizeof *u);
     *u = (struct Instance) {kMagic, c, calls, calls->lookup};

@@ -7688,6 +7688,19 @@ static CGFloat backingScaleFactor(NSView *view) {
         [second _constraintNamingDidChange];
 }
 
+// R578: a toolbar item as large as its view asks for is measured again before the next layout when a constraint inside it changes. It was
+// measured only when the view's own intrinsic size changed: Logic's display, set to a wider mode, stayed cut off at its old width.
+static void LBToolbarItemConstraintsChanged(NSView *self) {
+    static Class itemView;
+    if (itemView == Nil) itemView = objc_getClass("NSToolbarItemView");
+    for (NSView *view = self; view != nil; view = view->_superview)
+        if (object_getClass(view) == itemView) {
+            [view _lbConstraintsInsideChanged];
+            LBConstraintFlagsSet();
+            return;
+        }
+}
+
 - (void) addConstraint: (NSLayoutConstraint *) constraint {
     if ([NS_EXTRA(NSView, self)->_constraints containsObject: constraint])
         return;
@@ -7696,6 +7709,7 @@ static CGFloat backingScaleFactor(NSView *view) {
     [NS_EXTRA(NSView, self)->_constraints addObject: constraint];
     [constraint _attachToOwner: self];
     [self setNeedsUpdateConstraints: YES];
+    LBToolbarItemConstraintsChanged(self);
     [self _noteItemsOfConstraint: constraint];
 }
 
@@ -7712,12 +7726,14 @@ static CGFloat backingScaleFactor(NSView *view) {
     [NS_EXTRA(NSView, self)->_constraints removeObject: constraint];
     [constraint _detachFromOwner: self];
     [self setNeedsUpdateConstraints: YES];
+    LBToolbarItemConstraintsChanged(self);
     [self _noteItemsOfConstraint: constraint];
 }
 
 // Sent by an installed constraint whose constant or priority changed.
 - (void) _layoutConstraintDidChange: (NSLayoutConstraint *) constraint {
     layoutInputsChanged(self);
+    LBToolbarItemConstraintsChanged(self);
 }
 
 - (void) removeConstraints: (NSArray *) constraints {

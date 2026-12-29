@@ -190,6 +190,7 @@ LB_SYSV inline int SemTimedwait(int* sem, const DarwinTimespec* abstime)
 }
 
 // ------------------------------------------------------------------ kqueue
+extern "C" int darling_windows_dispatch_poll_descriptor(int descriptor, int writable, std::uint64_t* data);
 struct DKevent {
 	std::uint64_t ident; std::int16_t filter; std::uint16_t flags; std::uint32_t fflags;
 	std::int64_t data; void* udata;
@@ -218,6 +219,7 @@ struct Knote {
 	std::uint64_t deadline = 0; // TIMER: monotonic ns of next expiry (0 = none)
 	std::uint64_t period = 0;   // TIMER: ns, 0 = one shot
 	bool fd_suppressed = false; // READ/WRITE with EV_CLEAR: delivered, wait for re-arm
+	std::int64_t fd_bytes = 1;  // READ: how many bytes wait
 };
 
 struct Kqueue {
@@ -370,6 +372,12 @@ inline int Collect(Kqueue& kq, DKevent* out, int max, std::uint64_t now, std::ui
 				Knote& k = kq.knotes[poll_index[j]];
 				k.active = true;
 				k.pending = (polls[j].revents & 0x0010) ? kEvEof : 0; // reuse as EOF marker
+				k.fd_bytes = 1;
+				if (k.kev.filter == kFiltRead) {
+					std::uint64_t bytes = 1;
+					if ((polls[j].revents & 0x0001) == 0) k.fd_bytes = 0; // closed and empty
+					else if (darling_windows_dispatch_poll_descriptor(polls[j].fd, 0, &bytes) > 0) k.fd_bytes = static_cast<std::int64_t>(bytes);
+				}
 			}
 		}
 	}
@@ -382,7 +390,7 @@ inline int Collect(Kqueue& kq, DKevent* out, int max, std::uint64_t now, std::ui
 		case kFiltUser: ev.fflags = k.user_fflags; break;
 		case kFiltTimer: ev.data = k.pending; break;
 		case kFiltRead: case kFiltWrite:
-			ev.data = 1;
+			ev.data = k.fd_bytes;
 			if (k.pending == kEvEof) ev.flags |= kEvEof;
 			break;
 		default: break;

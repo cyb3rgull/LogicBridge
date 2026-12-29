@@ -72,6 +72,37 @@ std::shared_ptr<MachOImage> LaunchImage(const std::filesystem::path& path, std::
 	std::call_once(entry->once, [&] { entry->image = std::make_shared<MachOImage>(MachOImage::Open(path.wstring(), cpu)); });
 	return entry->image;
 }
+// LogicBridge: images that belong to the launch although nothing links to them: LB_INSERT_LIBRARIES (';'-separated host paths; set by the launcher for the
+// app's embedded frameworks) and the app's plug-ins for control surfaces (Contents/PlugIns/<kind>/<name>.bundle, R578).
+const std::vector<std::filesystem::path>& InsertedImages(const std::filesystem::path& executable)
+{
+	static const std::vector<std::filesystem::path> images = [&] {
+		std::vector<std::filesystem::path> list;
+		if (const char* insert = std::getenv("LB_INSERT_LIBRARIES")) {
+			std::stringstream items(insert);
+			for (std::string item; std::getline(items, item, ';');) if (!item.empty()) list.push_back(std::filesystem::path(item).lexically_normal());
+			std::error_code ec;
+			if (!std::getenv("LB_NO_SURFACES"))
+				for (const auto& bundle : std::filesystem::directory_iterator(executable.parent_path().parent_path() / "PlugIns" / "MIDI Device Plug-ins", ec)) {
+					const auto image = bundle.path() / "Contents" / "MacOS" / bundle.path().stem(); std::error_code none;
+					if (bundle.path().extension() == ".bundle" && std::filesystem::is_regular_file(image, none)) list.push_back(image.lexically_normal());
+				}
+			if (const char* units = std::getenv("LB_AU_IMAGES")) {
+				std::stringstream names(units);
+				for (std::string name; std::getline(names, name, ';');) {
+					if (name.empty()) continue;
+					try {
+						const auto image = std::filesystem::u8path(name).lexically_normal();
+						(void)MachOImage::Open(image.wstring(), 0x01000007);
+						list.push_back(image);
+					} catch (const std::exception& error) { std::fprintf(stderr, "LB_AU_LEFT_OUT %s: %s\n", name.c_str(), error.what()); }
+				}
+			}
+		}
+		return list;
+	}();
+	return images;
+}
 void BeginLaunchImages(const std::filesystem::path& image_path, std::int32_t cpu)
 {
 	auto& all = TheLaunchImages();
@@ -81,10 +112,7 @@ void BeginLaunchImages(const std::filesystem::path& image_path, std::int32_t cpu
 		all.state = 1;
 	}
 	std::vector<std::filesystem::path> paths{image_path};
-	if (const char* insert = std::getenv("LB_INSERT_LIBRARIES")) {
-		std::stringstream list(insert);
-		for (std::string item; std::getline(list, item, ';');) if (!item.empty()) paths.emplace_back(item);
-	}
+	for (const auto& inserted : InsertedImages(image_path)) paths.push_back(inserted);
 	// (a file that cannot be read is reported by the graph, not here)
 	InParallel(paths.size(), [&](std::size_t i) { try { LaunchImage(paths[i], cpu); } catch (...) {} });
 }
@@ -690,16 +718,9 @@ std::vector<DylibGraphNode> DylibGraph::Load(
 		// launcher for the app's embedded frameworks). They become dependencies of the launch executable, after its own,
 		// so their ordinals do not exist and nothing binds to them by ordinal. Only for the launch graph (a prefix is given).
 		if (normalized == normalized_executable && !prefix.empty()) {
-			if (const char* insert = std::getenv("LB_INSERT_LIBRARIES")) {
-				std::string list = insert;
-				std::size_t start = 0;
-				while (start <= list.size()) {
-					const auto end = list.find(';', start);
-					const auto item = list.substr(start, end == std::string::npos ? std::string::npos : end - start);
-					start = end == std::string::npos ? list.size() + 1 : end + 1;
-					if (item.empty()) continue;
+			{
+				for (const auto& inserted : InsertedImages(normalized_executable)) {
 					std::error_code ec;
-					const auto inserted = std::filesystem::path(item).lexically_normal();
 					if (inserted == normalized || !std::filesystem::is_regular_file(inserted, ec)) continue;
 					if (std::find(node.dependencies.begin(), node.dependencies.end(), inserted) == node.dependencies.end())
 						node.dependencies.push_back(inserted);

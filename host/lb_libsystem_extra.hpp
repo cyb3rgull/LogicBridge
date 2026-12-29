@@ -854,6 +854,7 @@ inline const HangRange* HangFind(std::uint64_t v)
 	for (int k = 0; k < g_hang_range_count; ++k) if (v >= g_hang_ranges[k].begin && v < g_hang_ranges[k].end) return &g_hang_ranges[k];
 	return nullptr;
 }
+inline void HangAllNow(int at);
 inline DWORD WINAPI HangAllThread(LPVOID)
 {
 	char spec[256] = ""; GetEnvironmentVariableA("LB_HANG_ALL", spec, sizeof spec);
@@ -862,6 +863,14 @@ inline DWORD WINAPI HangAllThread(LPVOID)
 		const double at = std::atof(p);
 		while (GetTickCount64() - start + 1000 < static_cast<ULONGLONG>(at * 1000)) { HangSnapshotRanges(); Sleep(1000); }
 		while (GetTickCount64() - start < static_cast<ULONGLONG>(at * 1000)) Sleep(50);
+		HangAllNow(static_cast<int>(at));
+		p = std::strpbrk(p, ",;"); if (p) p++; else break;
+	}
+	return 0;
+}
+inline void HangAllNow(int at)
+{
+	{
 		DWORD ids[256]; HANDLE hs[256]; int count = 0;
 		HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 		THREADENTRY32 te{}; te.dwSize = sizeof te;
@@ -898,12 +907,31 @@ inline DWORD WINAPI HangAllThread(LPVOID)
 			}
 		}
 		for (int t = 0; t < count; ++t) { ResumeThread(hs[t]); CloseHandle(hs[t]); }
-		p = std::strpbrk(p, ",;"); if (p) p++; else break;
 	}
-	return 0;
+}
+// From a breakpoint: another thread looks, so that the one that waits here is seen too.
+inline void HangAllFromHere()
+{
+	HangSnapshotRanges();
+	const HANDLE done = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { HangAllNow(-1); return 0; }, nullptr, 0, nullptr);
+	if (done) { WaitForSingleObject(done, 5000); CloseHandle(done); }
 }
 inline const bool g_hang_all_started = std::getenv("LB_HANG_ALL") != nullptr &&
 	CreateThread(nullptr, 0, HangAllThread, nullptr, 0, nullptr) != nullptr;
+// LogicBridge R579: on request of the LogicBridge Manager, through an event of this user's session.
+inline DWORD WINAPI StacksOnRequest(LPVOID)
+{
+	wchar_t name[64]; wsprintfW(name, L"Local\\LogicBridge.Stacks.%lu", GetCurrentProcessId());
+	const HANDLE asked = CreateEventW(nullptr, FALSE, FALSE, name);
+	if (asked == nullptr) return 0;
+	for (int n = 1; WaitForSingleObject(asked, INFINITE) == WAIT_OBJECT_0; ++n) {
+		// (the list of images is behind a lock that the thread in trouble may hold: then the last list is used)
+		if (const HANDLE list = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { HangSnapshotRanges(); return 0; }, nullptr, 0, nullptr)) { WaitForSingleObject(list, 1500); CloseHandle(list); }
+		HangRaw("LB_STACKS on request\n"); HangAllNow(n); Sleep(1000);
+	}
+	return 0;
+}
+inline const HANDLE g_stacks_on_request = CreateThread(nullptr, 1 << 16, StacksOnRequest, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
 
 // LB_SAMPLE_MAIN=<from s>:<to s>[:<interval ms>]: a sampling profiler of the main thread. Every interval (default 1 ms, minimum 0.05 ms)
 // the main thread is suspended, its rip and the first 24 code addresses on its stack are kept (no heap use while it
@@ -1130,6 +1158,43 @@ inline DWORD WINAPI SlowWatchThread(LPVOID given)
 	}
 	return 0;
 }
+struct NoteText { std::wstring title, body; };
+inline DWORD WINAPI NoteThread(LPVOID p)
+{
+	const std::unique_ptr<NoteText> note(static_cast<NoteText*>(p));
+	wchar_t desktop[64] = L""; DWORD need = 0;
+	GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof desktop, &need);
+	std::fprintf(stderr, "LB_USER_NOTE shown=%d\n", _wcsicmp(desktop, L"Default") == 0);
+	if (_wcsicmp(desktop, L"Default") != 0) return 0;
+	struct Data { DWORD size; HWND window; UINT id, flags, message; HICON icon; WCHAR tip[128]; DWORD state, state_mask; WCHAR info[256]; UINT version; WCHAR title[64]; DWORD info_flags; GUID guid; HICON balloon; };
+	using Notify = BOOL (WINAPI*)(DWORD, Data*);
+	const HMODULE shell = LoadLibraryW(L"shell32.dll");
+	const Notify notify = shell ? reinterpret_cast<Notify>(GetProcAddress(shell, "Shell_NotifyIconW")) : nullptr;
+	const HWND window = CreateWindowExW(0, L"STATIC", L"Logic Pro", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+	if (notify == nullptr || window == nullptr) return 0;
+	static std::atomic<UINT> next{100};
+	Data d{}; d.size = sizeof d; d.window = window; d.id = next++; d.flags = 2 /* icon */ | 4 /* tip */ | 0x10 /* info */;
+	d.icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+	d.balloon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+	d.info_flags = d.balloon ? (4 /* own picture */ | 0x20 /* large */) : 0;
+	wcscpy_s(d.tip, L"Logic Pro"); wcsncpy_s(d.title, note->title.c_str(), _TRUNCATE); wcsncpy_s(d.info, note->body.empty() ? L" " : note->body.c_str(), _TRUNCATE);
+	if (notify(0 /* add */, &d)) {
+		const ULONGLONG end = GetTickCount64() + 12000;
+		for (ULONGLONG now; (now = GetTickCount64()) < end;) {
+			MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(end - now), QS_ALLINPUT);
+			for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
+		}
+		notify(2 /* delete */, &d);
+	}
+	DestroyWindow(window); if (d.icon) DestroyIcon(d.icon); if (d.balloon) DestroyIcon(d.balloon);
+	return 0;
+}
+LB_SYSV inline void UserNote(const char* title, const char* body)
+{
+	const auto wide = [](const char* s) { const int n = s ? MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0) : 0; std::wstring w(n > 0 ? n - 1 : 0, L'\0'); if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s, -1, w.data(), n); return w; };
+	auto* note = new NoteText{wide(title), wide(body)};
+	if (const HANDLE t = CreateThread(nullptr, 0, NoteThread, note, 0, nullptr)) CloseHandle(t); else delete note;
+}
 LB_SYSV inline void SlowWatchStart(const std::uint64_t* busy, std::uint32_t ms)
 {
 	static SlowWatch w; static std::atomic<bool> once{false};
@@ -1217,6 +1282,7 @@ inline LONG CALLBACK BreakHandler(EXCEPTION_POINTERS* info)
 			}
 		}
 		std::fflush(stderr);
+		if (std::getenv("LB_BREAK_ALL") != nullptr) HangAllFromHere();
 		BreakPatch(false);
 		if (g_break_left.fetch_sub(1) > 1) { c->EFlags |= 0x100; stepping = true; }
 		return EXCEPTION_CONTINUE_EXECUTION;
@@ -1521,7 +1587,7 @@ inline std::uintptr_t Resolve(const char* name)
 		LB_E("OSAtomicTestAndClear", OSAtomicTestAndClear), LB_E("OSAtomicTestAndClearBarrier", OSAtomicTestAndClear),
 		LB_E("OSAtomicEnqueue", OSAtomicEnqueue), LB_E("OSAtomicDequeue", OSAtomicDequeue),
 		LB_E("OSAtomicFifoEnqueue", OSAtomicFifoEnqueue), LB_E("OSAtomicFifoDequeue", OSAtomicFifoDequeue),
-		LB_E("lb_slow_watch", SlowWatchStart), LB_E("lb_nn_gpu_open", NnGpuOpen), LB_E("lb_nn_gpu_run", NnGpuRun), LB_E("lb_nn_gpu_close", NnGpuClose), LB_E("lb_debug_watch", DebugWatch), LB_E("NSIntegralRectWithOptions", NSIntegralRectWithOptions), LB_E("NSURLSessionTaskPriorityDefault", g_NSURLSessionTaskPriorityDefault), LB_E("NSAEDescriptorByConvertingObjectOfTypeInSuite", NSAEDescriptorByConverting), LB_E("NSAllocateCollectable", NSAllocateCollectable), LB_E("NSReallocateCollectable", NSReallocateCollectable),
+		LB_E("lb_user_note", UserNote), LB_E("lb_slow_watch", SlowWatchStart), LB_E("lb_nn_gpu_open", NnGpuOpen), LB_E("lb_nn_gpu_run", NnGpuRun), LB_E("lb_nn_gpu_close", NnGpuClose), LB_E("lb_debug_watch", DebugWatch), LB_E("NSIntegralRectWithOptions", NSIntegralRectWithOptions), LB_E("NSURLSessionTaskPriorityDefault", g_NSURLSessionTaskPriorityDefault), LB_E("NSAEDescriptorByConvertingObjectOfTypeInSuite", NSAEDescriptorByConverting), LB_E("NSAllocateCollectable", NSAllocateCollectable), LB_E("NSReallocateCollectable", NSReallocateCollectable),
 		LB_E("mkostemp", Mkostemp), LB_E("mktemp", Mktemp), LB_E("mkpath_np", MkpathNp), LB_E("tmpfile", Tmpfile),
 		LB_E("fdopen", Fdopen), LB_E("freopen", Freopen), LB_E("sem_close", SemClose), LB_E("sem_unlink", SemUnlink),
 		LB_E("pause", Pause), LB_E("mblen", Mblen), LB_E("mbrtowc", Mbrtowc), LB_E("regcomp", Regcomp),

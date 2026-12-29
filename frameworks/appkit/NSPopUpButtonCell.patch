@@ -353,10 +353,11 @@
      } else {
          NSMenuItem *item = [_menu itemWithTitle: title];
  
-@@ -907,6 +1083,13 @@
+@@ -907,7 +1083,18 @@
          untilMouseUp: (BOOL) flag
  {
      NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
+-    NSPoint origin = [controlView bounds].origin;
 +    // LogicBridge: announced before the menu is looked at, because a program may fill it now, or show a menu of its own over a button that
 +    // has none (the output of Logic's "Create New Track").
 +    if ([controlView isKindOfClass: [NSPopUpButton class]])
@@ -364,10 +365,15 @@
 +    [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonCellWillPopUpNotification object: self];
 +    if (_menu == nil)
 +        return NO;
-     NSPoint origin = [controlView bounds].origin;
++    // R578: the menu's window is placed by the LOWER edge of the button: the chosen entry lies over the button's title, a pull-down's menu
++    // hangs below it. In a flipped view (every pop-up button is one) the origin is the upper edge: menus opened a line too high, the entry
++    // below the chosen one lay under the pointer, and a press that moved by a few points chose that one.
++    NSRect place = NSIsEmptyRect(cellFrame) ? [controlView bounds] : cellFrame;
++    NSPoint origin = NSMakePoint(NSMinX(place), [controlView isFlipped] ? NSMaxY(place) : NSMinY(place));
  
  #if 0
-@@ -948,6 +1131,12 @@
+    // Note: the min options don't mean much unless we don't have room for the menu, so either way we just pop
+@@ -948,6 +1135,12 @@
          [_menu _updateWithoutSubmenus];
          [center postNotificationName: NSMenuDidBeginTrackingNotification object: _menu];
      }

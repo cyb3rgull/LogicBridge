@@ -3609,7 +3609,50 @@
      [self->_window setViewsNeedDisplay: YES];
      [[self superview] _subviewIntrinsicContentSizeDidChange: self];
  }
-@@ -5823,7 +7986,9 @@
+@@ -5523,6 +7686,19 @@
+         [first _constraintNamingDidChange];
+     if (second != self && second != first && [second isKindOfClass: [NSView class]])
+         [second _constraintNamingDidChange];
++}
++
++// R578: a toolbar item as large as its view asks for is measured again before the next layout when a constraint inside it changes. It was
++// measured only when the view's own intrinsic size changed: Logic's display, set to a wider mode, stayed cut off at its old width.
++static void LBToolbarItemConstraintsChanged(NSView *self) {
++    static Class itemView;
++    if (itemView == Nil) itemView = objc_getClass("NSToolbarItemView");
++    for (NSView *view = self; view != nil; view = view->_superview)
++        if (object_getClass(view) == itemView) {
++            [view _lbConstraintsInsideChanged];
++            LBConstraintFlagsSet();
++            return;
++        }
+ }
+ 
+ - (void) addConstraint: (NSLayoutConstraint *) constraint {
+@@ -5533,6 +7709,7 @@
+     [NS_EXTRA(NSView, self)->_constraints addObject: constraint];
+     [constraint _attachToOwner: self];
+     [self setNeedsUpdateConstraints: YES];
++    LBToolbarItemConstraintsChanged(self);
+     [self _noteItemsOfConstraint: constraint];
+ }
+ 
+@@ -5549,12 +7726,14 @@
+     [NS_EXTRA(NSView, self)->_constraints removeObject: constraint];
+     [constraint _detachFromOwner: self];
+     [self setNeedsUpdateConstraints: YES];
++    LBToolbarItemConstraintsChanged(self);
+     [self _noteItemsOfConstraint: constraint];
+ }
+ 
+ // Sent by an installed constraint whose constant or priority changed.
+ - (void) _layoutConstraintDidChange: (NSLayoutConstraint *) constraint {
+     layoutInputsChanged(self);
++    LBToolbarItemConstraintsChanged(self);
+ }
+ 
+ - (void) removeConstraints: (NSArray *) constraints {
+@@ -5823,7 +8002,9 @@
      NS_EXTRA(NSView, self)->_needsUpdateConstraints = flag;
      NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = NO;
      if (flag) {
@@ -3619,7 +3662,7 @@
          layoutInputsChanged(self);
      }
  }
-@@ -5859,30 +8024,120 @@
+@@ -5859,30 +8040,120 @@
  }
  
  - (void) updateConstraintsForSubtreeIfNeeded {
@@ -3746,7 +3789,7 @@
      if (NS_EXTRA(NSView, self)->_needsLayout) {
          NSViewController *controller = [NS_EXTRA(NSView, self)->_viewController retain];
          @try {
-@@ -5893,15 +8148,39 @@
+@@ -5893,15 +8164,39 @@
              [controller release];
          }
      }
@@ -3792,7 +3835,7 @@
      }
  }
  
-@@ -5910,16 +8189,22 @@
+@@ -5910,16 +8205,22 @@
  // the update before that pass ran with this size, so it would only start the pass again (a host whose -layout
  // invalidates its intrinsic size and whose -updateConstraints asks for a layout is one such loop).
  - (BOOL) _subtreeNeedsUpdateConstraintsAfterPassAt: (uint64_t) passStart inPassOver: (NSView *) root {
@@ -3820,7 +3863,7 @@
      }
      if (!NS_EXTRA(NSView, self)->_needsUpdateConstraints)
          return needs;
-@@ -6121,8 +8406,13 @@
+@@ -6121,8 +8422,13 @@
      NS_EXTRA(NSView, self)->_frameTransform = transform;
      if (NS_EXTRA(NSView, self)->_hasFrameTransform)
          configureLayerFrameTransform(self);

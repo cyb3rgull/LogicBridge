@@ -1090,7 +1090,11 @@ static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attri
     [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonCellWillPopUpNotification object: self];
     if (_menu == nil)
         return NO;
-    NSPoint origin = [controlView bounds].origin;
+    // R578: the menu's window is placed by the LOWER edge of the button: the chosen entry lies over the button's title, a pull-down's menu
+    // hangs below it. In a flipped view (every pop-up button is one) the origin is the upper edge: menus opened a line too high, the entry
+    // below the chosen one lay under the pointer, and a press that moved by a few points chose that one.
+    NSRect place = NSIsEmptyRect(cellFrame) ? [controlView bounds] : cellFrame;
+    NSPoint origin = NSMakePoint(NSMinX(place), [controlView isFlipped] ? NSMaxY(place) : NSMinY(place));
 
 #if 0
    // Note: the min options don't mean much unless we don't have room for the menu, so either way we just pop

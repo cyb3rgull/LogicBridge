@@ -40,7 +40,7 @@ put(work + r'\setup\fonts2\LBSymbols.otf', P + r'\Library\Fonts\LBSymbols.otf') 
 conf = P + r'\private\etc\fonts\fonts.conf'; s = open(conf, encoding='utf-8').read(); assert s.count('  <alias><family>Times</family>') == 1
 open(conf, 'w', encoding='utf-8', newline='\n').write(s.replace('  <alias><family>Times</family>', '  <!-- The system font of macOS is not part of this program: Inter in its measures (schriften/mksystem.py) stands in for it. -->\n' + rules + '  <alias><family>Times</family>', 1))
 # programs
-put(starter, tree + r'\Logic Pro.exe'); put(remover, R + r'\Uninstall.exe'); put(other.get('bin', base + r'\bin\LogicPro.exe'), R + r'\bin\LogicPro.exe')
+put(starter, tree + r'\Logic Pro.exe'); put(remover, R + r'\Uninstall.exe'); put(work + r'\r579\manager\out\LogicBridge Manager.exe', tree + r'\LogicBridge Manager.exe'); put(work + r'\r579\manager\probe\build\aucheck', R + r'\bin\aucheck'); put(other.get('bin', base + r'\bin\LogicPro.exe'), R + r'\bin\LogicPro.exe')
 if 'companion' in other: put(other['companion'], P + r'\usr\lib\liblbappkitcompat.dylib')
 if 'coredata' in other: open(L(P + r'\System\Library\Frameworks\CoreData.framework\Versions\A\CoreData'), 'wb').write(clean(open(other['coredata'], 'rb').read()))
 for key, places in (('appkit', ('AppKit', r'Versions\C\AppKit')), ('swiftui', ('SwiftUI', r'Versions\A\SwiftUI'))):

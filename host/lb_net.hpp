@@ -15,7 +15,9 @@
 #include <winhttp.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -46,7 +48,7 @@ struct Transfer {
 	long verify_result = 0;
 	std::wstring method, url, headers;
 	std::string body;
-	std::uint32_t flags = 0, connect_ms = 0, total_ms = 0;
+	std::uint32_t flags = 0, connect_ms = 0, total_ms = 0, idle_ms = 0;
 };
 
 inline std::mutex& RegistryLock() { static std::mutex m; return m; }
@@ -125,29 +127,44 @@ inline std::int64_t CurlCode(DWORD error, Transfer& t)
 	}
 }
 
-inline DWORD WINAPI Run(LPVOID p)
+// The value of a header in a block of header lines (empty: not there).
+inline std::string HeaderValue(const std::string& headers, const char* name)
 {
-	std::shared_ptr<Transfer> keep(*static_cast<std::shared_ptr<Transfer>*>(p));
-	delete static_cast<std::shared_ptr<Transfer>*>(p);
-	Transfer& t = *keep;
-	auto fail = [&](DWORD error) { if (Trace()) std::fprintf(stderr, "LB_NET WinHTTP error %lu\n", error); Push(t, kDone, {}, CurlCode(error, t)); };
+	const std::size_t n = std::strlen(name);
+	for (std::size_t at = headers.find("\r\n"); at != std::string::npos; at = headers.find("\r\n", at + 2)) {
+		const char* line = headers.c_str() + at + 2;
+		if (_strnicmp(line, name, n) != 0 || line[n] != ':') continue;
+		std::size_t from = at + 2 + n + 1; const std::size_t to = headers.find("\r\n", from);
+		while (from < headers.size() && (headers[from] == ' ' || headers[from] == '\t')) ++from;
+		return headers.substr(from, to == std::string::npos ? to : to - from);
+	}
+	return {};
+}
 
-	URL_COMPONENTS u{}; u.dwStructSize = sizeof u;
-	wchar_t host[256] = L"", path[8192] = L"", extra[8192] = L"";
-	u.lpszHostName = host; u.dwHostNameLength = 256; u.lpszUrlPath = path; u.dwUrlPathLength = 8192;
-	u.lpszExtraInfo = extra; u.dwExtraInfoLength = 8192;
-	if (!WinHttpCrackUrl(t.url.c_str(), 0, 0, &u)) { fail(GetLastError()); return 0; }
-	if (u.nScheme != INTERNET_SCHEME_HTTP && u.nScheme != INTERNET_SCHEME_HTTPS) { Push(t, kDone, {}, 1 /* CURLE_UNSUPPORTED_PROTOCOL */); return 0; }
+// What a transfer has got so far, for going on where it broke off.
+struct Progress {
+	std::uint64_t received = 0, length = 0;   // length: of the whole body, 0 when unknown
+	std::string validator;                    // ETag (strong) or Last-Modified, empty: cannot go on
+	bool begun = false;                       // the headers have gone to the guest
+};
+enum class Outcome { finished, failed, broken }; // broken: the body broke off and can be continued
+
+inline Outcome Attempt(Transfer& t, Progress& got, const wchar_t* host, INTERNET_PORT port, const std::wstring& object, bool secure, ULONGLONG deadline, DWORD& error)
+{
+	error = 0;
 	HINTERNET session = Session();
-	if (session == nullptr) { fail(GetLastError()); return 0; }
-	HINTERNET connection = WinHttpConnect(session, host, u.nPort, 0);
-	if (connection == nullptr) { fail(GetLastError()); return 0; }
-	std::wstring object = std::wstring(path) + extra;
+	if (session == nullptr) { error = GetLastError(); return Outcome::failed; }
+	HINTERNET connection = WinHttpConnect(session, host, port, 0);
+	if (connection == nullptr) { error = GetLastError(); return Outcome::failed; }
 	HINTERNET request = WinHttpOpenRequest(connection, t.method.c_str(), object.c_str(), nullptr, WINHTTP_NO_REFERER,
-	                                       WINHTTP_DEFAULT_ACCEPT_TYPES, u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
-	if (request == nullptr) { const DWORD e = GetLastError(); WinHttpCloseHandle(connection); fail(e); return 0; }
-	{ std::lock_guard l(t.m); t.request = request; t.connection = connection; }
-	// the handles are closed here when the transfer ends, unless lbnet_close already closed them
+	                                       WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+	if (request == nullptr) { error = GetLastError(); WinHttpCloseHandle(connection); return Outcome::failed; }
+	{
+		std::lock_guard l(t.m);
+		if (t.cancel.load()) { WinHttpCloseHandle(request); WinHttpCloseHandle(connection); error = ERROR_WINHTTP_OPERATION_CANCELLED; return Outcome::failed; }
+		t.request = request; t.connection = connection;
+	}
+	// the handles are closed here when the attempt ends, unless lbnet_close already closed them
 	struct Handles { Transfer& t; ~Handles() {
 		std::lock_guard l(t.m);
 		if (t.request) { WinHttpCloseHandle(t.request); t.request = nullptr; }
@@ -160,30 +177,63 @@ inline DWORD WINAPI Run(LPVOID p)
 		DWORD ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
 		WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &ignore, sizeof ignore);
 	}
-	const int connect = t.connect_ms ? static_cast<int>(t.connect_ms) : 60000;
-	const int total = t.total_ms ? static_cast<int>(t.total_ms) : 0;   // 0: no limit for sending and receiving
-	WinHttpSetTimeouts(request, connect, connect, total ? total : 0, total ? total : 0);
-	BOOL ok = WinHttpSendRequest(request, t.headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : t.headers.c_str(),
-	                             t.headers.empty() ? 0 : static_cast<DWORD>(-1L), t.body.empty() ? WINHTTP_NO_REQUEST_DATA : t.body.data(),
+	// The longest silence that is waited for: the idle time, or what is left of the time for the whole transfer (0: no limit).
+	const auto silence = [&]() -> int {
+		ULONGLONG ms = t.idle_ms;
+		if (deadline) { const ULONGLONG now = GetTickCount64(), left = now < deadline ? deadline - now : 1; if (ms == 0 || left < ms) ms = left; }
+		return static_cast<int>((std::min)(ms, static_cast<ULONGLONG>(0x7fffffff)));
+	};
+	const int connect = t.connect_ms ? static_cast<int>((std::min)(t.connect_ms, 0x7fffffffu)) : 60000;
+	WinHttpSetTimeouts(request, connect, connect, silence(), silence());
+	DWORD response = static_cast<DWORD>(silence()); // (waiting for the answer has a limit of its own, 90 s without this)
+	if (response == 0) response = 0xffffffff;
+	WinHttpSetOption(request, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &response, sizeof response);
+	std::wstring lines = t.headers;
+	if (got.received) lines += L"Range: bytes=" + std::to_wstring(got.received) + L"-\r\nIf-Range: " + Wide(got.validator.c_str()) + L"\r\n";
+	const Outcome early = got.received ? Outcome::broken : Outcome::failed; // (a try at going on that fails may be tried again)
+	BOOL ok = WinHttpSendRequest(request, lines.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : lines.c_str(),
+	                             lines.empty() ? 0 : static_cast<DWORD>(-1L), t.body.empty() ? WINHTTP_NO_REQUEST_DATA : t.body.data(),
 	                             static_cast<DWORD>(t.body.size()), static_cast<DWORD>(t.body.size()), 0);
 	if (ok) ok = WinHttpReceiveResponse(request, nullptr);
-	if (!ok) { fail(t.cancel.load() ? ERROR_WINHTTP_OPERATION_CANCELLED : GetLastError()); return 0; }
+	if (!ok) { error = GetLastError(); return early; }
 
 	DWORD size = 0;
 	WinHttpQueryHeaders(request, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER, &size, WINHTTP_NO_HEADER_INDEX);
 	std::wstring raw(size / sizeof(wchar_t) + 1, L'\0');
 	if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, raw.data(), &size, WINHTTP_NO_HEADER_INDEX)) {
-		fail(GetLastError()); return 0;
+		error = GetLastError(); return early;
 	}
 	raw.resize(size / sizeof(wchar_t));
 	std::string headers = Narrow(raw.data(), raw.size());
-	// WinHTTP reports an HTTP/2 response as "HTTP/2.0"; curl's status line says "HTTP/2".
-	if (headers.rfind("HTTP/2.0 ", 0) == 0) headers.replace(0, 8, "HTTP/2");
-	while (headers.size() >= 2 && headers.compare(headers.size() - 2, 2, "\r\n") == 0 &&
-	       !(headers.size() >= 4 && headers.compare(headers.size() - 4, 4, "\r\n\r\n") == 0))
-		headers += "\r\n";
-	if (headers.size() < 4 || headers.compare(headers.size() - 4, 4, "\r\n\r\n") != 0) headers += "\r\n\r\n";
-	Push(t, kHeaders, std::move(headers));
+	DWORD status = 0, status_size = sizeof status;
+	WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX);
+	if (got.begun) {
+		// Going on: only with the same file from exactly this place. Another answer (changed file, no ranges) ends the transfer with the error it broke off with.
+		unsigned long long from = 0;
+		if (status != 206 || std::sscanf(HeaderValue(headers, "Content-Range").c_str(), "bytes %llu-", &from) != 1 || from != got.received) {
+			if (Trace()) std::fprintf(stderr, "LB_NET cannot go on: status %lu\n", status);
+			error = 0; return status >= 500 ? Outcome::broken : Outcome::failed;
+		}
+	} else {
+		// WinHTTP reports an HTTP/2 response as "HTTP/2.0"; curl's status line says "HTTP/2".
+		if (headers.rfind("HTTP/2.0 ", 0) == 0) headers.replace(0, 8, "HTTP/2");
+		while (headers.size() >= 2 && headers.compare(headers.size() - 2, 2, "\r\n") == 0 &&
+		       !(headers.size() >= 4 && headers.compare(headers.size() - 4, 4, "\r\n\r\n") == 0))
+			headers += "\r\n";
+		if (headers.size() < 4 || headers.compare(headers.size() - 4, 4, "\r\n\r\n") != 0) headers += "\r\n\r\n";
+		const std::string coding = HeaderValue(headers, "Content-Encoding");
+		if (!(t.flags & kFlagHead) && _wcsicmp(t.method.c_str(), L"HEAD") != 0 && (coding.empty() || _stricmp(coding.c_str(), "identity") == 0) && status != 204 && status != 304) {
+			got.length = std::strtoull(HeaderValue(headers, "Content-Length").c_str(), nullptr, 10);
+			std::string tag = HeaderValue(headers, "ETag");
+			if (tag.rfind("W/", 0) == 0) tag.clear();
+			if (tag.empty()) tag = HeaderValue(headers, "Last-Modified");
+			if (status == 200 && got.length && t.body.empty() && _wcsicmp(t.method.c_str(), L"GET") == 0 && _stricmp(HeaderValue(headers, "Accept-Ranges").c_str(), "bytes") == 0 &&
+			    t.headers.find(L"Range:") == std::wstring::npos) got.validator = tag;
+		}
+		got.begun = true;
+		Push(t, kHeaders, std::move(headers));
+	}
+	if (t.flags & kFlagHead) return Outcome::finished;
 
 	// LogicBridge diagnostic (LB_NET_DUMP=<folder>): each response body is also written to <folder>\<n>_<name>.
 	FILE* dump = nullptr;
@@ -195,33 +245,76 @@ inline DWORD WINAPI Run(LPVOID p)
 		_wfopen_s(&dump, name.c_str(), L"wb");
 	}
 	struct DumpClose { FILE*& f; ~DumpClose() { if (f) std::fclose(f); } } dump_close{dump};
-	if (!(t.flags & kFlagHead)) {
-		std::string block(64 * 1024, '\0');
-		for (;;) {
-			if (t.cancel.load()) { Push(t, kDone, {}, 42); return 0; }
-			DWORD got = 0;
-			if (!WinHttpReadData(request, block.data(), static_cast<DWORD>(block.size()), &got)) {
-				fail(t.cancel.load() ? ERROR_WINHTTP_OPERATION_CANCELLED : GetLastError()); return 0;
-			}
-			if (got == 0) break;
-			if (dump) std::fwrite(block.data(), 1, got, dump);
-			Push(t, kBody, block.substr(0, got));
-		}
+	std::string block(64 * 1024, '\0');
+	for (;;) {
+		if (t.cancel.load()) { error = ERROR_WINHTTP_OPERATION_CANCELLED; return Outcome::failed; }
+		DWORD part = 0;
+		if (deadline) WinHttpSetTimeouts(request, connect, connect, silence(), silence());
+		if (!WinHttpReadData(request, block.data(), static_cast<DWORD>(block.size()), &part)) { error = GetLastError(); return Outcome::broken; }
+		if (part == 0) break;
+		if (dump) std::fwrite(block.data(), 1, part, dump);
+		got.received += part;
+		Push(t, kBody, block.substr(0, part));
 	}
-	Push(t, kDone, {}, 0);
-	return 0;
+	if (got.length && got.received < got.length) { error = ERROR_HANDLE_EOF; return Outcome::broken; }
+	return Outcome::finished;
+}
+
+inline DWORD WINAPI Run(LPVOID p)
+{
+	std::shared_ptr<Transfer> keep(*static_cast<std::shared_ptr<Transfer>*>(p));
+	delete static_cast<std::shared_ptr<Transfer>*>(p);
+	Transfer& t = *keep;
+	const auto fail = [&](DWORD error) { if (Trace()) std::fprintf(stderr, "LB_NET WinHTTP error %lu\n", error); Push(t, kDone, {}, error == ERROR_HANDLE_EOF ? 18 /* CURLE_PARTIAL_FILE */ : CurlCode(error, t)); };
+
+	std::wstring address = t.url;
+	if (const char* map = std::getenv("LB_TEST_NET_MAP")) {
+		const std::wstring both = Wide(map); const auto cut = both.find(L'=');
+		bool ours = cut != std::wstring::npos && cut > 0 && address.compare(0, cut, both, 0, cut) == 0;
+		if (const char* except = std::getenv("LB_TEST_NET_NOT")) { // (';'-separated parts of addresses that go where they always go)
+			const std::wstring list = Wide(except) + L";";
+			for (std::size_t from = 0, to; ours && (to = list.find(L';', from)) != std::wstring::npos; from = to + 1) if (to > from && address.find(list.substr(from, to - from)) != std::wstring::npos) ours = false;
+		}
+		if (ours) address = both.substr(cut + 1) + address.substr(cut);
+	}
+	URL_COMPONENTS u{}; u.dwStructSize = sizeof u;
+	wchar_t host[256] = L"", path[8192] = L"", extra[8192] = L"";
+	u.lpszHostName = host; u.dwHostNameLength = 256; u.lpszUrlPath = path; u.dwUrlPathLength = 8192;
+	u.lpszExtraInfo = extra; u.dwExtraInfoLength = 8192;
+	if (!WinHttpCrackUrl(address.c_str(), 0, 0, &u)) { fail(GetLastError()); return 0; }
+	if (u.nScheme != INTERNET_SCHEME_HTTP && u.nScheme != INTERNET_SCHEME_HTTPS) { Push(t, kDone, {}, 1 /* CURLE_UNSUPPORTED_PROTOCOL */); return 0; }
+	const std::wstring object = std::wstring(path) + extra;
+	const ULONGLONG deadline = t.total_ms ? GetTickCount64() + t.total_ms : 0;
+
+	Progress got;
+	DWORD reason = 0;
+	for (int tries = 0;;) {
+		const std::uint64_t before = got.received;
+		DWORD error = 0;
+		const Outcome outcome = Attempt(t, got, host, u.nPort, object, u.nScheme == INTERNET_SCHEME_HTTPS, deadline, error);
+		if (outcome == Outcome::finished) { Push(t, kDone, {}, 0); return 0; }
+		if (t.cancel.load()) { fail(ERROR_WINHTTP_OPERATION_CANCELLED); return 0; }
+		if (error) reason = error;
+		if (got.received != before) tries = 0;
+		if (outcome == Outcome::failed || got.validator.empty() || got.received == 0 || ++tries > 6 || (deadline && GetTickCount64() >= deadline)) { fail(reason); return 0; }
+		const DWORD pause = tries == 1 ? 1000 : tries == 2 ? 2000 : tries == 3 ? 5000 : tries == 4 ? 10000 : 30000;
+		if (Trace()) std::fprintf(stderr, "LB_NET broke off at %llu of %llu (error %lu), going on in %lu ms\n", static_cast<unsigned long long>(got.received), static_cast<unsigned long long>(got.length), reason, pause);
+		std::unique_lock l(t.m);
+		t.cv.wait_for(l, std::chrono::milliseconds(pause), [&] { return t.cancel.load(); });
+	}
 }
 
 // Starts a transfer. headers: request header lines, each ending with CRLF. flags: kFlag*. Answers a handle (0: no
 // memory or thread).
-LB_SYSV inline std::uint64_t Start(const char* method, const char* url, const char* headers, const void* body, std::uint64_t body_length,
-                                   std::uint32_t flags, std::uint32_t connect_ms, std::uint32_t total_ms)
+// idle_ms: the longest silence of the server that is waited for (0: no limit).
+LB_SYSV inline std::uint64_t StartIdle(const char* method, const char* url, const char* headers, const void* body, std::uint64_t body_length,
+                                       std::uint32_t flags, std::uint32_t connect_ms, std::uint32_t total_ms, std::uint32_t idle_ms)
 {
 	auto t = std::make_shared<Transfer>();
 	t->method = Wide(method && *method ? method : ((flags & kFlagHead) ? "HEAD" : "GET"));
 	t->url = Wide(url); t->headers = Wide(headers);
 	if (body && body_length) t->body.assign(static_cast<const char*>(body), static_cast<std::size_t>(body_length));
-	t->flags = flags; t->connect_ms = connect_ms; t->total_ms = total_ms;
+	t->flags = flags; t->connect_ms = connect_ms; t->total_ms = total_ms; t->idle_ms = idle_ms;
 	const std::uint64_t id = NextId()++;
 	if (Trace()) std::fprintf(stderr, "LB_NET start %llu %s %s flags=%u body=%llu\n", static_cast<unsigned long long>(id), method ? method : "", url ? url : "", flags, static_cast<unsigned long long>(body_length));
 	{ std::lock_guard l(RegistryLock()); Registry()[id] = t; }
@@ -230,6 +323,11 @@ LB_SYSV inline std::uint64_t Start(const char* method, const char* url, const ch
 	if (th == nullptr) { delete arg; std::lock_guard l(RegistryLock()); Registry().erase(id); return 0; }
 	CloseHandle(th);
 	return id;
+}
+LB_SYSV inline std::uint64_t Start(const char* method, const char* url, const char* headers, const void* body, std::uint64_t body_length,
+                                   std::uint32_t flags, std::uint32_t connect_ms, std::uint32_t total_ms)
+{
+	return StartIdle(method, url, headers, body, body_length, flags, connect_ms, total_ms, 60000);
 }
 
 inline std::shared_ptr<Transfer> Find(std::uint64_t id)
@@ -365,7 +463,7 @@ inline std::uintptr_t Resolve(const char* name)
 	struct Entry { const char* name; std::uintptr_t address; };
 #define LB_E(sym, fn) {sym, reinterpret_cast<std::uintptr_t>(&fn)}
 	static const Entry entries[] = {
-		LB_E("lbnet_start", Start), LB_E("lbnet_next", Next), LB_E("lbnet_ready", Ready), LB_E("lbnet_wait", Wait),
+		LB_E("lbnet_start", Start), LB_E("lbnet_start_idle", StartIdle), LB_E("lbnet_next", Next), LB_E("lbnet_ready", Ready), LB_E("lbnet_wait", Wait),
 		LB_E("lbnet_verify_result", VerifyResult), LB_E("lbnet_close", Close),
 		LB_E("lbnet_connectivity", Connectivity), LB_E("lbnet_primary_mac", PrimaryMac),
 	};

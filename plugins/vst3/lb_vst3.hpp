@@ -14,6 +14,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -80,6 +81,8 @@ inline bool Trace() { static const bool on = std::getenv("LB_TRACE_VST3") != nul
 
 // The window thread runs a function; set by the window server (or by a test).
 inline void (*&Runner())(void (*)(void*), void*) { static void (*run)(void (*)(void*), void*) = nullptr; return run; }
+inline std::atomic<const char*>& Doing() { static std::atomic<const char*> what{nullptr}; return what; } // the call into a plug-in that was made last
+inline std::atomic<const char*>& Whose() { static std::atomic<const char*> name{nullptr}; return name; } // the plug-in it was made into (its entry stays for good)
 template<class F> void RunOnUi(F&& f)
 {
 	auto call = [](void* p) {
@@ -87,8 +90,18 @@ template<class F> void RunOnUi(F&& f)
 		if (!ole) { ole = true; OleInitialize(nullptr); }
 		(*static_cast<std::remove_reference_t<F>*>(p))();
 	};
-	if (auto run = Runner()) run(call, &f); else call(&f);
+	// (what takes long goes into the log, as the slow turns of the main thread do: whether it was a plug-in, or the wait for the window thread)
+	const ULONGLONG asked = GetTickCount64(); ULONGLONG begun = asked;
+	auto timed = [&] { begun = GetTickCount64(); f(); };
+	auto call2 = [](void* p) { static bool ole = false; if (!ole) { ole = true; OleInitialize(nullptr); } (*static_cast<decltype(timed)*>(p))(); };
+	(void) call;
+	if (auto run = Runner()) run(call2, &timed); else call2(&timed);
+	const ULONGLONG done = GetTickCount64();
+	if (done - asked >= 100) std::fprintf(stderr, "LB_VST3 slow: %s of %s took %llu ms, after a wait of %llu ms for the window thread\n", Doing().load() ? Doing().load() : "a call", Whose().load() ? Whose().load() : "?", done - begun, begun - asked);
 }
+// The parts of a longer call, for the same log: LB_VST3 part <name>: <what> <ms>, from 30 ms on.
+inline std::atomic<unsigned>& Steps() { static std::atomic<unsigned> n{0}; return n; }
+struct Parts { ULONGLONG at = GetTickCount64(); void next(const char* what) { ++Steps(); const ULONGLONG now = GetTickCount64(); if (now - at >= 30) std::fprintf(stderr, "LB_VST3 part %s: %s %llu ms\n", Whose().load() ? Whose().load() : "?", what, now - at); at = now; } };
 // A plug-in that crashes in a call of ours: the call fails, the plug-in is not used again.
 inline int Report(const char* what, unsigned long code)
 {
@@ -120,17 +133,19 @@ inline bool Foreign(void* pc)
 	AcquireSRWLockExclusive(&lock); if (count < 256) seen[count++] = {base, foreign}; ReleaseSRWLockExclusive(&lock);
 	return foreign;
 }
-inline bool FromPlugIn(const CONTEXT* at)
+inline bool& OfWindows() { static thread_local bool is = false; return is; } // this thread runs a dialog of Windows
+inline bool FromPlugIn(const CONTEXT* at) // or from Windows alone: neither this program nor the guest is on the stack
 {
-	if (Inside() > 0) return true;
-	CONTEXT c = *at;
+	if (Inside() > 0 || OfWindows()) return true;
+	CONTEXT c = *at; bool own = false; const HMODULE program = GetModuleHandleW(nullptr);
 	for (int i = 0; i < 48 && c.Rip; i++) {
 		if (Foreign(reinterpret_cast<void*>(c.Rip))) return true;
+		if (void* in = nullptr; !RtlPcToFileHeader(reinterpret_cast<void*>(c.Rip), &in) || in == program) own = true;
 		DWORD64 base = 0; PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
 		if (f) { void* data = nullptr; DWORD64 frame = 0; RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &data, &frame, nullptr); }
 		else { MEMORY_BASIC_INFORMATION m; if (i > 0 || !VirtualQuery(reinterpret_cast<void*>(c.Rsp), &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false; c.Rip = *reinterpret_cast<DWORD64*>(c.Rsp); c.Rsp += 8; }
 	}
-	return false;
+	return !own && c.Rip == 0;
 }
 inline DWORD& Hidden() { static thread_local DWORD code = 0; return code; }
 constexpr DWORD kPasses = 0x40010006; // (informational: the runner looks away)
@@ -172,7 +187,7 @@ inline void Handlers() // before the first plug-in is loaded, so that a plug-in'
 	static std::once_flag once;
 	std::call_once(once, [] { AddVectoredExceptionHandler(1, &Before); AddVectoredExceptionHandler(0, &After); SetUnhandledExceptionFilter(&Unhandled); });
 }
-template<class F> bool Safely(const char* what, F&& f) { return Guarded(what, [](void* p) { (*static_cast<std::remove_reference_t<F>*>(p))(); }, &f); }
+template<class F> bool Safely(const char* what, F&& f) { if (std::strcmp(what, "process") != 0 && std::strcmp(what, "setProcessing") != 0) Doing() = what; return Guarded(what, [](void* p) { (*static_cast<std::remove_reference_t<F>*>(p))(); }, &f); }
 
 template<class T> struct Ref {
 	T* p = nullptr;
@@ -258,7 +273,13 @@ struct Message : Object<IMessage> {
 	void setMessageID(const char* s) override { id = s ? s : ""; }
 	IAttributeList* getAttributes() override { return list; }
 };
-struct HostApplication : Object<IHostApplication> {
+struct HostApplication : Object<IHostApplication, IPlugInterfaceSupport> {
+	tresult isPlugInterfaceSupported(const char* id) override
+	{
+		for (const Id* one : {&IComponent::iid, &IAudioProcessor::iid, &IEditController::iid, &IComponentHandler::iid, &IComponentHandler2::iid, &IConnectionPoint::iid, &IMessage::iid, &IAttributeList::iid,
+			&IUnitInfo::iid, &IMidiMapping::iid, &IPlugView::iid, &IPlugFrame::iid, &IPlugViewContentScaleSupport::iid, &IHostApplication::iid, &IParameterChanges::iid, &IEventList::iid}) if (one->is(id)) return kOk;
+		return kFalse;
+	}
 	tresult getName(char16* name) override { static const char16 n[] = u"Logic Pro"; std::memcpy(name, n, sizeof n); return kOk; }
 	tresult createInstance(char* cid, char* id, void** out) override
 	{
@@ -268,7 +289,7 @@ struct HostApplication : Object<IHostApplication> {
 		return kNoInterface;
 	}
 };
-inline HostApplication* Host() { static HostApplication* h = new HostApplication(); return h; }
+inline IHostApplication* Host() { static IHostApplication* h = new HostApplication(); return h; }
 
 // ---- modules
 struct Module { HMODULE dll = nullptr; Ref<IPluginFactory> factory; std::string error; };
@@ -528,11 +549,13 @@ struct Dpi { // the calling thread's view of sizes for a while
 	DPI_AWARENESS_CONTEXT before; explicit Dpi(DPI_AWARENESS_CONTEXT c) : before(SetThreadDpiAwarenessContext(c)) {} ~Dpi() { SetThreadDpiAwarenessContext(before); } Dpi(const Dpi&) = delete;
 };
 inline DPI_AWARENESS_CONTEXT DpiPixels() { return DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2; }
+inline std::string Code(tresult r) { char t[16]; std::snprintf(t, sizeof t, r < 0 ? "%08X" : "%d", static_cast<unsigned>(r)); return t; }
+inline SpeakerArrangement Speakers(int channels);
 struct Instance final : Object<IComponentHandler, IComponentHandler2, IPlugFrame> {
 	Entry entry{};
 	Ref<IComponent> component; Ref<IAudioProcessor> processor; Ref<IEditController> controller; bool ownController = false;
 	Ref<IConnectionPoint> componentPoint, controllerPoint;
-	bool dead = false, active = false, processing = false;
+	bool dead = false, active = false, processing = false; std::string why;
 	double rate = 44100; int32 maxFrames = 0;
 	std::vector<ParamID> midiParams; // for each of 16 channels the parameter of each controller, or ~0
 	std::vector<Param> params;
@@ -550,6 +573,7 @@ struct Instance final : Object<IComponentHandler, IComponentHandler2, IPlugFrame
 	// draw for whatever Windows tells it (one draws for the screen, into a window for 100 %). Its windows are then made for 96 dpi and
 	// Windows enlarges them by this factor, as it does for a program that knows nothing of high resolutions. Sizes of the view times this are pixels.
 	double enlarged = 0;
+	std::int64_t mute = 0; // frames in a row for which sound went in and zeros came out; -1: it was said (audio thread)
 	int pixels(int n) const { return enlarged > 0 ? static_cast<int>(std::lround(n * enlarged)) : n; }
 	int units(int n) const { return enlarged > 0 ? static_cast<int>(std::lround(n / enlarged)) : n; }
 
@@ -590,16 +614,18 @@ struct Instance final : Object<IComponentHandler, IComponentHandler2, IPlugFrame
 	}
 
 	~Instance() override = default;
-	bool open()
+	bool open() { const bool good = opened(); if (!good) std::fprintf(stderr, "LB_VST3 %s: %s\n", entry.name, why.c_str()); return good; }
+	bool opened()
 	{
-		Module& m = Load(entry.path);
+		Parts part; Module& m = Load(entry.path); part.next("the file");
 		char cid[16];
-		if (!m.factory || !Unhex(entry.cid, cid)) { std::fprintf(stderr, "LB_VST3 %s: %s\n", entry.path, m.error.c_str()); return false; }
+		if (!m.factory || !Unhex(entry.cid, cid)) { why = m.error.empty() ? "no factory" : m.error; return false; }
 		void* o = nullptr;
-		if (m.factory->createInstance(cid, IComponent::iid, &o) != kOk || !o) { std::fprintf(stderr, "LB_VST3 %s: no component\n", entry.name); return false; }
-		component.p = static_cast<IComponent*>(o);
-		if (component->initialize(Host()) != kOk) { std::fprintf(stderr, "LB_VST3 %s: initialize failed\n", entry.name); return false; }
-		if (!processor.from(component.p)) { std::fprintf(stderr, "LB_VST3 %s: no processor\n", entry.name); return false; }
+		if (const tresult r = m.factory->createInstance(cid, IComponent::iid, &o); r != kOk || !o) { why = "no component (" + Code(r) + ")"; return false; }
+		component.p = static_cast<IComponent*>(o); part.next("createInstance");
+		if (const tresult r = component->initialize(Host()); r != kOk) { why = "initialize failed (" + Code(r) + ")"; return false; }
+		part.next("initialize");
+		if (!processor.from(component.p)) { why = "no processor"; return false; }
 		if (!controller.from(component.p)) {
 			char id[16];
 			if (component->getControllerClassId(id) == kOk && m.factory->createInstance(id, IEditController::iid, &o) == kOk && o) {
@@ -608,15 +634,37 @@ struct Instance final : Object<IComponentHandler, IComponentHandler2, IPlugFrame
 			}
 		}
 		if (controller) {
-			controller->setComponentHandler(static_cast<IComponentHandler*>(this));
+			part.next("the controller"); controller->setComponentHandler(static_cast<IComponentHandler*>(this));
 			if (ownController && componentPoint.from(component.p) && controllerPoint.from(controller.p)) { componentPoint->connect(controllerPoint.p); controllerPoint->connect(componentPoint.p); }
 			MemoryStream state;
 			if (component->getState(&state) == kOk) { state.at = 0; controller->setComponentState(&state); }
-			readParams();
+			part.next("its first state"); readParams(); part.next("its parameters");
 		}
 		for (int32 type : {kAudio, kEvent}) for (int32 dir : {kInput, kOutput}) for (int32 i = 0, n = component->getBusCount(type, dir); i < n; i++) component->activateBus(type, dir, i, i == 0);
-		return true;
+		part.next("its busses"); return true;
 	}
+	// One turn of silence. (Only while nothing else uses the processor.)
+	bool turnOf(int32 frames, double at)
+	{
+		std::vector<int> n[2]; int all = 0; for (int d = 0; d < 2; d++) for (int32 k = 0, c = component->getBusCount(kAudio, d); k < c; k++) { BusInfo b{}; component->getBusInfo(kAudio, d, k, b); n[d].push_back(b.channelCount); all += b.channelCount; }
+		std::vector<float> data(static_cast<std::size_t>(all) * frames + 1); std::vector<float*> to; for (int c = 0; c < all; c++) to.push_back(data.data() + static_cast<std::size_t>(c) * frames); to.push_back(nullptr);
+		std::vector<AudioBusBuffers> a, b; float** next = to.data(); for (int c : n[0]) { a.push_back({c, 0, next}); next += c; } for (int c : n[1]) { b.push_back({c, 0, next}); next += c; }
+		inChanges.count = outChanges.count = inEvents.count = outEvents.count = 0; ProcessContext c{}; c.sampleRate = at; c.tempo = 120; c.state = kTempoValid;
+		ProcessData d{0, 0, frames, static_cast<int32>(a.size()), static_cast<int32>(b.size()), a.data(), b.data(), &inChanges, &outChanges, &inEvents, &outEvents, &c};
+		return processor->process(d) == kOk;
+	}
+	// Switches it on. An answer other than "ok" is a refusal only when it does not work either: some answer that they have not implemented it, some say no and work.
+	bool start(int32 mode, double at, int32 frames)
+	{
+		ProcessSetup s{mode, 0, frames, at}; tresult one = processor->setupProcessing(s), two = component->setActive(1);
+		if (two != kOk && two != kNotImplemented) { component->setActive(0); one = processor->setupProcessing(s); two = component->setActive(1); } // (from off once more)
+		active = true; processor->setProcessing(1); // (many answer kNotImplemented)
+		if (one == kOk && two == kOk) return true;
+		why = "setupProcessing " + Code(one) + ", setActive " + Code(two);
+		if (turnOf((std::min)(frames, 256), at)) return true;
+		stop(); return false;
+	}
+	void stop() { processor->setProcessing(0); component->setActive(0); active = false; }
 	void readParams()
 	{
 		params.clear();
@@ -670,36 +718,71 @@ inline SpeakerArrangement Speakers(int channels)
 inline int Channels(SpeakerArrangement a) { int n = 0; while (a) { a &= a - 1; ++n; } return n; }
 // What auval looks for: the plug-in opens, says what it has, runs at the usual rates without rubbish in its output, gives its state and
 // takes it back, and goes. Returns "" or what was wrong. (In a process of its own, see RunScanner.)
+// Whether anything comes out within a second of noise, in the layout the plug-in has now (main input and output; other busses get silence).
+inline bool Sounds(Instance* i, const std::vector<int> (&channels)[2])
+{
+	++Steps(); if (!i->start(0, 48000, 1024)) return false;
+	int all = 0; for (auto& side : channels) for (int n : side) all += n;
+	std::vector<std::vector<float>> data(all, std::vector<float>(1024)); std::vector<float*> at; for (auto& v : data) at.push_back(v.data());
+	std::vector<AudioBusBuffers> a, b; float** next = at.data(); for (int n : channels[0]) { a.push_back({n, 0, next}); next += n; } for (int n : channels[1]) { b.push_back({n, 0, next}); next += n; }
+	bool heard = false; unsigned seed = 1;
+	for (int turn = 0; turn < 47 && !heard; turn++) {
+		for (int c = 0; c < all; c++) for (float& x : data[c]) { seed = seed * 1103515245 + 12345; x = c < channels[0][0] ? static_cast<float>((seed >> 16 & 0x7FFF) / 32768.0 - 0.5) * 0.5f : 0; }
+		i->inEvents.count = i->outEvents.count = i->inChanges.count = i->outChanges.count = 0;
+		ProcessContext c{}; c.sampleRate = 48000; c.tempo = 120; c.state = kTempoValid | kPlaying; c.projectTimeSamples = turn * 1024;
+		ProcessData d{0, 0, 1024, static_cast<int32>(a.size()), static_cast<int32>(b.size()), a.data(), b.data(), &i->inChanges, &i->outChanges, &i->inEvents, &i->outEvents, &c};
+		if (i->processor->process(d) != kOk) break;
+		for (int k = 0; k < channels[1][0]; k++) for (float x : std::vector<float>(b[0].channels[k], b[0].channels[k] + 1024)) if (x != 0) heard = true;
+	}
+	i->stop();
+	return heard;
+}
 inline std::string Check(const Entry& entry, std::string* about = nullptr)
 {
 	auto* i = new Instance(); i->entry = entry;
 	std::string wrong;
-	if (!i->open()) return "does not open";
+	if (!i->open()) return "does not open: " + i->why;
 	{ // The layouts of the main busses, as lb_plug.m asks for them, and the channels of every bus.
 		const int n[2] = {i->component->getBusCount(kAudio, kInput), i->component->getBusCount(kAudio, kOutput)}; std::vector<SpeakerArrangement> first[2];
 		std::string side[2], layouts;
 		for (int d = 0; d < 2; d++) for (int k = 0; k < n[d]; k++) { BusInfo b{}; i->component->getBusInfo(kAudio, d, k, b); SpeakerArrangement a = 0; if (i->processor->getBusArrangement(d, k, a) != kOk || !a) a = Speakers(b.channelCount); first[d].push_back(a); side[d] += (k ? "," : "") + std::to_string(b.channelCount); }
+		auto counts = [&](int in, int out) { std::array<std::vector<int>, 2> r; for (int d = 0; d < 2; d++) for (auto s : first[d]) r[d].push_back(Channels(s)); if (n[0]) r[0][0] = in; r[1][0] = out; return r; };
+		auto sounds = [&](int in, int out) { auto r = counts(in, out); const std::vector<int> channels[2] = {r[0], r[1]}; return Sounds(i, channels); };
+		auto anew = [&] { i->close(); i = new Instance(); i->entry = entry; return i->open(); };
+		const bool loud = !entry.instrument && n[0] && n[1] && n[0] <= 32 && n[1] <= 32 && sounds(Channels(first[0][0]), Channels(first[1][0])); bool stereo = false; std::string quiet; // (one that is silent as it opens can not be asked this way)
+		if (loud && !anew()) return "does not open twice";
 		if (n[1] && n[0] <= 32 && n[1] <= 32) for (auto t : {std::pair{1, 1}, {1, 2}, {2, 2}, {2, 1}, {6, 6}, {8, 8}}) {
 			if (!n[0] && t.first != t.second) continue;
 			auto a = first[0], b = first[1]; if (n[0]) a[0] = Speakers(t.first); b[0] = Speakers(t.second);
 			i->processor->setBusArrangements(a.data(), n[0], b.data(), n[1]); SpeakerArrangement x = 0, y = 0;
 			const bool in = !n[0] || (i->processor->getBusArrangement(kInput, 0, x) == kOk && Channels(x) == t.first);
-			if (in && i->processor->getBusArrangement(kOutput, 0, y) == kOk && Channels(y) == t.second) layouts += (layouts.empty() ? "" : ",") + std::to_string(n[0] ? t.first : 0) + ":" + std::to_string(t.second);
+			if (in && i->processor->getBusArrangement(kOutput, 0, y) == kOk && Channels(y) == t.second) {
+				if (loud && !sounds(t.first, t.second)) { // (and it may stay silent in every other layout from now on)
+					if (t.first == 1 && t.second <= 2) quiet += (quiet.empty() ? "" : ",") + std::to_string(t.first) + ":" + std::to_string(t.second) + "s";
+					if (!anew()) return "does not open twice"; continue;
+				}
+				if (t.first == 2 && t.second == 2) stereo = true;
+				layouts += (layouts.empty() ? "" : ",") + std::to_string(n[0] ? t.first : 0) + ":" + std::to_string(t.second);
+			}
 		}
+		if (stereo && !quiet.empty()) layouts = quiet + "," + layouts;
 		if (n[1]) i->processor->setBusArrangements(first[0].data(), n[0], first[1].data(), n[1]);
 		if (n[1]) { const std::string own = std::to_string(n[0] ? Channels(first[0][0]) : 0) + ":" + std::to_string(Channels(first[1][0])); if (("," + layouts + ",").find("," + own + ",") == std::string::npos) layouts += (layouts.empty() ? "" : ",") + own; }
-		if (about) *about = std::string("info\t") + entry.cid + "\t" + layouts + "\t" + side[0] + "\t" + side[1] + "\n";
+		if (about) *about = std::string("info\t") + entry.cid + "\t" + layouts + "\t" + side[0] + "\t" + side[1] + "\t2" + (n[0] + n[1] == 0 ? "\tmidi" : "") + "\n";
 	}
 	const int ins = i->component->getBusCount(kAudio, kInput), outs = i->component->getBusCount(kAudio, kOutput);
 	std::vector<int> in, out; int channels[2] = {0, 0};
 	for (int side = 0; side < 2; side++) for (int k = 0; k < (side ? outs : ins); k++) { BusInfo b{}; i->component->getBusInfo(kAudio, side, k, b); (side ? out : in).push_back(b.channelCount); channels[side] += b.channelCount; }
-	if (outs == 0 && ins == 0) wrong = "no audio busses";
-	for (double rate : {44100.0, 48000.0, 96000.0}) {
-		if (!wrong.empty()) break;
-		ProcessSetup s{0, 0, 1024, rate};
-		if (i->processor->canProcessSampleSize(0) != kOk) { wrong = "no 32 bit samples"; break; }
-		if (i->processor->setupProcessing(s) != kOk || i->component->setActive(1) != kOk) { wrong = "does not start at " + std::to_string(static_cast<int>(rate)); break; }
-		i->active = true; i->processor->setProcessing(1);
+	const bool midi = outs == 0 && ins == 0;
+	if (midi && i->component->getBusCount(kEvent, kOutput) == 0) wrong = "neither sound nor notes come out of it";
+	else if (outs == 0 && !midi) wrong = "no output";
+	else if (i->processor->canProcessSampleSize(0) == kFalse) wrong = "no 32 bit samples";
+	std::string refused; int worked = 0; // (one rate is enough: which one the project has is seen when it is used)
+	if (wrong.empty()) for (double rate : {44100.0, 48000.0, 96000.0}) {
+		std::string wrong; // (at this rate)
+		++Steps(); i->why.clear();
+		if (!i->start(0, rate, 1024)) { refused += (refused.empty() ? "does not start at " : ", ") + std::to_string(static_cast<int>(rate)) + " (" + i->why + ")"; continue; }
+		const bool doubtful = !i->why.empty(); bool heard = false;
 		for (int frames : {512, 1024, 64, 1, 137}) {
 			std::vector<std::vector<float>> data(channels[0] + channels[1], std::vector<float>(1024)); std::vector<float*> at;
 			unsigned seed = 1; for (int c = 0; c < channels[0]; c++) for (float& x : data[c]) { seed = seed * 1103515245 + 12345; x = static_cast<float>((seed >> 16 & 0x7FFF) / 32768.0 - 0.5) * 0.5f; }
@@ -707,14 +790,18 @@ inline std::string Check(const Entry& entry, std::string* about = nullptr)
 			std::vector<AudioBusBuffers> a, b; float** next = at.data();
 			for (int n : in) { a.push_back({n, 0, next}); next += n; } for (int n : out) { b.push_back({n, 0, next}); next += n; }
 			i->inEvents.count = i->outEvents.count = i->inChanges.count = i->outChanges.count = 0;
-			if (entry.instrument && frames >= 512) { Event e{}; e.type = frames == 512 ? kNoteOn : kNoteOff; e.noteOn.pitch = 60; if (frames == 512) { e.noteOn.velocity = 0.8f; e.noteOn.noteId = -1; } else { e.noteOff.velocity = 0; e.noteOff.noteId = -1; } i->inEvents.addEvent(e); }
+			++Steps();
+			if ((entry.instrument || midi) && frames >= 512) { Event e{}; e.type = frames == 512 ? kNoteOn : kNoteOff; e.noteOn.pitch = 60; if (frames == 512) { e.noteOn.velocity = 0.8f; e.noteOn.noteId = -1; } else { e.noteOff.velocity = 0; e.noteOff.noteId = -1; } i->inEvents.addEvent(e); }
 			ProcessContext c{}; c.sampleRate = rate; c.tempo = 120; c.state = kTempoValid;
 			ProcessData d{0, 0, frames, ins, outs, a.data(), b.data(), &i->inChanges, &i->outChanges, &i->inEvents, &i->outEvents, &c};
 			if (i->processor->process(d) != kOk) { wrong = "process fails"; break; }
-			for (int k = channels[0]; k < channels[0] + channels[1]; k++) for (int f = 0; f < frames; f++) if (!std::isfinite(data[k][f])) wrong = "output is not a number";
+			for (int k = channels[0]; k < channels[0] + channels[1]; k++) for (int f = 0; f < frames; f++) if (!std::isfinite(data[k][f])) wrong = "output is not a number"; else if (data[k][f] != 0) heard = true;
 		}
-		i->processor->setProcessing(0); i->component->setActive(0); i->active = false;
+		i->stop();
+		if (wrong.empty() && doubtful && !midi && !entry.instrument && !heard) wrong = i->why + ", and only silence"; // (it said no, and nothing comes)
+		if (wrong.empty()) ++worked; else refused += (refused.empty() ? "" : ", ") + std::to_string(static_cast<int>(rate)) + ": " + wrong;
 	}
+	if (wrong.empty() && !worked) wrong = refused; else if (about && !refused.empty() && wrong.empty()) *about += "limits\t" + Clean(refused) + "\n";
 	if (wrong.empty()) { MemoryStream m; if (i->component->getState(&m) == kOk) { m.at = 0; if (i->component->setState(&m) != kOk) std::fprintf(stderr, "LB_VST3 %s does not take its own state back\n", entry.name); } }
 	i->close();
 	return wrong;
@@ -737,33 +824,40 @@ inline std::int32_t Tried(std::int32_t index, bool* known) // known: only what t
 	if (known) *known = false;
 	std::unique_lock one(r.lock);
 	Found* file = nullptr; for (auto& x : r.files) if (x.path == e.path) file = &x;
-	std::int32_t before = -1; int times = 0; bool about = false;
-	if (file) for (auto& v : Lines(file->body)) if (v.size() >= 4 && v[1] == e.cid) { if (v[0] == "check") { before = std::atoi(v[2].c_str()); times = std::atoi(v[3].c_str()); } else if (v[0] == "info") about = true; }
+	std::int32_t before = -1; int times = 0; bool about = false, wasAsked = false;
+	if (file) for (auto& v : Lines(file->body)) if (v.size() >= 4 && v[1] == e.cid) { if (v[0] == "check") { before = std::atoi(v[2].c_str()); times = std::atoi(v[3].c_str()); wasAsked = v.size() >= 6 && v[5] == "asked"; } else if (v[0] == "info") about = v.size() >= 6 || (v.size() >= 4 && v[3].find(',') == std::string::npos); } // (with more than one input it is asked again: whether every layout gives sound)
 	if (known) { *known = before >= 0; return before; }
 	if ((before == 0 && about) || (before > 1 && times >= 3)) return before;
 	one.unlock();
 	bool started = true; unsigned long code = 1;
-	std::string text = RunScanner(L"--check " + Wide(e.cid) + (e.instrument ? L" i" : L" e") + L" \"" + Wide(e.path) + L"\"", started, 60000, code);
+	std::string text = RunScanner(L"--check " + Wide(e.cid) + (e.instrument ? L" i" : L" e") + L" \"" + Wide(e.path) + L"\"", started, 120000, code);
 	if (!started) { if (before < 0) std::fprintf(stderr, "LB_VST3 not checked yet: %s\n", e.name); return before; }
-	if ((code == 98 || code == 99) && times == 0 && Interactive()) { // (a licence to be entered, perhaps: one try the user can see, one after the other, once for each file)
+	if ((code == 98 || code == 99) && !wasAsked && (code == 98 || times == 0) && Interactive()) { // (a licence to be entered, perhaps: one try the user can see, one after the other, once for each file)
 		std::lock_guard l(User()); static std::set<std::string> asked;
 		if (!Stopping()) {
-			const bool first = asked.insert(e.path).second;
+			const bool first = asked.insert(e.path).second; wasAsked = true;
 			if (first) std::fprintf(stderr, "LB_VST3 %s wants something from the user\n", e.name);
-			text = RunScanner((first ? L"--ask " : L"--check ") + Wide(e.cid) + (e.instrument ? L" i" : L" e") + L" \"" + Wide(e.path) + L"\"", started, first ? 300000 : 60000, code, first);
+			text = RunScanner((first ? L"--ask " : L"--check ") + Wide(e.cid) + (e.instrument ? L" i" : L" e") + L" \"" + Wide(e.path) + L"\"", started, first ? 300000 : 120000, code, first);
 		}
 	}
 	const std::int32_t result = code == 0 ? 0 : code == 99 ? 2 : code == 1 || code == 98 ? 1 : 3;
-	std::string why; for (auto& v : Lines(text)) if (v.size() >= 2 && (v[0] == "wrong" || v[0] == "asked")) why += (why.empty() ? "" : "; ") + Clean(v[1].substr(0, 300));
+	std::string why; for (auto& v : Lines(text)) if (v.size() >= 2 && (v[0] == "wrong" || v[0] == "asked" || v[0] == "limits")) why += (why.empty() ? "" : "; ") + Clean(v[1].substr(0, 300));
 	std::fprintf(stderr, "LB_VST3 checked %s: %s%s\n", e.name, result == 0 ? "good" : result == 1 ? "failed" : result == 2 ? "took too long" : "crashed", why.empty() ? "" : (": " + why).c_str());
 	one.lock();
 	if (file) {
 		std::string body; const std::string mine[2] = {std::string("check\t") + e.cid + "\t", std::string("info\t") + e.cid + "\t"};
 		for (std::size_t a = 0; a < file->body.size();) { std::size_t b = file->body.find('\n', a); b = b == std::string::npos ? file->body.size() : b + 1; if (file->body.compare(a, mine[0].size(), mine[0]) != 0 && file->body.compare(a, mine[1].size(), mine[1]) != 0) body += file->body.substr(a, b - a); a = b; }
-		file->body = body + mine[0] + std::to_string(result) + "\t" + std::to_string(times + 1) + "\t" + why + "\n" + (result == 0 ? Only(text, {mine[1].c_str()}) : "");
+		file->body = body + mine[0] + std::to_string(result) + "\t" + std::to_string(times + 1) + "\t" + why + (wasAsked ? "\tasked" : "") + "\n" + (result == 0 ? Only(text, {mine[1].c_str()}) : "");
 		Save(r);
 	}
 	return result;
+}
+// The first check of all of them runs several at a time; one that failed there may have been in the way of another (a licence service, a file of its maker's).
+inline bool WorthAnother(std::int32_t index)
+{
+	Registry& r = Installed(); std::lock_guard one(r.lock); if (index < 0 || index >= static_cast<std::int32_t>(r.list.size())) return false;
+	for (auto& x : r.files) if (x.path == r.list[index].path) for (auto& v : Lines(x.body)) if (v.size() >= 4 && v[0] == "check" && v[1] == r.list[index].cid) return (v[2] == "1" || v[2] == "3") && v[3] == "1" && !(v.size() >= 6 && v[5] == "asked");
+	return false;
 }
 LB_SYSV inline std::int32_t Validate(std::int32_t index) { return Tried(index, nullptr); }
 // The "info" line of a plug-in that passed: "<layouts in:out,...>\t<channels of the inputs>\t<of the outputs>".
@@ -795,6 +889,7 @@ inline void HideUnchecked()
 }
 LB_SYSV inline std::int32_t Count() { HideUnchecked(); return static_cast<std::int32_t>(Installed().list.size()); }
 LB_SYSV inline std::int32_t EntryAt(std::int32_t i, Entry* out) { auto& l = Installed().list; if (i < 0 || i >= static_cast<std::int32_t>(l.size())) return -1; *out = l[i]; return 0; }
+inline const char* Known(const char* name) { static std::mutex lock; static std::set<std::string> all; std::lock_guard l(lock); return all.insert(name).first->c_str(); } // (window thread)
 LB_SYSV inline Instance* Open(std::int32_t index)
 {
 	auto& l = Installed().list;
@@ -804,6 +899,7 @@ LB_SYSV inline Instance* Open(std::int32_t index)
 	RunOnUi([&] {
 		static UINT_PTR timer = 0;
 		if (!timer) timer = SetTimer(nullptr, 0, 33, &Pump);
+		Whose() = Known(i->entry.name);
 		if (!Safely("open", [&] { ok = i->open(); })) ok = false;
 		else if (!ok) Safely("close", [&] { i->close(); });
 		if (ok) { std::lock_guard l(L().lock); L().all.push_back(i); }
@@ -821,7 +917,7 @@ LB_SYSV inline void Close(Instance* i)
 		i->release();
 	});
 }
-#define LBV3_UI(what, fallback, ...) do { if (!i || i->dead) return fallback; RunOnUi([&] { if (!Safely(what, [&] __VA_ARGS__)) i->dead = true; }); if (i->dead) return fallback; } while (0)
+#define LBV3_UI(what, fallback, ...) do { if (!i || i->dead) return fallback; RunOnUi([&] { Whose() = Known(i->entry.name); if (!Safely(what, [&] __VA_ARGS__)) i->dead = true; }); if (i->dead) return fallback; } while (0)
 LB_SYSV inline std::int32_t BusCount(Instance* i, std::int32_t type, std::int32_t dir) { std::int32_t n = 0; LBV3_UI("getBusCount", 0, { n = i->component->getBusCount(type, dir); }); return n; }
 LB_SYSV inline std::int32_t BusAt(Instance* i, std::int32_t type, std::int32_t dir, std::int32_t index, Bus* out)
 {
@@ -838,7 +934,8 @@ LB_SYSV inline std::int32_t Arrange(Instance* i, std::int32_t* in, std::int32_t 
 		std::vector<SpeakerArrangement> a; std::vector<SpeakerArrangement> b;
 		for (int k = 0; k < ins; k++) a.push_back(Speakers(in[k]));
 		for (int k = 0; k < outs; k++) b.push_back(Speakers(out[k]));
-		i->processor->setBusArrangements(a.data(), ins, b.data(), outs);
+		const tresult took = i->processor->setBusArrangements(a.data(), ins, b.data(), outs);
+		if (Trace()) { std::fprintf(stderr, "LB_VST3 %s: arrangement", i->entry.name); for (auto x : a) std::fprintf(stderr, " in %d", Channels(x)); for (auto x : b) std::fprintf(stderr, " out %d", Channels(x)); std::fprintf(stderr, " -> %d\n", static_cast<int>(took)); }
 		r = 0;
 		for (int side = 0; side < 2; side++) for (int k = 0; k < (side ? outs : ins); k++) {
 			SpeakerArrangement s = 0; std::int32_t& want = side ? out[k] : in[k];
@@ -852,16 +949,16 @@ LB_SYSV inline std::int32_t Activate(Instance* i, std::int32_t on, double rate, 
 {
 	std::int32_t r = -1;
 	LBV3_UI("setActive", -1, {
-		std::lock_guard t(i->turn); i->restart = false;
+		std::lock_guard t(i->turn); i->restart = false; i->mute = 0;
+		if (Trace()) std::fprintf(stderr, "LB_VST3 %s: %s, %.0f Hz, %d frames, offline %d, was %s\n", i->entry.name, on ? "on" : "off", rate, frames, offline, i->active ? "on" : "off");
 		if (!on) { if (i->processing) i->processor->setProcessing(0); if (i->active) i->component->setActive(0); i->processing = i->active = false; r = 0; return; }
 		if (i->active) { i->processor->setProcessing(0); i->component->setActive(0); }
-		ProcessSetup s{offline ? 2 : 0, 0, frames, rate};
-		i->rate = rate; i->maxFrames = frames;
-		if (i->processor->setupProcessing(s) != kOk) return;
-		if (i->component->setActive(1) != kOk) return;
-		i->active = true;
-		i->processor->setProcessing(1); // (many answer kNotImplemented)
+		i->rate = rate; i->maxFrames = frames; i->why.clear();
+		const bool good = i->start(offline ? 2 : 0, rate, frames);
+		if (!i->why.empty()) std::fprintf(stderr, "LB_VST3 %s at %.0f Hz: %s%s\n", i->entry.name, rate, i->why.c_str(), good ? ", and works" : "");
+		if (!good) { i->processing = false; return; }
 		i->processing = true;
+		if (Trace()) std::fprintf(stderr, "LB_VST3 %s: latency %u frames, tail %u\n", i->entry.name, i->processor->getLatencySamples(), i->processor->getTailSamples());
 		r = 0;
 	});
 	return r;
@@ -883,7 +980,11 @@ inline void Note1(Instance* i, const MidiEvent& m)
 	else if (kind == 0xD0) controller(kAfterTouch, m.data1 / 127.0);
 	else if (kind == 0xE0) controller(kPitchBend, (m.data1 | m.data2 << 7) / 16383.0);
 }
-LB_SYSV inline std::int32_t Run(Instance* i, Process* p)
+// out: what a MIDI effect plays, for the same turn, in the order of time; what it has no use for (wheels, controllers, pressure) goes through it.
+inline std::int32_t RunWith(Instance* i, Process* p, MidiEvent* out, std::int32_t room, std::int32_t* made);
+LB_SYSV inline std::int32_t Run(Instance* i, Process* p) { return RunWith(i, p, nullptr, 0, nullptr); }
+LB_SYSV inline std::int32_t RunMidi(Instance* i, Process* p, MidiEvent* out, std::int32_t room, std::int32_t* made) { *made = 0; return RunWith(i, p, out, room, made); }
+inline std::int32_t RunWith(Instance* i, Process* p, MidiEvent* out, std::int32_t room, std::int32_t* made)
 {
 	if (!i || i->dead) return -1;
 	std::unique_lock turn(i->turn, std::try_to_lock);
@@ -894,6 +995,11 @@ LB_SYSV inline std::int32_t Run(Instance* i, Process* p)
 	if (i->hasPending) if (std::unique_lock l(i->pendingLock, std::try_to_lock); l) { std::size_t n = 0; while (n < i->pending.size() && i->inChanges.add(i->pending[n].id, 0, i->pending[n].value)) ++n; i->pending.erase(i->pending.begin(), i->pending.begin() + n); i->hasPending = !i->pending.empty(); }
 	for (int k = 0; k < p->change_count; k++) i->inChanges.add(p->changes[k].id, p->changes[k].offset, p->changes[k].value);
 	for (int k = 0; k < p->midi_count; k++) Note1(i, p->midi[k]);
+	auto give = [&](int32 offset, int status, int a, int b) { if (*made < room) out[(*made)++] = {std::clamp(offset, 0, (std::max)(0, p->frames - 1)), static_cast<std::uint8_t>(status), static_cast<std::uint8_t>(a & 127), static_cast<std::uint8_t>(b & 127), 0}; };
+	if (out) for (int k = 0; k < p->midi_count; k++) {
+		const MidiEvent& m = p->midi[k]; const int kind = m.status & 0xF0, which = kind == 0xB0 ? m.data1 & 127 : kind == 0xD0 ? kAfterTouch : kind == 0xE0 ? kPitchBend : -1;
+		if (kind == 0xC0 || (which >= 0 && (i->midiParams.empty() || i->midiParams[(m.status & 15) * kControllerCount + which] == ~0u))) give(m.offset, m.status, m.data1, m.data2);
+	}
 	i->inBusses.resize(p->in_busses); i->outBusses.resize(p->out_busses);
 	float **at = p->in;
 	for (int k = 0; k < p->in_busses; k++) { i->inBusses[k] = {p->in_channels[k], 0, at}; at += p->in_channels[k]; }
@@ -908,13 +1014,18 @@ LB_SYSV inline std::int32_t Run(Instance* i, Process* p)
 		c.cycleStartMusic = t->cycle_start; c.cycleEndMusic = t->cycle_end; c.tempo = t->tempo; c.timeSigNumerator = t->numerator; c.timeSigDenominator = t->denominator;
 	}
 	ProcessData d{}; d.processMode = p->offline ? 2 : 0; d.numSamples = p->frames; d.numInputs = p->in_busses; d.numOutputs = p->out_busses;
-	d.inputs = i->inBusses.data(); d.outputs = i->outBusses.data(); d.inputParameterChanges = &i->inChanges; d.outputParameterChanges = &i->outChanges;
+	d.inputs = p->in_busses ? i->inBusses.data() : nullptr; d.outputs = p->out_busses ? i->outBusses.data() : nullptr; d.inputParameterChanges = &i->inChanges; d.outputParameterChanges = &i->outChanges;
 	d.inputEvents = &i->inEvents; d.outputEvents = &i->outEvents; d.processContext = &c;
 	tresult r = kInternalError;
 	const unsigned csr = _mm_getcsr(); // (plug-ins switch denormals off and forget it)
 	if (!Safely("process", [&] { r = i->processor->process(d); })) i->dead = true;
 	_mm_setcsr(csr);
-	if (r != kOk) return -1;
+	if (r != kOk) { if (!i->mute++) std::fprintf(stderr, "LB_VST3 %s: process answers %d\n", i->entry.name, static_cast<int>(r)); return -1; }
+	if (!i->entry.instrument && i->mute >= 0 && p->in_busses && p->out_busses && p->in_channels[0] && p->out_channels[0]) { // sound goes in and only zeros come out, for two seconds: said once
+		float loud = 0; for (int f = 0; f < p->frames; f += 8) loud = (std::max)(loud, std::fabs(p->in[0][f]));
+		bool zero = loud > 0.003f; for (int c = 0; zero && c < p->out_channels[0]; c++) for (int f = 0; f < p->frames; f++) if (p->out[c][f] != 0) { zero = false; break; }
+		if (loud > 0.003f) { if (!zero) i->mute = 0; else if ((i->mute += p->frames) > 2 * i->rate) { std::fprintf(stderr, "LB_VST3 %s: only silence comes out (input up to %.3f, %d of %d frames, %.0f Hz, busses %d/%d, silence flags %llx)\n", i->entry.name, loud, p->frames, i->maxFrames, i->rate, p->in_busses, p->out_busses, static_cast<unsigned long long>(i->outBusses[0].silenceFlags)); i->mute = -1; } }
+	}
 	p->out_silence = 0;
 	for (int k = 0; k < p->out_busses && k < 64; k++) {
 		const std::uint64_t all = p->out_channels[k] >= 64 ? ~0ull : (1ull << p->out_channels[k]) - 1;
@@ -926,8 +1037,13 @@ LB_SYSV inline std::int32_t Run(Instance* i, Process* p)
 		int status = -1, a = 0, b = 0;
 		if (e.type == kNoteOn) { status = 0x90 | (e.noteOn.channel & 15); a = e.noteOn.pitch & 127; b = (std::max)(1, static_cast<int>(e.noteOn.velocity * 127 + 0.5f)); }
 		else if (e.type == kNoteOff) { status = 0x80 | (e.noteOff.channel & 15); a = e.noteOff.pitch & 127; b = static_cast<int>(e.noteOff.velocity * 127 + 0.5f); }
-		if (status >= 0) i->note(kNoteMidi, static_cast<ParamID>(status | a << 8 | (b & 127) << 16), 0, e.sampleOffset);
+		else if (e.type == kPolyPressure) { status = 0xA0 | (e.polyPressure.channel & 15); a = e.polyPressure.pitch & 127; b = static_cast<int>(e.polyPressure.pressure * 127 + 0.5f); }
+		else if (e.type == kMidiOut) { const int n = e.midiOut.controlNumber, c = e.midiOut.channel & 15, x = e.midiOut.value & 127, y = e.midiOut.value2 & 127; // 128 pressure, 129 wheel, 130 program, 131 pressure of a key
+			if (n < 128) { status = 0xB0 | c; a = n; b = x; } else if (n == 128) { status = 0xD0 | c; a = x; } else if (n == 129) { status = 0xE0 | c; a = x; b = y; } else if (n == 130) { status = 0xC0 | c; a = x; } else if (n == 131) { status = 0xA0 | c; a = x; b = y; } }
+		if (out) { if (status >= 0) give(e.sampleOffset, status, a, b); }
+		else if (status >= 0) i->note(kNoteMidi, static_cast<ParamID>(status | a << 8 | (b & 127) << 16), 0, e.sampleOffset);
 	}
+	if (out) std::stable_sort(out, out + *made, [](const MidiEvent& a, const MidiEvent& b) { return a.offset < b.offset; });
 	return 0;
 }
 
@@ -1011,6 +1127,16 @@ inline LRESULT CALLBACK FrameProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 	return DefWindowProcW(h, msg, wp, lp);
 }
 inline HWND (*&ParentWindow())(std::uint64_t, int*) { static HWND (*f)(std::uint64_t, int*) = nullptr; return f; } // the window of a guest handle and the first row of its content
+// Windows does not enlarge what OpenGL draws in a process that knows high resolutions (the driver goes by the process, whatever the
+// window and the thread say): such an editor (seen with one) was seen at its own size in a corner of a frame that was larger. It is shown at its
+// own size, without enlargement. Which plug-ins these are is known once their window exists. Window thread only.
+inline bool DrawsWithGl(HWND frame)
+{
+	bool found = false;
+	EnumChildWindows(frame, [](HWND h, LPARAM p) -> BOOL { if (HDC dc = GetDC(h)) { if (GetPixelFormat(dc) != 0) *reinterpret_cast<bool*>(p) = true; ReleaseDC(h, dc); } return *reinterpret_cast<bool*>(p) ? FALSE : TRUE; }, reinterpret_cast<LPARAM>(&found));
+	return found;
+}
+inline std::set<std::string>& DrawnWithGl() { static std::set<std::string> s; return s; }
 // The editor's object is made (or the one waiting is used); it has no window yet.
 inline bool MakeView(Instance* i, double scale, ViewRect& s)
 {
@@ -1022,7 +1148,7 @@ inline bool MakeView(Instance* i, double scale, ViewRect& s)
 	}
 	Ref<IPlugViewContentScaleSupport> scaled; const bool can = scaled.from(i->view.p);
 	if (can) scaled->setContentScaleFactor(static_cast<float>(scale));
-	i->enlarged = can || scale <= 1.001 ? 0 : scale;
+	i->enlarged = can || scale <= 1.001 || DrawnWithGl().count(i->entry.cid) ? 0 : scale;
 	if (i->view->getSize(&s) != kOk || s.right <= s.left || s.bottom <= s.top) s = {0, 0, 400, 300};
 	return true;
 }
@@ -1044,24 +1170,31 @@ LB_SYSV inline std::int32_t EditorOpen(Instance* i, std::uint64_t window, std::i
 		(void)cls;
 		ViewRect s{}; if (!MakeView(i, scale, s)) { r = 1; return; }
 		i->view->setFrame(static_cast<IPlugFrame*>(i));
-		{
+		for (;;) {
 			Dpi d(i->enlarged > 0 ? DPI_AWARENESS_CONTEXT_UNAWARE : DpiPixels()); // (the windows the view makes get what the thread has)
 			i->frame = CreateWindowExW(0, L"LogicBridgePlugIn", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, s.right - s.left, s.bottom - s.top, parent, nullptr, GetModuleHandleW(nullptr), i);
 			if (!i->frame) { i->closeEditor(); return; }
 			{ Dpi p(DpiPixels()); SetWindowPos(i->frame, nullptr, x, y + top, i->pixels(s.right - s.left), i->pixels(s.bottom - s.top), SWP_NOZORDER | SWP_NOACTIVATE); }
 			if (i->view->attached(i->frame, "HWND") != kOk) { i->closeEditor(); return; }
 			if (i->view->getSize(&s) != kOk || s.right <= s.left || s.bottom <= s.top) s = {0, 0, 400, 300};
+			if (i->enlarged <= 0 || !DrawsWithGl(i->frame)) break;
+			DrawnWithGl().insert(i->entry.cid); i->closeEditor(); // once more, not enlarged
+			Dpi p(DpiPixels());
+			if (!MakeView(i, scale, s)) { r = 1; return; }
+			i->view->setFrame(static_cast<IPlugFrame*>(i));
 		}
 		Dpi d(DpiPixels());
 		SetWindowPos(i->frame, nullptr, 0, 0, i->pixels(s.right - s.left), i->pixels(s.bottom - s.top), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-		if (Trace()) std::fprintf(stderr, "LB_VST3 editor %ldx%ld%s\n", s.right - s.left, s.bottom - s.top, i->enlarged > 0 ? ", enlarged by Windows" : "");
+		if (Trace()) std::fprintf(stderr, "LB_VST3 editor %ldx%ld%s\n", s.right - s.left, s.bottom - s.top, i->enlarged > 0 ? ", enlarged by Windows" : DrawnWithGl().count(i->entry.cid) ? ", OpenGL, at its own size" : "");
 		ShowWindow(i->frame, SW_SHOWNA);
 		RECT now; GetClientRect(i->frame, &now); *width = now.right; *height = now.bottom; *resizable = i->view->canResize() == kOk;
 		r = 0;
 	});
 	return r;
 }
-LB_SYSV inline void EditorClose(Instance* i) { if (i && i->dead) RunOnUi([&] { if (i->frame) ShowWindow(i->frame, SW_HIDE); }); LBV3_UI("the editor's end", , { i->closeEditor(); }); }
+LB_SYSV inline void EditorClose(Instance* i) { if (i && i->dead) RunOnUi([&] { if (i->frame) ShowWindow(i->frame, SW_HIDE); }); LBV3_UI("the editor's end", , {
+	if (i->frame && i->enlarged > 0 && DrawsWithGl(i->frame)) DrawnWithGl().insert(i->entry.cid); // (began with OpenGL only once it was seen: right from the next time)
+	i->closeEditor(); }); }
 // A new place, or (with a size) a new size: the plug-in may correct it.
 LB_SYSV inline std::int32_t EditorPlace(Instance* i, std::uint64_t window, std::int32_t x, std::int32_t y, std::int32_t* width, std::int32_t* height, std::int32_t visible)
 {
@@ -1094,7 +1227,7 @@ inline std::uintptr_t Resolve(const char* name)
 #define LB_E(sym, fn) {sym, reinterpret_cast<std::uintptr_t>(&fn)}
 	static const Item items[] = {
 		LB_E("lbv3_count", Count), LB_E("lbv3_entry", EntryAt), LB_E("lbv3_validate", Validate), LB_E("lbv3_about", About), LB_E("lbv3_restart", Restart), LB_E("lbv3_open", Open), LB_E("lbv3_close", Close), LB_E("lbv3_bus_count", BusCount), LB_E("lbv3_bus", BusAt),
-		LB_E("lbv3_arrange", Arrange), LB_E("lbv3_activate_bus", ActivateBus), LB_E("lbv3_activate", Activate), LB_E("lbv3_latency", Latency), LB_E("lbv3_tail", Tail), LB_E("lbv3_process", Run),
+		LB_E("lbv3_arrange", Arrange), LB_E("lbv3_activate_bus", ActivateBus), LB_E("lbv3_activate", Activate), LB_E("lbv3_latency", Latency), LB_E("lbv3_tail", Tail), LB_E("lbv3_process", Run), LB_E("lbv3_process_midi", RunMidi),
 		LB_E("lbv3_param_count", ParamCount), LB_E("lbv3_param", ParamAt), LB_E("lbv3_params_again", ParamsAgain), LB_E("lbv3_param_get", ParamGet), LB_E("lbv3_param_text", ParamText),
 		LB_E("lbv3_param_parse", ParamParse), LB_E("lbv3_param_set", ParamSet), LB_E("lbv3_state_get", StateGet), LB_E("lbv3_state_set", StateSet), LB_E("lbv3_free", Free),
 		LB_E("lbv3_next_note", NextNote), LB_E("lbv3_editor_size", EditorSize), LB_E("lbv3_editor_open", EditorOpen), LB_E("lbv3_editor_close", EditorClose), LB_E("lbv3_editor_place", EditorPlace),

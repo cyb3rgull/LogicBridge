@@ -2,6 +2,24 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.578 (R578) · 29 December 2026
+
+Thanks to the first tester for a careful report.
+
+**New**
+- **LogicBridge Manager:** a second program with its own icon. It installs macOS Audio Units from `.dmg`, `.pkg`, `.zip` and `.component` and tests each one, records a log for bug reports (without names and paths), and holds the settings.
+- **macOS plug-ins:** Audio Units with an Intel part run in Logic, with their windows and saved settings.
+- **MIDI:** the MIDI devices of Windows appear in Logic, also when they are plugged in later.
+- Logic's notifications appear as notifications of Windows.
+
+**Fixed**
+- Live Loops no longer stall or crash after a while.
+- The Mastering Assistant no longer falls silent with *Excite* and the character *Clean*, and no longer ends the program when the character changes.
+- Sound packs go on where a download broke off. A cancelled download no longer ends Logic, and packs that were interrupted can be loaded again.
+- The display in the control bar grows with its content and is no longer cut off.
+- Fewer Windows plug-ins are turned away: what counts is whether a plug-in works. The reason for a refusal is shown.
+- Pop-up menus open at the right height, and the mixer no longer slides sideways at scales such as 135 % after a new instrument.
+
 ## 0.577 (R577) · 29 December 2026
 
 Every part of the interface was looked at again, this time at scales between 100 % and 250 % and not only at the round ones.

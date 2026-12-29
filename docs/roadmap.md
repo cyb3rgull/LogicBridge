@@ -6,13 +6,13 @@
 
 - [ ] Test with an unmodified App Store copy of Logic Pro 13.0: installation, start, signature check
 - [ ] Measure installation times for a disk image and for a folder
-- [ ] Run on a second computer with another graphics card
+- [x] Run on a second computer with another graphics card (first test report, December 2026)
 - [ ] Work on a whole song from start to end without a restart
 
 ## Known gaps
 
 - [ ] Neural characters of the Mastering Assistant
-- [ ] MIDI keyboards and controllers are untested
+- [ ] MIDI keyboards and controllers are tested with simulated devices only
 - [ ] Dragging regions from Logic to Explorer
 - [ ] Names of sound packs are English at the very first start
 - [ ] *Go to Position* shows a default time that differs from a Mac

@@ -1028,10 +1028,37 @@ inline void DumpFault(const CONTEXT& c, const std::vector<FaultRange>& ranges)
 		char t[32]; std::snprintf(t, sizeof t, "LB_ASYNC_FRAME[%d]", i); words(t, at, 20); if (up == at) break; at = up & ~1ull;
 	}
 }
+// R579: a read behind a heap block that is in use, where Windows has not committed the heap's next page yet; Darwin's zones are mapped as a whole.
+inline bool ReadBehindBlock(const EXCEPTION_RECORD& r)
+{
+	static_assert(kLargeBlock == 128 * 1024); constexpr std::uintptr_t reach = 16 * 1024, page = 4096;
+	if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r.NumberParameters < 2 || r.ExceptionInformation[0] != 0) return false;
+	const std::uintptr_t at = r.ExceptionInformation[1] & ~(page - 1); if (at < 0x1000000 || at >> 47) return false;
+	static const bool off = std::getenv("LB_NO_READ_BEHIND") != nullptr; if (off) return false;
+	MEMORY_BASIC_INFORMATION here{};
+	if (!VirtualQuery(reinterpret_cast<void*>(at), &here, sizeof here)) return false;
+	if (std::getenv("LB_TRACE_READ_BEHIND")) { char t[200]; const int k = std::snprintf(t, sizeof t, "LB_READ_BEHIND? %llx state=%lx protect=%lx type=%lx base=%p allocation=%p size=%zx\n", static_cast<unsigned long long>(r.ExceptionInformation[1]), here.State, here.Protect, here.Type, here.BaseAddress, here.AllocationBase, here.RegionSize); DWORD w = 0; WriteFile(GetStdHandle(STD_ERROR_HANDLE), t, static_cast<DWORD>(k), &w, nullptr); }
+	if (here.State == MEM_COMMIT && here.Protect != PAGE_NOACCESS) return (here.Protect & (PAGE_READONLY | PAGE_READWRITE)) != 0 && (here.Protect & PAGE_GUARD) == 0; // (another thread was first)
+	bool behind = lb_small::owns(reinterpret_cast<void*>(at)) && lb_small::owns(reinterpret_cast<void*>(at - reach)); // (its spans are in use from the front)
+	for (std::uintptr_t b = at - 16; !behind && b >= at - reach - kLargeBlock; b -= 16) if (IsTracked(reinterpret_cast<void*>(b))) { // the nearest block's memory has to reach near here
+		MEMORY_BASIC_INFORMATION block{}; if (!VirtualQuery(reinterpret_cast<void*>(b), &block, sizeof block) || block.State != MEM_COMMIT) break;
+		behind = reinterpret_cast<std::uintptr_t>(block.BaseAddress) + block.RegionSize >= at - reach; break;
+	}
+	if (!behind) return false;
+	DWORD was = 0; if (here.State == MEM_COMMIT) { if (!VirtualProtect(reinterpret_cast<void*>(at), page, PAGE_READONLY, &was)) return false; } // (the page Windows puts behind a part of its heap)
+	else if (here.State == MEM_RESERVE) { if (!VirtualAlloc(reinterpret_cast<void*>(at), page, MEM_COMMIT, PAGE_READONLY)) return false; }
+	else if (!VirtualAlloc(reinterpret_cast<void*>(at & ~std::uintptr_t{0xFFFF}), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY)) { // (the rest of 64 KB behind the heap's own end belongs to nobody and cannot be had)
+		const char t[] = "LB_READ_BEHIND the heap's end\n"; DWORD w = 0; WriteFile(GetStdHandle(STD_ERROR_HANDLE), t, sizeof t - 1, &w, nullptr); return false;
+	}
+	static std::atomic<int> told{0}; const int n = told.fetch_add(1);
+	if (n < 4) { char t[96]; const int k = std::snprintf(t, sizeof t, "LB_READ_BEHIND a heap block at %llx\n", static_cast<unsigned long long>(r.ExceptionInformation[1])); DWORD w = 0; WriteFile(GetStdHandle(STD_ERROR_HANDLE), t, static_cast<DWORD>(k), &w, nullptr); }
+	return true;
+}
 // Before the runner's handler writes its report and ends the program. (Only code of the guest; at most four reports.)
 inline LONG CALLBACK SeeFault(EXCEPTION_POINTERS* e)
 {
 	static std::atomic<int> left{4}; static thread_local bool inside = false; const auto code = e->ExceptionRecord->ExceptionCode;
+	if (ReadBehindBlock(*e->ExceptionRecord)) return EXCEPTION_CONTINUE_EXECUTION;
 	if ((code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION) || inside) return EXCEPTION_CONTINUE_SEARCH;
 	inside = true; const auto ranges = FaultRanges(); const std::uint64_t pc = e->ContextRecord->Rip;
 	for (const auto& r : ranges) if (pc >= r.begin && pc < r.end) { if (left.fetch_sub(1) > 0) DumpFault(*e->ContextRecord, ranges); break; }

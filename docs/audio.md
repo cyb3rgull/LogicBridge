@@ -39,7 +39,17 @@ They are part of Logic Pro and run as they are, with their original windows. Log
 
 The binary interfaces of VST 3 and ASIO are described in this project's own header files. No code from Steinberg's SDKs is included.
 
-Not supported: VST 2, 32-bit plug-ins and Audio Units for macOS from other makers.
+Not supported: VST 2 and 32-bit plug-ins.
+
+## Audio Units for macOS
+
+Audio Units (version 2) that contain code for Intel processors run as they are.
+
+1. Drop the `.dmg`, `.pkg`, `.zip` or `.component` into the LogicBridge Manager. It reads the package itself; scripts inside a package are not run.
+2. Each Audio Unit is tested in a process of its own: load, open, process sound, save its state, open its window. Only those that pass are offered to Logic.
+3. Logic lists them like on a Mac, with their own windows. Projects keep their settings.
+
+So far this has been tried with few plug-ins, among them Dexed. Not supported: Audio Units only for Apple processors, and plug-ins with copy protection such as iLok.
 
 ## Machine learning
 
@@ -53,4 +63,4 @@ The models come from your copy of Logic Pro. None are part of LogicBridge.
 
 ## MIDI
 
-CoreMIDI is mapped to the MIDI devices of Windows. **It has not been tested with a real keyboard or controller yet**, because the author has none. Musical Typing with the computer keyboard works, with the layout of a German or English keyboard.
+CoreMIDI is mapped to the MIDI devices of Windows. Devices may be plugged in and out while Logic runs. **It has not been tested with a real keyboard or controller yet**, only with simulated ones, because the author has none. Musical Typing with the computer keyboard works, with the layout of a German or English keyboard.

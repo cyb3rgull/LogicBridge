@@ -30,7 +30,7 @@ Untested. Windows 11 on x86-64 is the target. The Stem Splitter needs AVX2 on th
 64-bit VST 3 plug-ins, yes, with the usual exceptions of single plug-ins. VST 2 and 32-bit plug-ins do not. See [Audio and plug-ins](audio.md).
 
 ### Can I exchange projects with a Mac?
-The projects are written by Logic Pro itself, so the format is the same. Audio Units of other makers are missing on Windows, and VST 3 plug-ins are not found on the Mac.
+The projects are written by Logic Pro itself, so the format is the same. Audio Units with an Intel part can be installed with the LogicBridge Manager. The others are missing on Windows, and VST 3 plug-ins are not found on the Mac.
 
 ### Can I use an audio interface with ASIO?
 Yes. ASIO drivers appear in Logic's own list of devices. Only a few have been tried.

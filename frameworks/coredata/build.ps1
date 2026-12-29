@@ -1,7 +1,7 @@
 param([string]$Out)
 # CoreData.<Out>: the objects of the build that made the released file (R535's in-memory store and extra), with the index for fetches by equality.
 $ErrorActionPreference='Continue'
-$Work="$env:LOGICBRIDGE\work"; $d="$Work\r567\coredata"
+$Work="$env:LOGICBRIDGE\work"; $d="$Work\r573\coredata"
 $stage="$Work\coredata-build-96c581228061437c99b93de90e9e8f81"; $src="$stage/src/darling-cocotron/CoreData"; $sdk="$Work/LBMacSDK"; $prefix="$Work\r525-manual\prefix-objc4"
 $env:ZIG_GLOBAL_CACHE_DIR="$d\zig-global"; $env:ZIG_LOCAL_CACHE_DIR="$d\zig-local"; $env:PYTHONUTF8="1"; Set-Location $d
 foreach($n in 'NSManagedObjectContext','NSManagedObject','NSManagedObjectMutableSet','NSEntityDescription','NSSQLitePersistentStore','NSSQLitePersistentStore+Apple'){

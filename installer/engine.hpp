@@ -203,15 +203,15 @@ inline void listedLinks(Source& s, const wstring& app, const Written& w) {
 	const wstring mark = L"_CodeSignature\\CodeResources"; std::set<wstring> there; for (auto& e : s.entries) there.insert(lower(e.to));
 	for (auto& [name, sum] : w.sums) if (name.ends_with(mark)) for (auto& l : listed(slurp(app + L"\\" + name))) if (!l.link.empty()) { Entry e; e.to = name.substr(0, name.size() - mark.size()) + storedPath(l.name); e.link = true; e.target = l.link; if (there.insert(lower(e.to)).second) s.entries.push_back(e); }
 }
-inline void makeLinks(const Source& s, const wstring& now, const wstring& later, Written& out) {
+inline void makeLinks(const Source& s, const wstring& now, const wstring& later, Written& out, bool lax = false) {
 	std::map<wstring, string> links; for (auto& e : s.entries) if (e.link) links[lower(e.to)] = e.target;
 	auto resolve = [&](const wstring& at, const string& target) { // the real place, below the app
 		wstring where = at.substr(0, at.find_last_of(L'\\') == wstring::npos ? 0 : at.find_last_of(L'\\')); wstring rest = wide(target); int turns = 0; if (rest.empty() || rest[0] == L'/') throw Failure{Fault::Damaged, at};
 		while (!rest.empty()) { const size_t e = std::min(rest.find(L'/'), rest.size()); const wstring part = stored(rest.substr(0, e)); rest = e < rest.size() ? rest.substr(e + 1) : L""; if (part.empty() || part == L".") continue; if (part == L"..") { if (where.empty()) throw Failure{Fault::Damaged, at}; const size_t i = where.find_last_of(L'\\'); where = i == wstring::npos ? L"" : where.substr(0, i); continue; }
 			const wstring next = where.empty() ? part : where + L"\\" + part; if (auto l = links.find(lower(next)); l != links.end()) { if (++turns > 40) throw Failure{Fault::Damaged, at}; rest = wide(l->second) + (rest.empty() ? L"" : L"/" + rest); continue; } where = next; }
 		return where; };
-	for (auto& e : s.entries) if (e.link) { const wstring real = resolve(e.to, e.target), at = now + L"\\" + e.to; out.links[e.to] = real; const size_t up = at.find_last_of(L'\\'); makeDirs(at.substr(0, up));
-		if (isDir(now + L"\\" + real)) junction(at, later + L"\\" + real); else if (isFile(now + L"\\" + real)) { if (!CreateHardLinkW(raw(at).c_str(), raw(now + L"\\" + real).c_str(), nullptr) && !CopyFileW(raw(now + L"\\" + real).c_str(), raw(at).c_str(), TRUE)) throw Failure{Fault::Write, e.to}; } else throw Failure{Fault::Damaged, e.to}; }
+	for (auto& e : s.entries) if (e.link) try { const wstring real = resolve(e.to, e.target), at = now + L"\\" + e.to; out.links[e.to] = real; const size_t up = at.find_last_of(L'\\'); makeDirs(at.substr(0, up));
+		if (isDir(now + L"\\" + real)) junction(at, later + L"\\" + real); else if (isFile(now + L"\\" + real)) { if (!CreateHardLinkW(raw(at).c_str(), raw(now + L"\\" + real).c_str(), nullptr) && !CopyFileW(raw(now + L"\\" + real).c_str(), raw(at).c_str(), TRUE)) throw Failure{Fault::Write, e.to}; } else throw Failure{Fault::Damaged, e.to}; } catch (const Failure&) { if (!lax) throw; } // (lax: a link that leads nowhere is left out)
 }
 // Nothing missing, nothing broken: every file that the bundles list is there with the content they name.
 inline size_t compare(const wstring& app, const Written& w) {

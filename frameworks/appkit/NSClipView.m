@@ -531,8 +531,26 @@ static void markExposed(NSClipView *self, NSRect strip) {
     }
 }
 
+// At an uneven scale (135 %) a clip view is a fraction of a point wider than a document that was made as wide as it (Logic cuts its document sizes
+// to whole points). Logic then puts the document's end at the clip view's end, which is -0.04 where macOS has 0, and asks whether the origin is
+// exactly 0: the mixer slid under its legend after each new instrument. Such an origin is the document's start.
+static CGFloat startOfFittingDocument(CGFloat origin, CGFloat length, CGFloat documentMin, CGFloat documentMax) {
+    CGFloat missing = length - (documentMax - documentMin);
+    return missing > 0 && missing < 1 && fabs(documentMin - missing - origin) < 0.001 ? documentMin : origin;
+}
+static NSPoint settledOrigin(NSClipView *self, NSPoint point) {
+    NSView *document = [self documentView];
+    if (document == nil) return point;
+    NSRect frame = [document frame], bounds = [self bounds];
+    return NSMakePoint(startOfFittingDocument(point.x, NSWidth(bounds), NSMinX(frame), NSMaxX(frame)),
+                       startOfFittingDocument(point.y, NSHeight(bounds), NSMinY(frame), NSMaxY(frame)));
+}
+- (void) setBoundsOrigin: (NSPoint) origin {
+    [super setBoundsOrigin: settledOrigin(self, origin)];
+}
+
 - (void) scrollToPoint: (NSPoint) point {
-    point = [self constrainScrollPoint: point];
+    point = settledOrigin(self, [self constrainScrollPoint: point]);
     // Not need for more work and a full redislay if we don't really scroll
     if (!NSEqualPoints(point, _bounds.origin)) {
         NSRect oldBounds = _bounds;

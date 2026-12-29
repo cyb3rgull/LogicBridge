@@ -1,10 +1,12 @@
 --- a/NSToolbarItemView.m
 +++ b/NSToolbarItemView.m
-@@ -17,9 +17,11 @@
+@@ -17,9 +17,13 @@
  IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
  #import "NSToolbarItemView.h"
 +#include <stdlib.h>
++#include <math.h>
++#include <objc/runtime.h>
  #import <AppKit/NSApplication.h>
  #import <AppKit/NSAttributedString.h>
  #import <AppKit/NSColor.h>
@@ -12,7 +14,7 @@
  #import <AppKit/NSGradient.h>
  #import <AppKit/NSGraphicsContext.h>
  #import <AppKit/NSStringDrawer.h>
-@@ -46,6 +48,13 @@
+@@ -46,6 +50,13 @@
      [super initWithFrame: frame];
      [self setAutoresizesSubviews: NO];
      _toolbarItem = nil;
@@ -26,7 +28,7 @@
      return self;
  }
  
-@@ -148,59 +157,22 @@
+@@ -148,59 +159,40 @@
          [[_toolbarItem toolbar] _itemViewIntrinsicSizeDidChange: _toolbarItem];
  }
  
@@ -44,6 +46,24 @@
 -        output[i] = colors->_C0[i] + x * (colors->_C1[i] - colors->_C0[i]);
 -}
 -
++// (R578: see LBToolbarItemConstraintsChanged in NSView.m)
++static char LBConstraintsInsideChanged;
++- (void) _lbConstraintsInsideChanged {
++    objc_setAssociatedObject(self, &LBConstraintsInsideChanged, self, OBJC_ASSOCIATION_ASSIGN);
++}
++- (void) updateConstraintsForSubtreeIfNeeded {
++    [super updateConstraintsForSubtreeIfNeeded];
++    if (objc_getAssociatedObject(self, &LBConstraintsInsideChanged) == nil)
++        return;
++    objc_setAssociatedObject(self, &LBConstraintsInsideChanged, nil, OBJC_ASSOCIATION_ASSIGN);
++    NSView *view = [_toolbarItem _contentView];
++    if (view == nil || ![_toolbarItem _sizeFollowsView] || NSIsEmptyRect([self bounds]))
++        return;
++    NSSize asks = [_toolbarItem _viewSize], has = [view frame].size;
++    if (fabs(asks.width - has.width) > 0.01 || fabs(asks.height - has.height) > 0.01)
++        [[_toolbarItem toolbar] _itemViewIntrinsicSizeDidChange: _toolbarItem];
++}
++
 +// (exported by this image)
  const CGFloat kFillGrayLevel = 0.75;
  const CGFloat kEdgeGrayLevel = 0.5;
