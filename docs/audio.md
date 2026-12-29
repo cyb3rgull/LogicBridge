@@ -49,7 +49,7 @@ Audio Units (version 2) that contain code for Intel processors run as they are.
 2. Each Audio Unit is tested in a process of its own: load, open, process sound, save its state, open its window. Only those that pass are offered to Logic.
 3. Logic lists them like on a Mac, with their own windows. Projects keep their settings.
 
-So far this has been tried with few plug-ins, among them Dexed. Not supported: Audio Units only for Apple processors, and plug-ins with copy protection such as iLok.
+So far this has been tried with one plug-in from another maker, the free Dexed. Not supported: Audio Units only for Apple processors, and plug-ins with copy protection such as iLok.
 
 ## Machine learning
 

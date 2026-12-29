@@ -86,6 +86,13 @@ Nötig sind Windows 11 (64 Bit), ein x86-64-Prozessor, eine Grafikkarte mit Dire
 
 Das Setup installiert ein zweites Programm mit eigenem Symbol auf dem Desktop.
 
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/manager-en-plugins.webp" alt="LogicBridge Manager: macOS-Plug-in hineinziehen"></td>
+    <td width="50%"><img src="docs/images/manager-en-log.webp" alt="LogicBridge Manager: Fehler aufzeichnen"></td>
+  </tr>
+</table>
+
 - **Plug-ins:** `.dmg`, `.pkg`, `.zip` oder `.component` in das Fenster ziehen. Der Manager installiert die Audio Units darin, prüft jede einzelne und sagt klar, ob sie funktioniert.
 - **Protokoll:** Aufzeichnung starten, den Fehler nachstellen, den Moment mit *Strg+Alt+M* markieren. Heraus kommt eine ZIP-Datei für den Fehlerbericht. Namen, Pfade und Adressen werden vorher entfernt, und nichts wird von selbst verschickt.
 - **Einstellungen:** Sprache, Verknüpfungen, Dateityp `.logicx`, Ordner und Updates.

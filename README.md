@@ -108,6 +108,13 @@ A freshly installed Windows 11 is enough: the setup contains every part it needs
 
 The setup installs a second program with its own icon on the desktop.
 
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/manager-en-plugins.webp" alt="LogicBridge Manager: drop your macOS plug-in here"></td>
+    <td width="50%"><img src="docs/images/manager-en-log.webp" alt="LogicBridge Manager: recording a fault"></td>
+  </tr>
+</table>
+
 - **Plug-ins:** drop a `.dmg`, `.pkg`, `.zip` or `.component` into the window. The manager installs the Audio Units in it, tests each one and says plainly whether it works.
 - **Log:** record while you reproduce a fault, mark the moment with *Ctrl+Alt+M* and get one zip file for a bug report. Names, paths and addresses are removed first, and nothing is sent by itself.
 - **Settings:** language, shortcuts, the `.logicx` file type, folders and updates.
