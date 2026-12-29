@@ -281,12 +281,17 @@ static id tiffImage(id self, SEL _cmd, unsigned long index, id options) { return
 static id pngImage(id self, SEL _cmd, unsigned long index, id options) { return shelved(self, _cmd, index, options, (IMP) pngImageMade); }
 
 // ---------------------------------------------------------------- an image cut out of another one (O2ImageCreateWithImageInRect)
+extern void *LBCutVariant(void *image, CGRect r, double left, double top, size_t w, size_t h) __attribute__((visibility("hidden"))); // lb_appkit_compat.c
 static id cutImage(id image, CGRect r) {
     if (image == nil || !isfinite(r.origin.x) || !isfinite(r.origin.y) || !isfinite(r.size.width) || !isfinite(r.size.height)) return nil;
     const double width = (double) sWidth(image), height = (double) sHeight(image);
     double x0 = floor(r.origin.x), y0 = floor(r.origin.y), x1 = ceil(r.size.width + r.origin.x), y1 = ceil(r.size.height + r.origin.y);
     x0 = fmax(x0, 0); y0 = fmax(y0, 0); x1 = fmin(x1, width); y1 = fmin(y1, height);
     if (!(x1 - x0 > 0) || !(y1 - y0 > 0)) return nil;
+    if (r.origin.x != x0 || r.origin.y != y0 || r.origin.x + r.size.width != x1 || r.origin.y + r.size.height != y1) {
+        id part = (id) LBCutVariant((void *) image, r, x0, y0, (size_t) (x1 - x0), (size_t) (y1 - y0));
+        if (part != nil) return part;
+    }
     const size_t bpp = AT(size_t, image, o.bpp), wholeRow = AT(size_t, image, o.row), x = (size_t) x0, y = (size_t) y0, w = (size_t) (x1 - x0), h = (size_t) (y1 - y0);
     if ((x * bpp) & 7) return nil;
     const size_t row = (w * bpp + 7) >> 3, left = (x * bpp) >> 3, need = (h + y - 1) * wholeRow + left + row;

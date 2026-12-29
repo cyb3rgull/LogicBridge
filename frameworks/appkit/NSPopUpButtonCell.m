@@ -774,7 +774,21 @@ static void texturedPopUpTitleInsets(BOOL pullsDown, NSControlSize size, CGFloat
             // places "View:" beside the zoom pop-up of its plug-in windows by this rectangle; with the full height it stood 3 points too high.
             CGFloat line = ceil([[self attributedTitle] size].height);
             if (line > 0 && line < rect.size.height) {
-                rect.origin.y += floor((rect.size.height - line) / 2 + 0.5);
+                CGFloat height = rect.size.height, middle = floor((height - line) / 2 + 0.5);
+
+                // LogicBridge (R577): a subclass that draws its title itself, starting from this area, gets the place macOS gives: the
+                // baseline does not depend on the size of the font. The numbers are those of Logic's own copy of the rule for the
+                // usual fonts (-[MAPopUpButtonCell mapopupbuttoncell_titleRectForBounds:]); that a larger font keeps the baseline follows
+                // from the insets of Retro Synth's menus (19 points in 29 down by 4, 13 points in 23 down by 1 or 2). Centered, they
+                // stood 2 to 5 points too low. The titles drawn here stay in the middle, as in the controls of Windows.
+                NSControlSize control = [self controlSize];
+                if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSRoundedBezelStyle && control != NSMiniControlSize && [self font] != nil &&
+                    [self methodForSelector: @selector(titleRectForBounds:)] != [NSPopUpButtonCell instanceMethodForSelector: @selector(titleRectForBounds:)]) {
+                    CGFloat usual = [[NSFont systemFontOfSize: [NSFont systemFontSizeForControlSize: control]] ascender];
+                    middle = height <= 22 ? 2 : floor(height / 2 - (control == NSSmallControlSize ? 6 : 9));
+                    middle = floor(middle + usual - [[self font] ascender] + 0.5);
+                }
+                rect.origin.y += middle;
                 rect.size.height = line;
             }
             return rect;

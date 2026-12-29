@@ -8,7 +8,59 @@
  @end
  
  static CGFloat symbolTextStylePointSize(NSFontTextStyle style);
-@@ -2171,6 +2172,25 @@
+@@ -854,6 +855,8 @@
+     return self;
+ }
+ 
++static NSSize destinationScale(NSGraphicsContext *context, NSDictionary *hints);
++
+ - (CGImageRef) CGImageForProposedRect: (NSRect *) proposedDestRect
+                               context: (NSGraphicsContext *) context
+                                 hints: (NSDictionary *) hints
+@@ -861,7 +864,24 @@
+     NSSize size = (proposedDestRect != NULL) ? proposedDestRect->size : [self size];
+     if (!(size.width > 0 && size.height > 0 && isfinite(size.width) && isfinite(size.height)))
+         return NULL;
+-    size_t width = ceil(size.width), height = ceil(size.height);
++    // The rect is in the units of the destination: a CTM hint, else the context, says how many pixels a unit has there.
++    // Logic makes its playhead's texture this way; without the factor the playhead shrank with the display scale.
++    if (context != nil || [hints objectForKey: NSImageHintCTM] != nil) {
++        NSSize scale = destinationScale(context, hints);
++        if (isfinite(scale.width) && isfinite(scale.height) && scale.width > 0 && scale.height > 0) {
++            size.width *= scale.width;
++            size.height *= scale.height;
++        }
++    }
++    size_t width = ceil(size.width - 1e-6), height = ceil(size.height - 1e-6);
++    // A bitmap that was made for this very size (its maker may have cut off the part of a pixel) stays pixel for pixel.
++    for (NSImageRep *rep in NS_EXTRA(NSImage, self)->_representations) {
++        if (fabs([rep pixelsWide] - size.width) < 1 && fabs([rep pixelsHigh] - size.height) < 1) {
++            width = [rep pixelsWide];
++            height = [rep pixelsHigh];
++            break;
++        }
++    }
+ 
+     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+     // An explicit byte order: Onyx2D stores the default order as ABGR, unlike Apple's RGBA.
+@@ -1438,6 +1458,16 @@
+     if (vector != nil)
+         return vector;
+     return largest;
++}
++
++// The factor from points to pixels, never a rounding error too small: 30 / 22 * 22 is 29.999999999999996. A drawing handler that makes a bitmap of
++// its own with the factor of the context (Logic's M, S and R buttons) cut this down to 29 rows; the button lost its last row, and the seams between
++// its three parts were no longer taken for seams.
++static CGFloat wholeScale(CGFloat pixels, CGFloat points) {
++    CGFloat scale = pixels / points;
++    for (int i = 0; i < 4 && scale * points < pixels; i++)
++        scale *= 1 + 2.220446049250313e-16;
++    return scale;
+ }
+ 
+ // The scale of a representation: its pixels per point of the image.
+@@ -2171,6 +2201,25 @@
  }
  
  // The image drawn as one piece, stretched to fill the rectangle.
@@ -34,7 +86,7 @@
  - (void) _drawPlainInRect: (NSRect) rect
                   fromRect: (NSRect) source
                  operation: (NSCompositingOperation) operation
-@@ -2225,7 +2245,7 @@
+@@ -2225,7 +2274,7 @@
                                        fullRect.size.width * sx, fullRect.size.height * sy);
              context = NSCurrentGraphicsPort();
              CGContextSaveGState(context);
@@ -43,10 +95,23 @@
              CGContextSetAlpha(context, fraction);
              [[NSGraphicsContext currentContext] setCompositingOperation: operation];
              [self drawRepresentation: any inRect: whole];
-@@ -2565,6 +2585,28 @@
+@@ -2270,8 +2319,8 @@
+                     // Retention policy must not reduce rendering resolution.
+                     // Oversized rasters are transient, not logical-size fallbacks.
+                     cachedSize = NSMakeSize(width, height);
+-                    cacheScaleX = width / logicalCacheSize.width;
+-                    cacheScaleY = height / logicalCacheSize.height;
++                    cacheScaleX = wholeScale(width, logicalCacheSize.width);
++                    cacheScaleY = wholeScale(height, logicalCacheSize.height);
+                     if (width * height <= 16 * 1024 * 1024 / 4 &&
+                         NS_EXTRA(NSImage, self)->_cacheMode != NSImageCacheNever &&
+                         [NSGraphicsContext currentContext] != nil) {
+@@ -2563,6 +2612,28 @@
+     description = [description copy];
+     [NS_EXTRA(NSImage, self)->_accessibilityDescription release];
      NS_EXTRA(NSImage, self)->_accessibilityDescription = description;
- }
- 
++}
++
 +// LogicBridge (R562): a configuration with colours gives an image in those colours, whoever draws it. (They were kept and not drawn: the locks of
 +// Logic's Project Audio were black on dark.) R574: of the application's own symbols too (the buttons of Logic's control bar turned black at the first
 +// change of their state).
@@ -67,12 +132,10 @@
 +    }
 +#endif
 +    return shape;
-+}
-+
+ }
+ 
  // Darling does not ship SF Symbols artwork (it is Apple's proprietary asset
- // catalog). A few symbols that apps commonly use have simple drawings of our
- // own (NSImageSymbolGlyphs.m), sized like a symbol at the configured point
-@@ -2632,6 +2674,7 @@
+@@ -2632,6 +2703,7 @@
      [image unlockFocus];
  #endif /* __BLOCKS__ */
      [image setTemplate: YES];
@@ -80,7 +143,7 @@
      [image setAccessibilityDescription: description];
      NS_EXTRA(NSImage, image)->_symbolConfiguration = [configuration retain];
      NS_EXTRA(NSImage, image)->_symbolName = [glyph copy];
-@@ -2709,6 +2752,14 @@
+@@ -2709,6 +2781,14 @@
      // configuration of any other kind does not change its size.
      // Test: tests/appkit-nsimage-symbol-name-catalog-actool.m
      NSAssetCatalog *source = NS_EXTRA(NSImage, self)->_catalogSymbolSource;
@@ -95,7 +158,7 @@
      if (source != nil) {
          CGFloat pointSize = [configuration _requestedPointSize];
          if (pointSize <= 0 && [configuration _requestedTextStyle] != nil)
-@@ -2718,6 +2769,11 @@
+@@ -2718,6 +2798,11 @@
                                             weight: [configuration _requestedWeight]
                                              scale: [configuration _requestedScale]];
          if (image != nil) {
@@ -107,7 +170,7 @@
              [NS_EXTRA(NSImage, image)->_symbolConfiguration release];
              NS_EXTRA(NSImage, image)->_symbolConfiguration =
                      [(configuration != nil ? configuration : [NSImageSymbolConfiguration configurationWithScale: 0]) retain];
-@@ -2799,9 +2855,18 @@
+@@ -2799,9 +2884,18 @@
  
  + (instancetype) configurationWithHierarchicalColor: (NSColor *) color {
      NSImageSymbolConfiguration *result = [[[self alloc] init] autorelease];

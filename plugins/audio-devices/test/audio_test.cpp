@@ -49,6 +49,7 @@ int wmain(int count, wchar_t** arguments)
 			if (++reopened > 5 || (stream = StreamOpenDevice(0, out.c_str(), rate, channels, frames, &hr)) == 0) break;
 			if (in != "-") input = InputOpen(in.c_str(), rate, frames, &hr); valid = false; base = written; continue;
 		}
+		if (in != "-" && input == 0 && k % static_cast<std::uint64_t>(rate / frames) == 0) { const double from = static_cast<double>(NowNs()); input = InputOpen(in.c_str(), rate, frames, &hr); std::printf("second %.0f: input again %08x in %.1f ms\n", k * frames / rate, static_cast<unsigned>(hr), (NowNs() - from) / 1e6); }
 		const double now = static_cast<double>(NowNs()); double played = 0; std::uint64_t at = 0;
 		if (before != 0) gaps.push_back(now - before); before = now;
 		if (StreamClock(stream, &played, &at) == 0 && at != 0 && played > 0) {
@@ -68,7 +69,7 @@ int wmain(int count, wchar_t** arguments)
 				}
 			} else if (r == 1) ++silent; else { std::printf("cycle %llu: input %08x\n", static_cast<unsigned long long>(k), static_cast<unsigned>(r)); InputClose(input); input = InputOpen(in.c_str(), rate, frames, &hr); }
 		}
-		for (std::uint32_t i = 0; i < frames; ++i) for (std::uint32_t c = 0; c < channels; ++c) buffer[i * channels + c] = in == "-" ? 0.0f : tones ? static_cast<float>(Tones(static_cast<double>(written + i), rate)) : Noise(written + i, c);
+		for (std::uint32_t i = 0; i < frames; ++i) for (std::uint32_t c = 0; c < channels; ++c) buffer[i * channels + c] = in == "-" || std::getenv("LB_TEST_ZERO") != nullptr ? 0.0f : tones ? static_cast<float>(Tones(static_cast<double>(written + i), rate)) : Noise(written + i, c);
 		if (load > 0) Burn(frames * nsPerFrame * load);
 		if (spike > 0 && k % 400 == 399) Burn(frames * nsPerFrame * spike);
 		RenderEnd(stream, frames, 0); written += frames; ++k;

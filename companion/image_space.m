@@ -218,6 +218,74 @@ static uint32_t *LBFine(id surface, SEL cmd, id image, size_t w, size_t h, doubl
     *x = ax.at; *y = ay.at; *wide = ax.count; *high = ay.count;
     return made;
 }
+// ---- a large image enlarged without interpolation (R577) ----
+// Older plug-ins (Multipressor) draw their whole window into an image in points and that one on the screen. At 200 % each pixel becomes four; at 135 % the nearest one
+// made some rows and columns twice as wide as the others, and the letters fell apart. Here every pixel gets the same width, and one of the screen that lies on the border of
+// two is mixed from both. Only the part within the clip is made, and nothing is kept: such an image changes with every movement of a meter. LB_NO_FINE_IMAGES=1: as before.
+typedef struct { uint32_t first, second; } Pair; // the pixel of the image, and how much of the next one (0..256)
+static Pair *pairs(double from, double to, size_t size, BOOL mirrored, long low, long high) {
+    Pair *all = malloc((size_t) (high - low) * sizeof *all);
+    const double unit = size / (to - from);
+    for (long i = low; all && i < high; i++) {
+        const double s0 = fmin(fmax((i - from) * unit, 0), size), s1 = fmin(fmax((i + 1 - from) * unit, 0), size);
+        uint32_t k = (uint32_t) fmin(floor(s0 + 1e-9), size - 1.0), part = s1 > k + 1.0 && s1 > s0 ? (uint32_t) ((s1 - k - 1.0) / (s1 - s0) * 256 + 0.5) : 0;
+        if (part > 0 && k + 1 >= size) part = 0;
+        if (mirrored) { k = (uint32_t) size - 1 - k; if (part > 0) { k--; part = 256 - part; } }
+        all[i - low] = (Pair) {k, part};
+    }
+    return all;
+}
+static inline uint32_t mixed(uint32_t a, uint32_t b, uint32_t part) {
+    if (part == 0 || a == b) return a;
+    const uint32_t rb = (a & 0x00FF00FF) * (256 - part) + (b & 0x00FF00FF) * part + 0x00800080, ag = ((a >> 8) & 0x00FF00FF) * (256 - part) + ((b >> 8) & 0x00FF00FF) * part + 0x00800080;
+    return ((rb >> 8) & 0x00FF00FF) | (ag & 0xFF00FF00);
+}
+static BOOL LBDrawLarge(id self, SEL cmd, id surface, id image, size_t w, size_t h, double left, double right, double top, double bottom, BOOL mirroredX, BOOL mirroredY) {
+    left = floor(left + 0.5 + 1.0 / 4096); right = floor(right + 0.5 + 1.0 / 4096); top = floor(top + 0.5 + 1.0 / 4096); bottom = floor(bottom + 0.5 + 1.0 / 4096);
+    if (right - left < w || bottom - top < h || (fmod(right - left, w) == 0 && fmod(bottom - top, h) == 0)) return NO; // (whole pixels: Onyx2D does the same)
+    const int *v = &AT(int, self, oView);
+    const long l = (long) fmax(left, fmax(v[0], 0)), r = (long) fmin(right, fmin((double) v[0] + v[2], f.width(surface))), u = (long) fmax(top, fmax(v[1], 0)), b = (long) fmin(bottom, fmin((double) v[1] + v[3], f.height(surface)));
+    uint8_t *pixels = f.bytes(surface);
+    if (pixels == NULL) return NO;
+    if (l >= r || u >= b) return YES;
+    const size_t line = f.rowBytes(surface), n = (size_t) (r - l);
+    Pair *x = pairs(left, right, w, mirroredX, l, r), *y = pairs(top, bottom, h, mirroredY, u, b);
+    uint32_t k0 = UINT32_MAX, k1 = 0;
+    for (long j = 0; y && j < b - u; j++) { const uint32_t last = y[j].first + (y[j].second > 0); if (y[j].first < k0) k0 = y[j].first; if (last > k1) k1 = last; }
+    const size_t rows = y ? k1 - k0 + 1 : 0;
+    CGContextRef c = x && y ? CGBitmapContextCreate(NULL, w, rows, 8, w * 4, (CGColorSpaceRef) f.space(surface), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : NULL;
+    uint32_t *made = c ? malloc(n * 3 * 4) : NULL; // two rows of the image in the new width, and the mixture
+    if (made == NULL) { free(x); free(y); if (c) CGContextRelease(c); return NO; }
+    making = YES;
+    ((void (*)(id, SEL, id, CGRect)) objc_msgSend)((id) c, cmd, image, CGRectMake(0, (double) rows + k0 - h, w, h));
+    making = NO;
+    const uint32_t *p = CGBitmapContextGetData(c);
+    const size_t step = CGBitmapContextGetBytesPerRow(c) / 4;
+    uint32_t *held[2] = {made, made + n}, has[2] = {UINT32_MAX, UINT32_MAX};
+    for (long j = 0; p && j < b - u; j++) {
+        const uint32_t want[2] = {y[j].first, y[j].first + (y[j].second > 0)};
+        if (has[1] == want[0] && has[0] != want[0]) { uint32_t *t = held[0]; held[0] = held[1]; held[1] = t; has[1] = has[0]; has[0] = want[0]; }
+        for (int k = 0; k < 2; k++) {
+            if (has[k] == want[k] || (k == 1 && want[1] == want[0])) continue;
+            const uint32_t *from = p + (want[k] - k0) * step;
+            for (size_t i = 0; i < n; i++) held[k][i] = x[i].second ? mixed(from[x[i].first], from[x[i].first + 1], x[i].second) : from[x[i].first];
+            has[k] = want[k];
+        }
+        const uint32_t *source = held[0], part = y[j].second;
+        if (part) { uint32_t *to = made + n * 2; for (size_t i = 0; i < n; i++) to[i] = mixed(held[0][i], held[1][i], part); source = to; }
+        uint32_t *target = (uint32_t *) (void *) (pixels + (size_t) (u + j) * line) + l;
+        for (size_t i = 0; i < n; i++) {
+            const uint32_t pixel = source[i], keep = 255 - (pixel >> 24), under = target[i];
+            if (keep == 0) { target[i] = pixel; continue; }
+            uint32_t rb = (under & 0x00FF00FF) * keep + 0x00800080, ag = ((under >> 8) & 0x00FF00FF) * keep + 0x00800080;
+            rb = ((rb + ((rb >> 8) & 0x00FF00FF)) >> 8) & 0x00FF00FF;
+            ag = (ag + ((ag >> 8) & 0x00FF00FF)) & 0xFF00FF00;
+            target[i] = pixel + rb + ag;
+        }
+    }
+    free(x); free(y); free(made); CGContextRelease(c);
+    return p != NULL;
+}
 static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
     id surface = AT(id, self, oSurface), state = AT(id, self, oState), layers = AT(id, self, oLayers);
     if (!sScaled || making || image == nil || surface == nil || state == nil || !pthread_main_np() || CGImageIsMask((CGImageRef) image) || CGImageGetDecode((CGImageRef) image) != NULL || f.mask(image) != nil) return NO;
@@ -228,7 +296,7 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
     // (The surface of a transparency layer is laid over in a way of its own, and changes all the time.)
     if (object_getClass(image) != sPlainImage) return NO;
     const size_t w = f.width(image), h = f.height(image), rows = CGImageGetBytesPerRow((CGImageRef) image);
-    if (w < 2 || h < 2 || w > 512 || h > 512 || CGImageGetBitsPerPixel((CGImageRef) image) != 32 || CGImageGetBitsPerComponent((CGImageRef) image) != 8) return NO;
+    if (w < 2 || h < 2 || w > 4096 || h > 4096 || CGImageGetBitsPerPixel((CGImageRef) image) != 32 || CGImageGetBitsPerComponent((CGImageRef) image) != 8) return NO;
     const uint32_t kind = CGImageGetBitmapInfo((CGImageRef) surface);
     if (CGImageGetBitsPerPixel((CGImageRef) surface) != 32 || (kind & kCGBitmapByteOrderMask) != kCGBitmapByteOrder32Little ||
         ((kind & kCGBitmapAlphaInfoMask) != kCGImageAlphaPremultipliedFirst && (kind & kCGBitmapAlphaInfoMask) != kCGImageAlphaNoneSkipFirst)) return NO;
@@ -236,7 +304,9 @@ static BOOL LBDrawScaled(id self, SEL cmd, id image, CGRect rect) {
     if (fabs(t.b) > 1e-9 || fabs(t.c) > 1e-9 || !(rect.size.width > 0) || !(rect.size.height > 0)) return NO;
     const double x0 = rect.origin.x * t.a + t.tx, x1 = (rect.origin.x + rect.size.width) * t.a + t.tx, y0 = rect.origin.y * t.d + t.ty, y1 = (rect.origin.y + rect.size.height) * t.d + t.ty;
     const double left = fmin(x0, x1), right = fmax(x0, x1), top = fmin(y0, y1), bottom = fmax(y0, y1);
-    if (!(right - left > 0.5) || !(bottom - top > 0.5) || right - left > 512 || bottom - top > 512 || !(fabs(left) < 1e6) || !(fabs(top) < 1e6)) return NO;
+    if (!(right - left > 0.5) || !(bottom - top > 0.5) || !(fabs(left) < 1e6) || !(fabs(top) < 1e6)) return NO;
+    if (w > 512 || h > 512 || right - left > 512 || bottom - top > 512)
+        return !coarse && plain && AT(int, state, oQuality) == 1 && right - left <= 16384 && bottom - top <= 16384 && LBDrawLarge(self, cmd, surface, image, w, h, left, right, top, bottom, t.a < 0, t.d > 0);
     if (fabs(right - left - w) < 1e-3 && fabs(bottom - top - h) < 1e-3 && fabs(left - round(left)) < 1e-4 && fabs(top - round(top)) < 1e-4) return NO; // pixel for pixel: fast already
     const int quality = AT(int, state, oQuality); // 1: none
     const BOOL larger = right - left > w && bottom - top > h, fine = !coarse && (quality == 1 || !larger || (right - left - w <= 0.5 && bottom - top - h <= 0.5));

@@ -632,9 +632,10 @@ static NSDictionary *styledAttributes(id delegate, NSDictionary *attrs) {
                                                           bytesPerRow: pxW * 4 bitsPerPixel: 32];
             if (_rep == nil)
                 return;
-            [_rep setSize: _pointSize];
             _savedContext = [[NSGraphicsContext currentContext] retain];
+            // Made before the rep gets its size in points: the transform below counts in pixels.
             [NSGraphicsContext setCurrentContext: [NSGraphicsContext graphicsContextWithBitmapImageRep: _rep]];
+            [_rep setSize: _pointSize];
             _contextActive = YES;
 
             NSAffineTransform *xf = [NSAffineTransform transform];

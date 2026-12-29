@@ -1674,6 +1674,29 @@ static void LBTilePart(NSImage *image, NSRect rect, BOOL tileX, BOOL tileY, NSCo
     [NSGraphicsContext restoreGraphicsState];
 }
 
+// The seams between the parts lie on whole pixels. At 125 or 135 % a cap of 8 points ends inside a pixel: both neighbours cover it only in part,
+// and the ground shows through as a thin line (Logic's lit M and S buttons). `from` and `to` are the ends of the frame, which stay.
+static void LBSnapSeams(BOOL vertical, CGFloat from, CGFloat to, CGFloat *first, CGFloat *second) {
+    CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];
+    if (context == NULL)
+        return;
+    CGAffineTransform m = CGContextGetUserSpaceToDeviceSpaceTransform(context);
+    if (m.b != 0 || m.c != 0)
+        return;
+    CGFloat scale = vertical ? m.d : m.a, offset = vertical ? m.ty : m.tx;
+    if (scale == 0)
+        return;
+    CGFloat *seams[2] = { first, second };
+    for (int i = 0; i < 2; i++) {
+        CGFloat pixel = *seams[i] * scale + offset, whole = floor(pixel + 0.5);
+        if (*seams[i] <= from || *seams[i] >= to || fabs(pixel - whole) < 0.002)
+            continue;
+        CGFloat at = (whole - offset) / scale;
+        if (at > from && at < to)
+            *seams[i] = at;
+    }
+}
+
 void NSDrawThreePartImage(NSRect frame, NSImage *startCap, NSImage *centerFill,
                           NSImage *endCap, BOOL vertical,
                           NSCompositingOperation operation, CGFloat alpha,
@@ -1689,6 +1712,12 @@ void NSDrawThreePartImage(NSRect frame, NSImage *startCap, NSImage *centerFill,
         start *= scale;
         end *= scale;
     }
+    BOOL startLow = !vertical || flipped;               // the start cap is at the smaller coordinate
+    CGFloat low = vertical ? NSMinY(frame) : NSMinX(frame), high = low + length;
+    CGFloat first = low + (startLow ? start : end), second = high - (startLow ? end : start);
+    LBSnapSeams(vertical, low, high, &first, &second);
+    start = startLow ? first - low : high - second;
+    end = startLow ? high - second : first - low;
     if (!vertical) {
         LBDrawPart(startCap, NSMakeRect(NSMinX(frame), NSMinY(frame), start, frame.size.height), operation, alpha, flipped);
         LBTilePart(centerFill, NSMakeRect(NSMinX(frame) + start, NSMinY(frame), length - start - end, frame.size.height), YES, NO,
@@ -1736,6 +1765,13 @@ void NSDrawNinePartImage(NSRect frame, NSImage* topLeftCorner,
         bottom *= scale;
     }
     CGFloat x0 = NSMinX(frame), x1 = x0 + left, x2 = NSMaxX(frame) - right;
+    LBSnapSeams(NO, x0, NSMaxX(frame), &x1, &x2);
+    left = x1 - x0;
+    right = NSMaxX(frame) - x2;
+    CGFloat y1 = NSMinY(frame) + (flipped ? top : bottom), y2 = NSMaxY(frame) - (flipped ? bottom : top);
+    LBSnapSeams(YES, NSMinY(frame), NSMaxY(frame), &y1, &y2);
+    top = flipped ? y1 - NSMinY(frame) : NSMaxY(frame) - y2;
+    bottom = flipped ? NSMaxY(frame) - y2 : y1 - NSMinY(frame);
     CGFloat midW = x2 - x1, midH = frame.size.height - top - bottom;
     // rows by visual position: the top row has the smallest y when flipped, the largest when not
     CGFloat topY = flipped ? NSMinY(frame) : NSMaxY(frame) - top;

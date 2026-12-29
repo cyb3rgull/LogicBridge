@@ -624,19 +624,114 @@ internal final class _TextElement: _Element {
     private var constrained: [CGFloat: CGSize] = [:]
     internal let limit: Int?   // internal for the R532 layout trace (R526Trace.swift)
     private var lineHeight: CGFloat?
-    init(_ string: NSAttributedString, lineLimit: Int? = nil) {
+    /// R577, minimumScaleFactor(_:): a text that would be shortened is drawn smaller first, down to this factor. The same text at the sizes
+    /// already tried (in steps of 1 %).
+    private let least: Int
+    private var smaller: [Int: _TextElement] = [:]
+    init(_ string: NSAttributedString, lineLimit: Int? = nil, leastScale: CGFloat = 1) {
         self.string = string
         self.limit = lineLimit.map { max(1, $0) }
+        self.least = leastScale.isFinite ? max(1, min(100, Int((leastScale * 100).rounded(.up)))) : 100
+    }
+    private func at(_ percent: Int) -> _TextElement {
+        if percent >= 100 { return self }
+        if let known = smaller[percent] { return known }
+        let factor = CGFloat(percent) / 100, result = NSMutableAttributedString(attributedString: string)
+        let fontKey = NSAttributedString.Key(rawValue: NSFontAttributeName), kernKey = NSAttributedString.Key(rawValue: NSKernAttributeName)
+        var start = 0
+        while start < string.length {
+            var range = NSRange(location: start, length: 1)
+            if let font = string.attribute(fontKey, at: start, effectiveRange: &range) as? NSFont {
+                let size = font.pointSize * factor
+                result.addAttribute(fontKey, value: NSFont(name: font.fontName, size: size) ?? NSFont.systemFont(ofSize: size), range: range)
+            }
+            start = max(start + 1, range.location + range.length)
+        }
+        start = 0
+        while start < string.length {
+            var range = NSRange(location: start, length: 1)
+            if let kern = string.attribute(kernKey, at: start, effectiveRange: &range) as? CGFloat { result.addAttribute(kernKey, value: kern * factor, range: range) }
+            start = max(start + 1, range.location + range.length)
+        }
+        let made = _TextElement(result, lineLimit: limit)
+        smaller[percent] = made
+        return made
+    }
+    /// Whether nothing of the text is left out in this room.
+    private func whole(_ p: _Proposal) -> Bool {
+        let natural = measure(width: nil), width = p.width ?? .infinity
+        if limit == 1 && natural.width > width { return false }
+        let size = width < natural.width ? measure(width: max(width, 1)) : natural
+        if size.width > width.rounded(.up) { return false }
+        let lines = limit.map { CGFloat($0) * firstLineHeight(natural) } ?? .infinity
+        return size.height <= min(lines, (p.height ?? .infinity).rounded(.up))
+    }
+    /// The same text with lines exactly as high as its font, one element for each: AppKit rounds the parts of a line up, SwiftUI does not. Two
+    /// lines of 15 points take 36 points there and 38 here; in a button of 36 points (Studio Piano's menu) the second line was left out.
+    /// Only for a text whose rounded lines do not fit the height.
+    private var rows: [_TextElement] = [], rowsWidth: CGFloat = -1, drop: CGFloat = 0
+    private func split(_ width: CGFloat) -> [_TextElement] {
+        if rowsWidth == width { return rows }
+        rowsWidth = width; rows = []
+        var made: [_TextElement] = []
+        func add(_ from: Int, _ to: Int) -> Bool {
+            guard let part = string.attributedSubstring(from: NSRange(location: from, length: to - from)) else { return false }
+            let row = _TextElement(part, lineLimit: 1)
+            guard row.measure(width: nil).width <= width.rounded(.up) else { return false }
+            made.append(row)
+            return true
+        }
+        let units = Array(string.string.utf16)
+        var start = 0
+        while start < units.count {
+            let end = units[start...].firstIndex { $0 == 10 || $0 == 13 || $0 == 0x2028 || $0 == 0x2029 } ?? units.count
+            // As many words as fit; a word that is wider than the line, or an empty line, ends the attempt.
+            while start < end {
+                var stop = end
+                while !add(start, stop) {
+                    guard let space = units[start..<stop].lastIndex(of: 32), space > start else { return [] }
+                    stop = space
+                }
+                start = stop
+                while start < end && units[start] == 32 { start += 1 }
+            }
+            start = end + 1
+        }
+        if !made.isEmpty && !units.isEmpty && !zip(units, units.dropFirst()).contains(where: { $0 == 10 && $1 == 10 }) { rows = made }
+        return rows
+    }
+    private var rowHeight: CGFloat { edges.ascent + edges.descent }
+    private func tight(_ p: _Proposal) -> [_TextElement]? {
+        guard low(p), rowHeight > 0, let height = p.height else { return nil }
+        let rows = split(max(p.width ?? .infinity, 1))
+        guard rows.count > 1, rows.count <= limit ?? Int.max, (CGFloat(rows.count) * rowHeight).rounded(.down) <= height else { return nil }
+        return rows
+    }
+    /// Whether the height alone may ask for another form of this text.
+    private func low(_ p: _Proposal) -> Bool {
+        guard limit != 1, let height = p.height, height.isFinite, height > 0 else { return false }
+        return height >= 1.5 * (edges.ascent + edges.descent)
+    }
+    /// The text as large as it fits.
+    private func fitted(_ p: _Proposal) -> _TextElement {
+        if least >= 100 || whole(p) || tight(p) != nil { return self }
+        var low = least, high = 100   // (low: the size taken, high: known not to fit)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if at(middle).whole(p) { low = middle } else { high = middle }
+        }
+        return at(low)
     }
     // Transfer only numeric measurements, never the old element, drawing
     // attributes, geometry, gestures or bindings. Compare exact UTF-16 as
     // canonically equivalent strings can have different glyph sequences.
     func takeMeasurements(from old: _TextElement) -> Bool {
-        guard limit == old.limit, string.isEqual(old.string),
+        guard limit == old.limit, least == old.least, string.isEqual(old.string),
               string.string.utf16.elementsEqual(old.string.string.utf16) else { return false }
         ideal = old.ideal
         constrained = old.constrained
         lineHeight = old.lineHeight
+        smaller = old.smaller
         return true
     }
     /// The baselines: the largest ascender (descender) of the fonts below (above) the edge.
@@ -652,6 +747,8 @@ internal final class _TextElement: _Element {
     }()
     override func guide(_ key: AlignmentKey, in size: CGSize) -> CGFloat? {
         guard key._isVertical, edges.ascent > 0 else { return nil }
+        let text = fitted(_Proposal(size))
+        if text !== self { return text.guide(key, in: size) }
         switch key._index {
         case 3: return min(size.height, edges.ascent.rounded())
         case 4:
@@ -688,10 +785,15 @@ internal final class _TextElement: _Element {
     }
     override func paintsLike(_ other: _Element) -> Bool {
         guard let o = other as? _TextElement else { return false }
-        return string === o.string || string.isEqual(o.string)
+        return least == o.least && (string === o.string || string.isEqual(o.string))
     }
     override func ink(_ below: CGRect) -> CGRect { _wider(_rect(0, 0, frame.size.width, frame.size.height), 12) }
     override func sizeThatFits(_ p: _Proposal) -> CGSize {
+        let text = fitted(p)
+        if text !== self { return text.sizeThatFits(p) }
+        if low(p), !whole(p), let rows = tight(p) {
+            return CGSize(width: rows.reduce(0) { max($0, $1.measure(width: nil).width) }, height: min(p.height ?? .infinity, (CGFloat(rows.count) * rowHeight).rounded(.up)))
+        }
         let natural = measure(width: nil)
         let narrowed = (p.width ?? .infinity) < natural.width
         let width = max(p.width ?? natural.width, 1)
@@ -710,6 +812,17 @@ internal final class _TextElement: _Element {
     override var paints: Bool { true }
     override func draw(_ dc: _DrawContext) {
         guard dc.opacity > 0, dc.shows(ink(_noInk)) else { return }
+        let form = fitted(_Proposal(frame.size))
+        if form !== self { form.frame = frame; form.draw(dc); return }
+        let room = _Proposal(frame.size)
+        if low(room), !whole(room), let rows = tight(room) {
+            for (i, row) in rows.enumerated() {
+                row.frame = _rect(0, 0, frame.size.width, row.measure(width: nil).height)
+                row.drop = (CGFloat(i) * rowHeight * 2).rounded() / 2
+                row.draw(dc)
+            }
+            return
+        }
         let text: NSAttributedString
         if dc.opacity >= 1 { text = string }
         else if let cached = faded, cached.opacity == dc.opacity { text = cached.text }
@@ -727,7 +840,7 @@ internal final class _TextElement: _Element {
             faded = (dc.opacity, result)
             text = result
         }
-        text.draw(with: _rect(0, 0, frame.size.width, frame.size.height), options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
+        text.draw(with: _rect(0, drop, frame.size.width, frame.size.height), options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
     }
 }
 
@@ -737,7 +850,7 @@ extension Text: _PrimitiveView {
               let localized = storage as? _LocalizedTextStorage,
               let runs = localized.key.inlineRuns(table: localized.table, bundle: localized.bundle) else {
             let host = ctx.host
-            let label = _TextElement(_attributed(ctx.env, host: host), lineLimit: ctx.env.lineLimit)
+            let label = _TextElement(_attributed(ctx.env, host: host), lineLimit: ctx.env.lineLimit, leastScale: ctx.env.minimumScaleFactor)
             if host.resolving, _activeNode != nil {
                 let slot = host.slot(ctx.path.appending(-7301)) { _LabelSlot() }
                 if let old = slot.last, label.takeMeasurements(from: old) { host.traceWork("reuse text metrics") }
@@ -765,7 +878,7 @@ extension Text: _PrimitiveView {
             } else {
                 var text = self
                 text.storage = .verbatim(part)
-                items.append(_TextElement(text._attributed(ctx.env, host: ctx.host), lineLimit: ctx.env.lineLimit))
+                items.append(_TextElement(text._attributed(ctx.env, host: ctx.host), lineLimit: ctx.env.lineLimit, leastScale: ctx.env.minimumScaleFactor))
             }
         }
         if items.count <= 1 { return items }

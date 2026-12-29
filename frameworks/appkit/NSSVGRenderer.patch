@@ -101,16 +101,29 @@
  @implementation _NSSVGParserDelegate
  
  - (instancetype) initWithPointSize: (NSSize) pointSize scale: (CGFloat) scale {
-@@ -563,6 +650,8 @@
+@@ -545,9 +632,10 @@
+                                                           bytesPerRow: pxW * 4 bitsPerPixel: 32];
+             if (_rep == nil)
+                 return;
++            _savedContext = [[NSGraphicsContext currentContext] retain];
++            // Made before the rep gets its size in points: the transform below counts in pixels.
++            [NSGraphicsContext setCurrentContext: [NSGraphicsContext graphicsContextWithBitmapImageRep: _rep]];
+             [_rep setSize: _pointSize];
+-            _savedContext = [[NSGraphicsContext currentContext] retain];
+-            [NSGraphicsContext setCurrentContext: [NSGraphicsContext graphicsContextWithBitmapImageRep: _rep]];
+             _contextActive = YES;
+ 
+             NSAffineTransform *xf = [NSAffineTransform transform];
+@@ -562,6 +650,8 @@
+ 
      if (!_contextActive)
          return;
- 
-+    attrs = styledAttributes(self, attrs);
 +
++    attrs = styledAttributes(self, attrs);
+ 
      [NSGraphicsContext saveGraphicsState];
      _NSSVGState *state = [[_stateStack lastObject] copy];
-     [_stateStack addObject: state];
-@@ -667,6 +756,7 @@
+@@ -667,6 +757,7 @@
      _NSSVGParserDelegate *delegate = [[_NSSVGParserDelegate alloc] initWithPointSize: pointSize scale: scale];
      NSXMLParser *parser = [[NSXMLParser alloc] initWithData: svgData];
      [parser setDelegate: delegate];

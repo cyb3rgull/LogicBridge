@@ -1,7 +1,7 @@
 """build.py <name>...: builds r558/<name>.cpp (lbaudioscan, test/audio_test, test/lbasiotest) into r558/out, with the host's audio sources as in r558/host"""
 import os, shutil, subprocess, sys
 from pathlib import Path
-here = Path(__file__).resolve().parent; work = here.parent; out = here / 'out'; inc = here / 'inc'; out.mkdir(exist_ok=True); inc.mkdir(exist_ok=True)
+here = Path(__file__).resolve().parent; work = here.parent.parent; out = here / 'out'; inc = here / 'inc'; out.mkdir(exist_ok=True); inc.mkdir(exist_ok=True)
 for p in (here / 'host').glob('lb_audio*'):
     if '.silent.' not in p.name: shutil.copyfile(p, inc / p.name.replace('.audible', ''))
 vc = 'call "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul\r\n'

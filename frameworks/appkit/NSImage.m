@@ -855,6 +855,8 @@ static void drawAddRemoveTemplate(NSSize size, BOOL add) {
     return self;
 }
 
+static NSSize destinationScale(NSGraphicsContext *context, NSDictionary *hints);
+
 - (CGImageRef) CGImageForProposedRect: (NSRect *) proposedDestRect
                               context: (NSGraphicsContext *) context
                                 hints: (NSDictionary *) hints
@@ -862,7 +864,24 @@ static void drawAddRemoveTemplate(NSSize size, BOOL add) {
     NSSize size = (proposedDestRect != NULL) ? proposedDestRect->size : [self size];
     if (!(size.width > 0 && size.height > 0 && isfinite(size.width) && isfinite(size.height)))
         return NULL;
-    size_t width = ceil(size.width), height = ceil(size.height);
+    // The rect is in the units of the destination: a CTM hint, else the context, says how many pixels a unit has there.
+    // Logic makes its playhead's texture this way; without the factor the playhead shrank with the display scale.
+    if (context != nil || [hints objectForKey: NSImageHintCTM] != nil) {
+        NSSize scale = destinationScale(context, hints);
+        if (isfinite(scale.width) && isfinite(scale.height) && scale.width > 0 && scale.height > 0) {
+            size.width *= scale.width;
+            size.height *= scale.height;
+        }
+    }
+    size_t width = ceil(size.width - 1e-6), height = ceil(size.height - 1e-6);
+    // A bitmap that was made for this very size (its maker may have cut off the part of a pixel) stays pixel for pixel.
+    for (NSImageRep *rep in NS_EXTRA(NSImage, self)->_representations) {
+        if (fabs([rep pixelsWide] - size.width) < 1 && fabs([rep pixelsHigh] - size.height) < 1) {
+            width = [rep pixelsWide];
+            height = [rep pixelsHigh];
+            break;
+        }
+    }
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     // An explicit byte order: Onyx2D stores the default order as ABGR, unlike Apple's RGBA.
@@ -1439,6 +1458,16 @@ static BOOL isVectorRep(NSImageRep *rep) {
     if (vector != nil)
         return vector;
     return largest;
+}
+
+// The factor from points to pixels, never a rounding error too small: 30 / 22 * 22 is 29.999999999999996. A drawing handler that makes a bitmap of
+// its own with the factor of the context (Logic's M, S and R buttons) cut this down to 29 rows; the button lost its last row, and the seams between
+// its three parts were no longer taken for seams.
+static CGFloat wholeScale(CGFloat pixels, CGFloat points) {
+    CGFloat scale = pixels / points;
+    for (int i = 0; i < 4 && scale * points < pixels; i++)
+        scale *= 1 + 2.220446049250313e-16;
+    return scale;
 }
 
 // The scale of a representation: its pixels per point of the image.
@@ -2290,8 +2319,8 @@ static NSRect partOnPixels(CGContextRef context, NSRect rect, NSRect whole) {
                     // Retention policy must not reduce rendering resolution.
                     // Oversized rasters are transient, not logical-size fallbacks.
                     cachedSize = NSMakeSize(width, height);
-                    cacheScaleX = width / logicalCacheSize.width;
-                    cacheScaleY = height / logicalCacheSize.height;
+                    cacheScaleX = wholeScale(width, logicalCacheSize.width);
+                    cacheScaleY = wholeScale(height, logicalCacheSize.height);
                     if (width * height <= 16 * 1024 * 1024 / 4 &&
                         NS_EXTRA(NSImage, self)->_cacheMode != NSImageCacheNever &&
                         [NSGraphicsContext currentContext] != nil) {

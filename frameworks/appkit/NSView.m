@@ -2276,6 +2276,8 @@ static void drawViewTreeInContext(NSView *view, CGContextRef port, NSRect rect) 
     CGFloat scaleY = (CGFloat) [imageRep pixelsHigh] / NSHeight(rect);
 
     CGContextSaveGState(port);
+    // (The context counts in the points of the rep: back to its pixels.)
+    CGContextConcatCTM(port, CGAffineTransformInvert(CGContextGetCTM(port)));
     CGContextClearRect(port, CGRectMake(0, 0, [imageRep pixelsWide], [imageRep pixelsHigh]));
     CGContextScaleCTM(port, scaleX, scaleY);
     if ([self isFlipped]) {
@@ -6605,6 +6607,23 @@ static void LBDrawView(NSView *view, NSRect rect) {
     [LBLastTabs release];
     LBLastTabs = [key copy];
 }
+// Whether the rectangles cover the area. A view marked as a whole needs one that contains all of it; for parts it is enough that the parts reach
+// around the area, because the area was made from them.
+static BOOL drawnRectsCover(NSView *self, const NSRect *rects, NSInteger count, NSRect area) {
+    static int off = -1;
+    if (off < 0) off = getenv("LB_NO_DRAWN_COVER") != NULL;
+    if (off)
+        return YES;
+    NSRect all = NSZeroRect, within = NSInsetRect(area, 0.01, 0.01);
+    for (NSInteger i = 0; i < count; i++) {
+        if (NSContainsRect(rects[i], within))
+            return YES;
+        all = NSUnionRect(all, rects[i]);
+    }
+    if (NS_EXTRA(NSView, self)->_needsDisplay && NS_EXTRA(NSView, self)->_invalidRects == NULL)
+        return NO;
+    return NSContainsRect(all, within);
+}
 - (void) displayRectIgnoringOpacity: (NSRect) rect {
     LBTraceMark(self, "draw", rect);
     static int displayAll = -1;
@@ -6714,6 +6733,17 @@ static void LBDrawView(NSView *view, NSRect rect) {
             const NSRect *rects;
             NSInteger rectsCount;
             [self getRectsBeingDrawn: &rects count: &rectsCount];
+            // R577: what is reported here has to cover what is drawn: the view reads it (Logic's track headers and its arrange area draw only the
+            // tracks in it). A view that was marked as a whole while an ancestor had marked parts got only the ancestor's parts, but all of its
+            // picture was cleared: after opening the Smart Controls the headers of the tracks above were missing until the next click.
+            if (layered && !updatesLayer && !drawnRectsCover(self, rects, rectsCount, logicalDamage)) {
+                clearRectsBeingRedrawn(self);
+                NS_EXTRA(NSView, self)->_rectsBeingRedrawn = NSZoneCalloc(NULL, 1, sizeof(NSRect));
+                NS_EXTRA(NSView, self)->_rectsBeingRedrawn[0] = logicalDamage;
+                NS_EXTRA(NSView, self)->_rectsBeingRedrawnCount = 1;
+                rects = NS_EXTRA(NSView, self)->_rectsBeingRedrawn;
+                rectsCount = 1;
+            }
             // If there is only one rect, it's the visible rect - it's already
             // clipped
             if (rectsCount > 1 && !getenv("TOD_NOCLIP")) {

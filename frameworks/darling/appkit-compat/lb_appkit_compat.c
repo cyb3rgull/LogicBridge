@@ -1408,7 +1408,7 @@ static void LBDisplayCatalog(id layer, SEL cmd) {
     LBCatalogDraw saved=lbCatalog;
     lbCatalog=(LBCatalogDraw){0};
     double scale=LBMetric(layer,"contentsScale");
-    if (scale>1 && scale<2) {
+    if (scale>1 && scale!=2 && scale<=4) {
         id owner=LBSend(layer,"delegate");
         if (owner && ((signed char(*)(id,SEL,SEL))objc_msgSend)(owner,
                 sel_registerName("respondsToSelector:"),sel_registerName("displayLayer:")))
@@ -1469,8 +1469,23 @@ static double LBRasterScale(void) {
     // R563: the image of a drawing handler has whole pixels, so its two scales differ a little (36x22 points at 1.25: 45 and 28 pixels). Logic
     // takes the vertical one and got no picture: the buttons of the inspector's channel strips had no background.
     double s=__builtin_fabs(m.d);
-    return s>1 && s<2 && __builtin_fabs(m.b)<1e-8 && __builtin_fabs(m.c)<1e-8 &&
-        __builtin_fabs(__builtin_fabs(m.a)-s)<0.1 ? s : 0;
+    return s>1 && s!=2 && s<=4 && __builtin_fabs(m.b)<1e-8 && __builtin_fabs(m.c)<1e-8 &&
+        __builtin_fabs(__builtin_fabs(m.a)-s)<0.2 ? s : 0;
+}
+
+// R577: the caller looks for the picture whose pixels are exactly (==) its size times the scale. For about every tenth pair of size and scale no
+// number times the scale gives the whole number of pixels: the quotient is off by the last bit (22 points at 135.4 %: 29.999999999999996, not 30).
+// Then no picture fitted, and every button of the mixer and the inspector lost its background, the active plug-ins their blue. The picture gets
+// one or two pixels more in that direction instead; it is stretched onto its place anyway. Returns the size in points, *pixels is what was taken.
+static double LBExactSize(double points, double scale, int *pixels) {
+    int first=(int)__builtin_ceil(points*scale-1e-6);
+    for (int more=0;more<32;more++) {
+        double want=first+more, size=want/scale;
+        double tries[3]={size,__builtin_nextafter(size,1e9),__builtin_nextafter(size,0)};
+        for (int i=0;i<3;i++) if (tries[i]*scale==want) {*pixels=first+more;return tries[i];}
+    }
+    *pixels=first;
+    return first/scale;
 }
 
 static LBSize LBCatalogSize(id image, SEL cmd) {
@@ -1479,6 +1494,38 @@ static LBSize LBCatalogSize(id image, SEL cmd) {
         lbCatalog.logical.width==s.width && lbCatalog.logical.height==s.height)
         return lbCatalog.aligned;
     return s;
+}
+
+// R577: a picture can hold the states of a control side by side (the mixer's level fields: normal, clipped orange, clipped red). A program cuts
+// the state it needs out of the raster above. At 125 % the border between two states of 33 points lies inside a pixel, and this pixel holds both:
+// the master's level field had an orange line at its right end. Such a part is scaled from its own part of the original (image_later.m calls this for
+// a rectangle that is not on whole pixels). NULL: not one of our rasters, or not a clean part of the original.
+static char lbVariantSource;
+extern void *CGImageCreateWithImageInRect(void *,LBRect);
+extern size_t CGImageGetWidth(void *),CGImageGetHeight(void *);
+__attribute__((visibility("hidden"))) void *LBCutVariant(void *image,LBRect r,double left,double top,size_t w,size_t h) {
+    id src=objc_getAssociatedObject((id)image,&lbVariantSource);
+    if (!src || w<1 || h<1) return NULL;
+    double sx=(double)CGImageGetWidth(src)/CGImageGetWidth(image), sy=(double)CGImageGetHeight(src)/CGImageGetHeight(image);
+    double x0=r.origin.x*sx, y0=r.origin.y*sy, x1=(r.origin.x+r.size.width)*sx, y1=(r.origin.y+r.size.height)*sy;
+    LBRect from={{__builtin_floor(x0+0.5),__builtin_floor(y0+0.5)},{0,0}};
+    from.size.width=__builtin_floor(x1+0.5)-from.origin.x; from.size.height=__builtin_floor(y1+0.5)-from.origin.y;
+    if (getenv("LB_TRACE_CUT")) fprintf(stderr,"LB_CUT %.3f,%.3f %.3fx%.3f original %.3f,%.3f %.3f,%.3f\n",r.origin.x,r.origin.y,r.size.width,r.size.height,x0,y0,x1,y1);
+    if (__builtin_fabs(x0-from.origin.x)>0.45 || __builtin_fabs(y0-from.origin.y)>0.45 || from.size.width<1 || from.size.height<1) return NULL;
+    void *part=CGImageCreateWithImageInRect(src,from);
+    if (!part) return NULL;
+    void *rgb=CGColorSpaceCreateDeviceRGB();
+    lbCreatingVariant++;
+    void *bmp=CGBitmapContextCreate(NULL,w,h,8,w*4,rgb,0x4001), *out=NULL;
+    lbCreatingVariant--;
+    CGColorSpaceRelease(rgb);
+    if (bmp) {
+        CGContextDrawImage(bmp,(LBRect){{r.origin.x-left,(double)h-(r.origin.y-top)-r.size.height},r.size},part);
+        out=CGBitmapContextCreateImage(bmp);
+        CGContextRelease(bmp);
+    }
+    CGImageRelease(part);
+    return out;
 }
 
 static id LBCatalogReps(id image, SEL cmd) {
@@ -1499,8 +1546,10 @@ static id LBCatalogReps(id image, SEL cmd) {
         LBInteger(high,"pixelsWide")!=2*s.width || LBInteger(high,"pixelsHigh")!=2*s.height ||
         LBInteger(high,"bitsPerSample")!=8 || LBInteger(high,"bitsPerPixel")!=32 ||
         (signed char)LBInteger(high,"isPlanar") || (signed char)LBInteger(image,"isTemplate")) return reps;
-    int w=__builtin_ceil(s.width*scale), h=__builtin_ceil(s.height*scale);
-    LBSize aligned={w/scale,h/scale};
+    int w, h;
+    LBSize aligned;
+    aligned.width=LBExactSize(s.width,scale,&w);
+    aligned.height=LBExactSize(s.height,scale,&h);
     id src=LBSend(high,"CGImage");
     if (!src) return reps;
     // Immutable CGImage-backed representations have stable identity.
@@ -1524,6 +1573,7 @@ static id LBCatalogReps(id image, SEL cmd) {
         void *cg=CGBitmapContextCreateImage(bmp);
         CGContextRelease(bmp);
         if (!cg) return reps;
+        objc_setAssociatedObject((id)cg,&lbVariantSource,src,OBJC_ASSOCIATION_RETAIN);
         rep=((id(*)(id,SEL,void*))objc_msgSend)(LBSend((id)bitmap,"alloc"),sel_registerName("initWithCGImage:"),cg);
         CGImageRelease(cg);
         if (!rep) return reps;
@@ -1879,7 +1929,7 @@ static void LBEndGroup(id ctx,SEL cmd) {
 // keeping the outer bounds, clipping, and arbitrary image draws intact.
 static LBRect LBAlignRasterSlice(id ctx, LBRect rect) {
     LBMatrix m=lbDeviceMatrix(ctx);
-    if (!(m.a>1 && m.a<2 && __builtin_fabs(m.a-__builtin_fabs(m.d))<1e-8 &&
+    if (!(m.a>1 && m.a!=2 && m.a<=4 && __builtin_fabs(m.a-__builtin_fabs(m.d))<0.2 &&
           __builtin_fabs(m.b)<1e-8 && __builtin_fabs(m.c)<1e-8)) return rect;
     double width=CGBitmapContextGetWidth((void*)ctx), height=CGBitmapContextGetHeight((void*)ctx);
     double y=m.d*rect.origin.y+m.ty;

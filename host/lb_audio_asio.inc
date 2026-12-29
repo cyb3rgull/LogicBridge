@@ -6,6 +6,10 @@
 //
 // ASIO wants everything but the callbacks on one thread with a message loop (AsioDriver::Run). A driver may ask for a restart (another buffer size was chosen in
 // its control panel): the streams then answer with an error, the guest closes and opens them, and the driver is loaded again.
+//
+// The driver of a sound chip and Windows may want the same chip (Realtek ASIO: the only input of a PC without a microphone). Beside an output that runs through Windows such a
+// driver refuses (it says that it runs at 0 Hz), or it takes the chip and the output falls silent. What plays has precedence: the input is left out then, records silence, and is
+// asked for again only now and then (AsioInput::Open, GiveWay). With the driver chosen for the output as well both run.
 struct AsioOutput;
 struct AsioDriver {
 	static constexpr int kSlots = 8;
@@ -17,6 +21,7 @@ struct AsioDriver {
 	std::atomic<std::uint32_t> generation{0}; std::atomic<double> expected{-1}; // expected: what the delay of an input in the cycles of the open output is
 	std::atomic<bool> reset{false}; std::atomic<std::uint32_t> resyncs{0};
 	std::mutex config;                                  // opening and closing
+	std::string foe, refused; ULONGLONG again = 0, pause = 0; // the output that cannot run beside this driver; the one beside which it did not start, and when it is asked again
 	// the cycle
 	std::atomic<AsioOutput*> output{nullptr}; std::atomic<int> inside{0};
 	HANDLE ask = CreateEventW(nullptr, FALSE, FALSE, nullptr), done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -128,7 +133,8 @@ struct AsioDriver {
 			// (one maker's driver says no to every rate, also to the one it runs at)
 			lb_asio::Long told = asio->getSampleRate(&now); bool there = told == 0 && now == r;
 			if ((e = asio->canSampleRate(r)) != 0 && e != lb_asio::kSuccess && !there) {
-				if (told != 0 || now <= 0) { asio->setSampleRate(r); told = asio->getSampleRate(&now); there = told == 0 && now == r; } // (it does not know its rate yet)
+				for (const double other : {r, 48000.0, 44100.0}) if (told != 0 || now <= 0) { asio->setSampleRate(other); told = asio->getSampleRate(&now); there = told == 0 && now == r; } // (it does not know its rate yet)
+				if (told != 0 || now <= 0) { std::fprintf(stderr, "LB_ASIO %s has no sample rate: its device is in use\n", id.c_str()); return AUDCLNT_E_DEVICE_IN_USE; }
 				if (!there) { std::fprintf(stderr, "LB_ASIO %s runs at %.0f Hz (%ld)\n", id.c_str(), now, told); return Say("canSampleRate", e), AUDCLNT_E_UNSUPPORTED_FORMAT; }
 			}
 			if (!there) if ((e = asio->setSampleRate(r)) != 0 && e != lb_asio::kSuccess) return Say("setSampleRate", e), AUDCLNT_E_UNSUPPORTED_FORMAT;
@@ -155,6 +161,18 @@ struct AsioDriver {
 		});
 	}
 	HRESULT Begin() { return running ? S_OK : Run([this]() -> HRESULT { if (!created) return E_FAIL; if (running) return S_OK; for (std::size_t i = inputs; i < buffers.size(); ++i) for (void* h : buffers[i].halves) if (h) std::memset(h, 0, static_cast<std::size_t>(block) * SampleBytes(formats[i])); const lb_asio::Long e = asio->start(); if (e != 0) return Say("start", e); running = true; return S_OK; }); }
+	// The output `device` cannot be opened because its device is in use: a driver that runs for an input alone is released. True: there was one.
+	static bool GiveWay(const std::string& device)
+	{
+		std::vector<AsioDriver*> all; { auto& drivers = All(); std::lock_guard<std::mutex> g(Lock()); all = drivers; }
+		bool gave = false;
+		for (auto* d : all) {
+			std::lock_guard<std::mutex> g(d->config); if (d->asio == nullptr || d->output.load() != nullptr) continue;
+			std::fprintf(stderr, "LB_ASIO %s has the device that the output needs: the input gives way\n", d->id.c_str());
+			d->foe = device; d->Run([d]() -> HRESULT { d->Unload(); ++d->generation; return S_OK; }); gave = true;
+		}
+		return gave;
+	}
 	void Leave() { std::lock_guard<std::mutex> g(config); if (--users == 0) Run([this]() -> HRESULT { if (asio != nullptr) Halt(); return S_OK; }); }
 
 	// ---- the driver's thread
@@ -276,7 +294,12 @@ struct AsioInput final : InputSource {
 		std::string id(uid); if (const auto at = id.find(":in"); at != std::string::npos) id.resize(at); // (the input side of the driver, a device of its own for the guest)
 		AsioDriver* d = AsioDriver::Of(id.c_str()); if (d == nullptr) return E_OUTOFMEMORY;
 		std::lock_guard<std::mutex> g(d->config);
-		const HRESULT hr = d->Configure(r, frames); if (FAILED(hr)) return hr;
+		const std::string beside = Playing::Now(); const bool other = !beside.empty() && beside != "ASIO:" + id;
+		if (other && (d->foe == beside || (d->refused == beside && GetTickCount64() < d->again))) return AUDCLNT_E_DEVICE_IN_USE;
+		const HRESULT hr = d->Configure(r, frames);
+		if (hr == AUDCLNT_E_DEVICE_IN_USE && other) { d->pause = d->refused == beside ? (std::min)(d->pause * 2, 64000ull) : 2000; d->refused = beside; d->again = GetTickCount64() + d->pause; }
+		if (FAILED(hr)) return hr;
+		d->refused.clear();
 		if (d->inputs == 0) return AUDCLNT_E_UNSUPPORTED_FORMAT;
 		driver = d; ++d->users; generation = d->generation; rate = r; channels = static_cast<std::uint32_t>(d->inputs); period_frames = static_cast<std::uint32_t>(d->block); latency_frames = static_cast<std::uint32_t>(d->inLatency);
 		packet.resize(static_cast<std::size_t>(period_frames) * channels); return S_OK;

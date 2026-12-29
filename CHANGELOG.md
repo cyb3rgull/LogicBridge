@@ -2,6 +2,17 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.577 (R577) · 29 December 2026
+
+Every part of the interface was looked at again, this time at scales between 100 % and 250 % and not only at the round ones.
+
+**Fixed**
+- Active plug-ins are blue and buttons have their background at every scale. At some of them, such as 135 %, both were missing.
+- Track headers no longer stay empty after the Smart Controls were opened.
+- The playhead has its full size at every scale, the step sequencer keeps its division menu at 175 %, and the *M*, *S*, *R* and *I* buttons have no fine lines.
+- Multipressor, Match EQ, BPM Counter, Retro Synth and Studio Piano show all their texts, in the right weight and place.
+- Without a microphone, sound output no longer restarts when the only input is the ASIO driver of the same sound chip.
+
 ## 0.576 (R576) · 28 December 2026
 
 **Fixed**

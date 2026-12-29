@@ -12,7 +12,7 @@ struct DeviceInfo { // shared with the guest (lbau_device_t)
 	std::uint32_t reserved[2];
 	char maker[64];
 };
-struct AsioCaps { std::uint32_t state = 0, inputs = 0, outputs = 0, rates = 0; long least = 0, most = 0, preferred = 0, step = 0; }; // state 1: usable
+struct AsioCaps { std::uint32_t state = 0, inputs = 0, outputs = 0, rates = 0; long least = 0, most = 0, preferred = 0, step = 0; }; // state 1: usable, 2: it cannot say now
 struct ExclusiveCaps { std::uint32_t channels = 0, rates = 0; long long least = 0; bool busy = false; }; // least: the shortest period in 100 ns; busy: it cannot say now
 inline const char* AsioTestId() { static const char* id = _wgetenv(L"LB_ASIO_TEST") != nullptr ? "{4C420000-5445-5354-4153-494F44524956}" : nullptr; return id; }
 
@@ -28,10 +28,11 @@ inline AsioCaps AskAsio(const char* id)
 		in = (std::min)(in, AsioDriver::kMostChannels); out = (std::min)(out, AsioDriver::kMostChannels);
 		auto known = [&](lb_asio::Long input) { lb_asio::Channel c{}; c.isInput = input; return d->asio->getChannelInfo(&c) == 0 && AsioDriver::FormatOf(c.type) != Sample::None; };
 		caps.inputs = in > 0 && known(1) ? static_cast<std::uint32_t>(in) : 0; caps.outputs = out > 0 && known(0) ? static_cast<std::uint32_t>(out) : 0;
-		double now = 0; const lb_asio::Long told = d->asio->getSampleRate(&now); std::string answers;
+		double now = 0; lb_asio::Long told = d->asio->getSampleRate(&now); std::string answers;
+		for (const double r : {48000.0, 44100.0}) if (told != 0 || now <= 0) { d->asio->setSampleRate(r); told = d->asio->getSampleRate(&now); } // (its device may be in use)
 		for (int i = 0; i < 6; ++i) { const lb_asio::Long e = d->asio->canSampleRate(kRates[i]); if (e == 0 || e == lb_asio::kSuccess) caps.rates |= 1u << i; else if (told == 0 && now == kRates[i]) caps.rates |= 1u << i; else answers += " " + std::to_string(static_cast<int>(kRates[i])) + ":" + std::to_string(e); }
 		if (!answers.empty()) std::fprintf(stderr, "LB_ASIO %s runs at %.0f Hz (%ld); rates it refuses:%s\n", id, now, told, answers.c_str());
-		caps.state = caps.rates != 0 && caps.inputs + caps.outputs != 0 ? 1 : 0;
+		caps.state = caps.rates == 0 && (told != 0 || now <= 0) ? 2 : caps.rates != 0 && caps.inputs + caps.outputs != 0 ? 1 : 0;
 		d->Unload(); return S_OK;
 	});
 	return caps;
@@ -160,6 +161,7 @@ private:
 			b = text.find('\n', a); if (b == std::string::npos) b = text.size();
 			const std::string line = text.substr(a, b - a); char id[160]{}; AsioCaps c; ExclusiveCaps x;
 			if (std::sscanf(line.c_str(), "asio %159s %u %u %u %u %ld %ld %ld %ld", id, &c.state, &c.inputs, &c.outputs, &c.rates, &c.least, &c.most, &c.preferred, &c.step) == 9) {
+				if (c.state == 2) continue; // (what is known of it stays)
 				auto& old = asio_[id]; fresh |= old.state != c.state || old.inputs != c.inputs || old.outputs != c.outputs || old.rates != c.rates; old = c;
 			} else if (std::sscanf(line.c_str(), "exclusive %159s %u %u %lld", id, &x.channels, &x.rates, &x.least) == 4) {
 				auto& old = exclusive_[id]; fresh |= old.channels != x.channels || old.rates != x.rates; old = x;

@@ -64,6 +64,7 @@ struct Stream {
 	double scale = 1, shift = 0;                   // the client's frames per frame of the device, where the rate is converted, and the frames that takes
 	bool started = false, low_latency = false, converted = false, stats = false;
 	const char* mode = "";
+	std::string device;                            // its id, with the kind
 	float* current = nullptr;                      // the cycle between Begin and End
 	Tap tap;
 	LARGE_INTEGER begin{}, hz{};
@@ -181,6 +182,17 @@ LB_SYSV inline int ThreadRealtime(std::uint32_t on)
 }
 LB_SYSV inline std::int32_t StreamClock(std::uint64_t handle, double* played, std::uint64_t* host_ns);
 
+// The device on which the client plays, with its kind ("": on none).
+class Playing {
+public:
+	static std::string Now() { std::lock_guard<std::mutex> g(Lock()); return Id(); }
+	static void Begins(const std::string& id) { std::lock_guard<std::mutex> g(Lock()); Id() = id; }
+	static void Ends(const std::string& id) { std::lock_guard<std::mutex> g(Lock()); if (Id() == id) Id().clear(); }
+private:
+	static std::mutex& Lock() { static std::mutex lock; return lock; }
+	static std::string& Id() { static std::string id; return id; }
+};
+
 #include "lb_audio_devices.inc"
 #include "lb_audio_convert.inc"
 #include "lb_audio_block.inc"
@@ -208,19 +220,25 @@ LB_SYSV inline std::uint64_t StreamOpenDevice(std::uint32_t direction, const cha
 	EnsureCom();
 	HRESULT hr = E_NOTIMPL; std::unique_ptr<Stream> s;
 	if (direction == 0 && rate > 0 && channels != 0 && frames != 0) {
-		const Backend kind = BackendOf(uid);
+		const std::string device = uid != nullptr ? uid : "WASAPI:"; const Backend kind = BackendOf(uid);
 		if (!Tap::Allowed()) hr = E_ACCESSDENIED;
-		else switch (kind) {
+		else for (int again = 0; again < 8; ++again) {
+		switch (kind) {
 		case Backend::Shared: { auto o = std::make_unique<SharedOutput>(); hr = o->Open(uid, rate, channels, frames); s = std::move(o); break; }
 		case Backend::Exclusive: hr = OpenBlocks<ExclusiveOutput>(s, uid, rate, channels, frames); break;
 		case Backend::Asio: hr = OpenBlocks<AsioOutput>(s, uid, rate, channels, frames); break;
 		}
+		if (hr != AUDCLNT_E_DEVICE_IN_USE || kind == Backend::Asio || !(again > 0 || AsioDriver::GiveWay(device))) break;
+		s.reset(); Sleep(30); // (the chip was with the driver of our own input: it is free in a moment)
+		}
+		if (s) s->device = device;
 		if (SUCCEEDED(hr) && !s->tap.Open(rate, channels, (std::max)(s->buffer_frames, frames))) hr = E_ACCESSDENIED;
 		if (s) { s->stats = std::getenv("LB_AUDIO_STATS") != nullptr; QueryPerformanceFrequency(&s->hz); }
 	}
 	if (status != nullptr) *status = static_cast<std::int32_t>(hr);
 	std::fprintf(stderr, "LB_WASAPI open direction=%u rate=%.0f channels=%u io_frames=%u -> hr=%08lx mode=%s\n", direction, rate, channels, frames, static_cast<unsigned long>(hr), s ? s->mode : "none");
 	if (FAILED(hr)) return 0;
+	Playing::Begins(s->device);
 	std::fprintf(stderr, "LB_WASAPI stream buffer=%u period=%u stream_latency=%u lead=%u frames\n", s->InClientFrames(s->buffer_frames), s->InClientFrames(s->period_frames), s->InClientFrames(s->latency_frames), s->Lead());
 	return reinterpret_cast<std::uint64_t>(s.release());
 }
@@ -305,7 +323,7 @@ LB_SYSV inline void StreamClose(std::uint64_t handle)
 	if (s->stats) std::fprintf(stderr, " signal_cycles=%llu peak=%.6f max_cycle_us=%u", static_cast<unsigned long long>(s->signal_cycles), s->peak, s->max_cycle_us);
 	std::fprintf(stderr, " mode=%s\n", s->mode);
 	if (Stream::Current() == s) Stream::Current() = nullptr;
-	delete s;
+	Playing::Ends(s->device); delete s;
 }
 
 inline std::uintptr_t Resolve(const char* name)

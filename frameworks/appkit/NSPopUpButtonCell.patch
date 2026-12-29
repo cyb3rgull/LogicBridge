@@ -213,7 +213,7 @@
      // The size of a pop-up button follows the title it shows.
      if (![oldTitle isEqual: [super title]])
          [[self controlView] invalidateIntrinsicContentSize];
-@@ -683,6 +770,13 @@
+@@ -683,6 +770,27 @@
                  popUpTitleInsets(NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown, [self controlSize], &left, &taken);
              rect.origin.x += left;
              rect.size.width = MAX(0, rect.size.width - taken);
@@ -221,13 +221,27 @@
 +            // places "View:" beside the zoom pop-up of its plug-in windows by this rectangle; with the full height it stood 3 points too high.
 +            CGFloat line = ceil([[self attributedTitle] size].height);
 +            if (line > 0 && line < rect.size.height) {
-+                rect.origin.y += floor((rect.size.height - line) / 2 + 0.5);
++                CGFloat height = rect.size.height, middle = floor((height - line) / 2 + 0.5);
++
++                // LogicBridge (R577): a subclass that draws its title itself, starting from this area, gets the place macOS gives: the
++                // baseline does not depend on the size of the font. The numbers are those of Logic's own copy of the rule for the
++                // usual fonts (-[MAPopUpButtonCell mapopupbuttoncell_titleRectForBounds:]); that a larger font keeps the baseline follows
++                // from the insets of Retro Synth's menus (19 points in 29 down by 4, 13 points in 23 down by 1 or 2). Centered, they
++                // stood 2 to 5 points too low. The titles drawn here stay in the middle, as in the controls of Windows.
++                NSControlSize control = [self controlSize];
++                if (NS_EXTRA(NSButtonCell, self)->_bezelStyle == NSRoundedBezelStyle && control != NSMiniControlSize && [self font] != nil &&
++                    [self methodForSelector: @selector(titleRectForBounds:)] != [NSPopUpButtonCell instanceMethodForSelector: @selector(titleRectForBounds:)]) {
++                    CGFloat usual = [[NSFont systemFontOfSize: [NSFont systemFontSizeForControlSize: control]] ascender];
++                    middle = height <= 22 ? 2 : floor(height / 2 - (control == NSSmallControlSize ? 6 : 9));
++                    middle = floor(middle + usual - [[self font] ascender] + 0.5);
++                }
++                rect.origin.y += middle;
 +                rect.size.height = line;
 +            }
              return rect;
          }
          // Don't use the room used by the arrow, with some margin
-@@ -737,6 +831,41 @@
+@@ -737,6 +845,41 @@
  
      [self drawBorderAndBackgroundWithFrame: cellFrame inView: controlView];
      [self drawInteriorWithFrame: cellFrame inView: controlView];
@@ -269,7 +283,7 @@
  }
  
  - (void) drawBezelWithFrame: (NSRect) frame inView: (NSView *) controlView {
-@@ -774,11 +903,32 @@
+@@ -774,11 +917,32 @@
              return;
  
          NSRect arrowFrame = [self _arrowRectForRect: frame];
@@ -302,7 +316,7 @@
  }
  
  // QUIRK: a pop-up button (not a pull-down) is as wide as its widest item, not as the item that is
-@@ -797,7 +947,7 @@
+@@ -797,7 +961,7 @@
          NSString *title = [item title];
  
          if (![item isSeparatorItem])
@@ -311,7 +325,7 @@
      }
      return widest;
  }
-@@ -847,7 +997,9 @@
+@@ -847,7 +1011,9 @@
  
      case NSRegularControlSize:
      case NSControlSizeLarge:
@@ -322,7 +336,7 @@
          break;
  
      case NSSmallControlSize:
-@@ -868,6 +1020,16 @@
+@@ -868,6 +1034,16 @@
          // Doc.s for pulls down behavior are not correct, it just sets the title
          // to the argument and doesn't affect the selection
          [super setTitle: title];
@@ -339,7 +353,7 @@
      } else {
          NSMenuItem *item = [_menu itemWithTitle: title];
  
-@@ -907,6 +1069,13 @@
+@@ -907,6 +1083,13 @@
          untilMouseUp: (BOOL) flag
  {
      NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
@@ -353,7 +367,7 @@
      NSPoint origin = [controlView bounds].origin;
  
  #if 0
-@@ -948,6 +1117,12 @@
+@@ -948,6 +1131,12 @@
          [_menu _updateWithoutSubmenus];
          [center postNotificationName: NSMenuDidBeginTrackingNotification object: _menu];
      }
