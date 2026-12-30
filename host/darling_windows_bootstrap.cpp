@@ -385,6 +385,7 @@ std::string PathUtf8(const std::filesystem::path& path)
 }
 
 // LogicBridge: "title|guest path|title|guest path…" of the user's folders and of the drives.
+extern "C" void lb_start_watchers();
 static std::wstring WindowsPlaces()
 {
 	std::wstring list;
@@ -452,6 +453,7 @@ static std::string WindowsTimeZone()
 int DarwinBootstrap::Run(const std::filesystem::path& image_path,
 	const DarwinLaunchOptions& launch_options)
 {
+	lb_start_watchers();
 	DarwinLaunchOptions options = launch_options;
 	// LogicBridge: there is no launchservicesd on Windows. The frameworks are told so; -[NSApplication finishLaunching] waited
 	// five seconds for the event it would send.

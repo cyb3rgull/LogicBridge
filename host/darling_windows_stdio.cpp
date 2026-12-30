@@ -94,6 +94,7 @@ static __attribute__((sysv_abi)) LBRange lbUnion(LBRange a, LBRange b) {
 #include "../../../../outputs/LogicBridge/runtime/lb_libsystem_extra.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_missing.hpp"
 extern "C" char** darling_windows_environ = nullptr;
+extern "C" void lb_start_watchers() { lb_extra::StartWatchers(); lb_darwin::StartMkWatch(); } // LogicBridge: from DarwinBootstrap::Run
 // LogicBridge: symbols the host supplies to guest images whose own provider lacks them (see the dyld bind step).
 extern "C" std::uintptr_t lb_guest_supplement_symbol(const char* name) { if (auto p = lb_extra::Resolve(name)) return p; return lb_missing::Resolve(name); }
 static const bool lb_deferred_dump_hook = (lb_deferred::g_dump_guest_stack = &lb_objc4::DumpGuestStack, true);
@@ -3748,7 +3749,6 @@ namespace {
 thread_local std::string darling_pthread_name;
 std::mutex darling_pthread_name_mutex;
 std::unordered_map<std::uint64_t, std::string> darling_pthread_names;
-std::unordered_map<std::uint64_t, std::uint64_t> darling_pthread_ids;
 void RunPthreadTlsDestructors();
 void RunPthreadCleanupHandlers() noexcept;
 
@@ -3791,7 +3791,23 @@ void* (*function)(void*) = nullptr;
 	std::atomic_bool cancel_deferred = true;
 	std::mutex wait_mutex; // R540: the condition the thread waits for, so that a cancellation can wake it
 	DarlingCondition* waiting = nullptr;
+	HANDLE handle = nullptr; // R581: the thread's name for others (pthread_t) is its Windows number, the same as in pthread_self
+	std::uint64_t id = 0;
+	std::atomic_int phase = 0; // 1: nobody joins it. 2: it has ended. Who comes second gives the record back.
 };
+void ReleaseDarlingPthread(DarlingPthreadStart* start)
+{
+	{
+		std::lock_guard lock(darling_pthread_name_mutex);
+		darling_pthread_names.erase(start->id);
+	}
+	CloseHandle(start->handle);
+	delete start;
+}
+void EndDarlingPthread(DarlingPthreadStart* start) // (the last thing a thread does with its record)
+{
+	if (start->phase.exchange(2, std::memory_order_acq_rel) == 1) ReleaseDarlingPthread(start);
+}
 
 struct DarlingPthreadCancelled final {};
 thread_local DarlingPthreadStart* current_pthread_start = nullptr;
@@ -3805,7 +3821,7 @@ thread_local darling_pthread_cleanup_record* current_pthread_cleanup = nullptr;
 	RunPthreadTlsDestructors();
 	if (start != nullptr) {
 		start->result = result;
-		if (start->detached.load(std::memory_order_acquire)) delete start;
+		EndDarlingPthread(start);
 	}
 	ExitThread(0);
 }
@@ -3834,8 +3850,7 @@ DWORD WINAPI DarlingPthreadThunk(void* raw)
 	}
 	current_pthread_start = nullptr;
 	RunPthreadTlsDestructors();
-	if (start->detached.load(std::memory_order_acquire))
-		delete start;
+	EndDarlingPthread(start);
 	return 0;
 }
 
@@ -3954,11 +3969,7 @@ extern "C" int darling_windows_pthread_getname_np(std::uint64_t thread,
 	std::string name;
 	{
 		std::lock_guard lock(darling_pthread_name_mutex);
-		std::uint64_t lookup_thread = thread;
-		auto identity = darling_pthread_ids.find(thread);
-		if (identity != darling_pthread_ids.end())
-			lookup_thread = identity->second;
-		auto found = darling_pthread_names.find(lookup_thread);
+		auto found = darling_pthread_names.find(thread);
 		if (found == darling_pthread_names.end()) {
 			if (thread != darling_windows_pthread_self()) {
 				darling::windows_host::DarwinErrno::Set(22);
@@ -4159,42 +4170,33 @@ extern "C" int darling_windows_pthread_create(std::uint64_t* thread,
 	if (stack_size < 8u * 1024u * 1024u) stack_size = 8u * 1024u * 1024u;
 	DWORD native_thread_id = 0;
 	HANDLE handle = CreateThread(nullptr, stack_size, DarlingPthreadThunk, context.get(),
-		STACK_SIZE_PARAM_IS_A_RESERVATION, &native_thread_id);
+		STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED, &native_thread_id);
 	if (handle == nullptr) return 11;
-	const auto token = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
-	const auto thread_id = static_cast<std::uint64_t>(native_thread_id);
-	{
-		std::lock_guard lock(darling_pthread_mutex);
-		darling_pthreads.emplace(token, std::move(context));
-	}
-	{
-		std::lock_guard lock(darling_pthread_name_mutex);
-		darling_pthread_ids[token] = thread_id;
-	}
+	const auto token = static_cast<std::uint64_t>(native_thread_id);
+	context->handle = handle;
+	context->id = token;
+	context->phase.store(context->detached ? 1 : 0, std::memory_order_release);
 	*thread = token;
-	if (attr != nullptr && attr->detached) {
-		// The context remains owned by the map until the thunk observes the flag;
-		// remove the ownership here and let the thunk reclaim it after execution.
-		std::unique_ptr<DarlingPthreadStart> detached_context;
-		{
-			std::lock_guard lock(darling_pthread_mutex);
-			detached_context = std::move(darling_pthreads[token]);
-			darling_pthreads.erase(token);
-		}
-		detached_context.release();
+	if (context->detached) {
+		context.release(); // the thread's own
+	} else {
+		std::lock_guard lock(darling_pthread_mutex);
+		darling_pthreads[token] = std::move(context);
 	}
+	ResumeThread(handle);
 	return 0;
 }
 
 extern "C" int darling_windows_pthread_join(std::uint64_t thread, void** result)
 {
-	std::unique_ptr<DarlingPthreadStart>* context = nullptr;
-	HANDLE handle = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(thread));
+	DarlingPthreadStart* context = nullptr;
+	HANDLE handle = nullptr;
 	{
 		std::lock_guard lock(darling_pthread_mutex);
 		auto found = darling_pthreads.find(thread);
 		if (found == darling_pthreads.end()) return 3;
-		context = &found->second;
+		context = found->second.get();
+		handle = context->handle;
 	}
 	darling_windows_pthread_testcancel();
 	for (;;) {
@@ -4203,17 +4205,13 @@ extern "C" int darling_windows_pthread_join(std::uint64_t thread, void** result)
 		if (wait_result == WAIT_FAILED) return 4;
 		darling_windows_pthread_testcancel();
 	}
-	if (result != nullptr) *result = (*context)->result;
-	CloseHandle(handle);
+	if (result != nullptr) *result = context->result;
 	{
 		std::lock_guard lock(darling_pthread_mutex);
+		(void)darling_pthreads[thread].release();
 		darling_pthreads.erase(thread);
 	}
-	{
-		std::lock_guard lock(darling_pthread_name_mutex);
-		darling_pthread_names.erase(thread);
-		darling_pthread_ids.erase(thread);
-	}
+	ReleaseDarlingPthread(context); // (Windows can give the number to another thread from here on)
 	return 0;
 }
 
@@ -4244,7 +4242,6 @@ extern "C" int darling_windows_pthread_join_i386(std::uint32_t thread,
 extern "C" int darling_windows_pthread_detach(std::uint64_t thread)
 {
 	std::unique_ptr<DarlingPthreadStart> context;
-	HANDLE handle = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(thread));
 	{
 		std::lock_guard lock(darling_pthread_mutex);
 		auto found = darling_pthreads.find(thread);
@@ -4253,13 +4250,8 @@ extern "C" int darling_windows_pthread_detach(std::uint64_t thread)
 		darling_pthreads.erase(found);
 	}
 	context->detached.store(true, std::memory_order_release);
-	context.release();
-	{
-		std::lock_guard lock(darling_pthread_name_mutex);
-		darling_pthread_names.erase(thread);
-		darling_pthread_ids.erase(thread);
-	}
-	CloseHandle(handle);
+	auto* start = context.release();
+	if (start->phase.exchange(1, std::memory_order_acq_rel) == 2) ReleaseDarlingPthread(start);
 	return 0;
 }
 
@@ -4270,23 +4262,18 @@ extern "C" int darling_windows_pthread_threadid_np(std::uint64_t thread,
 		darling::windows_host::DarwinErrno::Set(22);
 		return 22;
 	}
-	if (thread == 0) {
+	if (thread == 0 || thread == darling_windows_pthread_self()) {
 		*thread_id = darling_windows_pthread_self();
 		return 0;
 	}
-	{
-		std::lock_guard lock(darling_pthread_mutex);
-		if (darling_pthreads.find(thread) == darling_pthreads.end()) {
-			darling::windows_host::DarwinErrno::Set(22);
-			return 22;
-		}
-	}
-	const auto native_id = GetThreadId(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(thread)));
-	if (native_id == 0) {
+	const HANDLE handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(thread));
+	const bool ours = handle != nullptr && GetProcessIdOfThread(handle) == GetCurrentProcessId();
+	if (handle != nullptr) CloseHandle(handle);
+	if (!ours) {
 		darling::windows_host::DarwinErrno::Set(22);
 		return 22;
 	}
-	*thread_id = native_id;
+	*thread_id = thread;
 	return 0;
 }
 

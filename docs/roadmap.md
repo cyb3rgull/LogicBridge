@@ -7,10 +7,12 @@
 - [ ] Test with an unmodified App Store copy of Logic Pro 13.0: installation, start, signature check
 - [ ] Measure installation times for a disk image and for a folder
 - [x] Run on a second computer with another graphics card (first test report, December 2026)
-- [ ] Work on a whole song from start to end without a restart
+- [x] Work on whole songs from start to end without a restart (automatic test, 26 songs in a row)
 
 ## Known gaps
 
+- [ ] Memory still grows by about 85 MB per song
+- [ ] Hours of recording from a real audio interface are not tested
 - [ ] Neural characters of the Mastering Assistant
 - [ ] MIDI keyboards and controllers are tested with simulated devices only
 - [ ] Dragging regions from Logic to Explorer

@@ -1,4 +1,5 @@
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import <AppKit/NSNib.h>
 #import <AppKit/NSNibLoading.h>
 #import <AppKit/NSRaise.h>
@@ -11,6 +12,10 @@
 // How many views have a controller. While it is zero the appearance
 // bookkeeping has nothing to look for and skips walking view hierarchies.
 static NSUInteger linkedViewCount;
+
+// The top-level objects of the nib the controller loaded. Like a window controller it owns them, once for the nib and
+// once for the array, and lets go of both when it goes (R581: before, whatever came out of such a nib stayed for good).
+static char topLevelObjectsKey;
 
 // A view's controller is its next responder, and the controller's next responder is what followed the view before
 // (normally its superview; -[NSView _setSuperview:] keeps that up to date). A view the controller lets go of goes back
@@ -62,7 +67,7 @@ NS_EXTRA_SYNTHESIZE_COPY(NSViewController, identifier, _identifier, NSUserInterf
         NSString *bundleIdentifier =
                 [coder decodeObjectForKey: @"NSNibBundleIdentifier"];
         if (bundleIdentifier != nil)
-            _nibBundle = [NSBundle bundleWithIdentifier: bundleIdentifier];
+            _nibBundle = [[NSBundle bundleWithIdentifier: bundleIdentifier] retain];
         else if (_nibName != nil) {
             // R562: a controller in a nib that names no bundle for its view's nib means the one it is loaded from, whatever bundle its class is in
             NSBundle *loading = [NSBundle currentNibLoadingBundle];
@@ -90,7 +95,16 @@ NS_EXTRA_SYNTHESIZE_COPY(NSViewController, identifier, _identifier, NSUserInterf
 }
 
 - (void) dealloc {
+    // (R581: the view was let go of by nobody: every window and every editor that had one stayed in memory)
     unlinkView(self, _view);
+    [_view release];
+    _view = nil;
+    [_representedObject release];
+    [_title release];
+    [_nibName release];
+    [_nibBundle release];
+    [(NSArray *) objc_getAssociatedObject(self, &topLevelObjectsKey) makeObjectsPerformSelector: @selector(release)];
+    objc_setAssociatedObject(self, &topLevelObjectsKey, nil, OBJC_ASSOCIATION_RETAIN);
     if (NS_EXTRA_ALLOCATED(NSViewController, self)) {
         [NS_EXTRA(NSViewController, self)->_externalObjectsTableForViewLoading release];
         [NS_EXTRA(NSViewController, self)->_identifier release];
@@ -305,8 +319,17 @@ NS_EXTRA_SYNTHESIZE_COPY(NSViewController, identifier, _identifier, NSUserInterf
         NSLog(@"NSViewController unable to find nib named %@, bundle=%@", name,
               bundle);
 
+    NSMutableArray *objects = [NSMutableArray array];
+    [nameTable setObject: objects forKey: NSNibTopLevelObjects];
+
     // The path is resolved already; the bundle still supplies the nib's resources.
     [bundle _loadNibAtPath: path externalNameTable: nameTable withZone: NULL];
+
+    NSArray *earlier = objc_getAssociatedObject(self, &topLevelObjectsKey);
+    if (earlier != nil)
+        [objects addObjectsFromArray: earlier];
+    if ([objects count] != 0)
+        objc_setAssociatedObject(self, &topLevelObjectsKey, objects, OBJC_ASSOCIATION_RETAIN);
 }
 
 // The editors are the objects that announced uncommitted changes with -objectDidBeginEditing:, normally the

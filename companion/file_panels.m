@@ -633,6 +633,11 @@ static signed char LBPortalBegin(void *object, void *window, void *handler) {
         MSG(id, id, id, id)(C("NSArray"), S("arrayWithObjects:"), STR("kCFRunLoopDefaultMode"), STR("NSModalPanelRunLoopMode"), nil));
     return 1;
 }
+// (R581) A panel comes out of its nib with a reference for whoever loaded it, and nobody gave that one back: every save and every export left a panel behind, with
+// its views and pictures. Its receiver gets it autoreleased, as on macOS; a panel that waits or is open is held by the ones above.
+static id (*sSavePanel)(id, SEL), (*sOpenPanel)(id, SEL);
+static id LBSavePanel(id self, SEL cmd) { return MSG(id)(sSavePanel(self, cmd), S("autorelease")); }
+static id LBOpenPanel(id self, SEL cmd) { return MSG(id)(sOpenPanel(self, cmd), S("autorelease")); }
 static void *swap(const char *name, const char *sel, void *to) {
     Class c = objc_getClass(name);
     Method m = c ? class_getInstanceMethod(c, S(sel)) : NULL;
@@ -644,6 +649,12 @@ static void *swap(const char *name, const char *sel, void *to) {
 __attribute__((constructor)) static void LBInstallPanelLook(void) {
     if (objc_getClass("_NSSavePanelNavigation") == Nil) return;
     const char *nav = "_NSSavePanelNavigation";
+    if (!getenv("LB_KEEP_PANELS")) {
+        Method m = class_getClassMethod(objc_getClass("NSSavePanel"), S("savePanel"));
+        if (m) sSavePanel = (void *) method_setImplementation(m, (IMP) LBSavePanel);
+        m = class_getClassMethod(objc_getClass("NSOpenPanel"), S("openPanel"));
+        if (m) sOpenPanel = (void *) method_setImplementation(m, (IMP) LBOpenPanel);
+    }
     sInstallLayout = swap(nav, "installLayout", (void *) LBInstallLayout);
     sOptions = swap(nav, "_updateOptionsButton", (void *) LBOptions);
     sReload = swap("_NSFileSystemDataSource", "reload", (void *) LBReload);

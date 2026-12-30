@@ -1094,7 +1094,61 @@
  
  - (void) beep {
      if (lbws_beep != NULL)
-@@ -1261,8 +1979,9 @@
+@@ -1195,6 +1913,7 @@
+ // contents stay Logic's. LB_INWINDOW_MENU=1 brings back the bar drawn inside the window.
+ extern uint64_t lbws_menu_create(uint32_t bar);
+ extern void lbws_menu_reset(uint64_t menu);
++extern void lbws_menu_destroy(uint64_t menu);
+ extern void lbws_menu_append(uint64_t menu, uint32_t ident, uint32_t flags, const char *utf8, uint64_t submenu);
+ extern void lbws_window_set_menu(uint64_t window, uint64_t menu);
+ extern uint32_t lbws_menu_popup(uint64_t window, uint64_t menu, double sx, double sy);
+@@ -1236,8 +1955,35 @@
+     LBIdentByItem = [[NSMapTable weakToStrongObjectsMapTable] retain];
+ }
+ 
++// The Windows menu of an NSMenu goes with it (R581: before, each project left the 18 of its menu bar behind, each contextual menu its own; Windows
++// gives a program 10,000). Not at once: a bar or a menu that is on the screen may still name it until the next sync.
++static NSMutableDictionary *LBAllMenus;    // NSNumber (HMENU) -> NSNumber (when its NSMenu was first seen gone, 0 while it is there)
++
++static void LBDestroyOldMenus(void) {
++    static NSTimeInterval last;
++    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
++    if (LBAllMenus == nil || now - last < 2 || lbws_menu_tracking())
++        return;
++    last = now;
++    for (NSNumber *handle in [LBAllMenus allKeys]) {
++        if ([LBMenuByNativeHandle objectForKey: handle] != nil)
++            continue;
++        double gone = [[LBAllMenus objectForKey: handle] doubleValue];
++        if (gone == 0) {
++            [LBAllMenus setObject: [NSNumber numberWithDouble: now] forKey: handle];
++        } else if (now - gone > 3) {
++            // (Windows destroys submenus with their menu; each of them has its own NSMenu here, so they are taken out first)
++            lbws_menu_reset([handle unsignedLongLongValue]);
++            lbws_menu_destroy([handle unsignedLongLongValue]);
++            [LBMenuByNativeHandle removeObjectForKey: handle];
++            [LBAllMenus removeObjectForKey: handle];
++        }
++    }
++}
++
+ static uint64_t LBNativeHandleForMenu(NSMenu *menu, BOOL bar) {
+     LBNativeMenuTables();
++    LBDestroyOldMenus();
+     NSNumber *known = [LBNativeHandleByMenu objectForKey: menu];
+     if (known != nil)
+         return [known unsignedLongLongValue];
+@@ -1247,6 +1993,9 @@
+     NSNumber *number = [NSNumber numberWithUnsignedLongLong: handle];
+     [LBNativeHandleByMenu setObject: number forKey: menu];
+     [LBMenuByNativeHandle setObject: menu forKey: number];
++    if (LBAllMenus == nil)
++        LBAllMenus = [[NSMutableDictionary alloc] init];
++    [LBAllMenus setObject: [NSNumber numberWithDouble: 0] forKey: number];
+     return handle;
+ }
+ 
+@@ -1261,8 +2010,9 @@
      return next;
  }
  
@@ -1105,7 +1159,7 @@
  static NSString *LBKeyEquivalentText(NSMenuItem *item) {
      NSString *key = [item keyEquivalent];
      if ([key length] == 0)
-@@ -1270,10 +1989,10 @@
+@@ -1270,10 +2020,10 @@
      NSUInteger flags = [item keyEquivalentModifierMask];
      unichar c = [key characterAtIndex: 0];
      NSMutableString *text = [NSMutableString string];
@@ -1119,7 +1173,7 @@
      NSString *name = nil;
      switch (c) {
      case '\r': case 0x03: name = @"Enter"; break;
-@@ -1298,8 +2017,27 @@
+@@ -1298,8 +2048,27 @@
          else
              name = [[NSString stringWithCharacters: &c length: 1] uppercaseString];
      }
@@ -1148,7 +1202,7 @@
  }
  
  // Fills the native menu from the NSMenu as it is now. deep 1 updates and fills the submenus too (a pop-up tracked
-@@ -1320,6 +2058,10 @@
+@@ -1320,6 +2089,10 @@
              continue;
          }
          NSString *title = [item title] ?: @"";
@@ -1159,7 +1213,7 @@
          // The first item of the main menu is the application menu; macOS shows it under the application's name
          // whatever the item's own title is.
          if (bar && item == [menu itemAtIndex: 0]) {
-@@ -1337,6 +2079,8 @@
+@@ -1337,6 +2110,8 @@
          if (submenu != nil) {
              sub = LBNativeHandleForMenu(submenu, NO);
              flags |= 8;
@@ -1168,7 +1222,7 @@
              if (deep && sub != 0) {
                  if (deep == 1)
                      [submenu _updateWithoutSubmenus];
-@@ -1347,7 +2091,9 @@
+@@ -1347,7 +2122,9 @@
              if (keys != nil)
                  title = [NSString stringWithFormat: @"%@\t%@", title, keys];
          }
@@ -1179,7 +1233,7 @@
              flags |= 2;
          if ([item state] == NSOnState)
              flags |= 4;
-@@ -1381,6 +2127,10 @@
+@@ -1381,6 +2158,10 @@
              continue;
          if (![window respondsToSelector: @selector(hasMainMenu)] || ![window hasMainMenu])
              continue;
@@ -1190,7 +1244,7 @@
          uint64_t host = [(Win32Window *) platform lb_hostHandle];
          if (host != 0)
              lbws_window_set_menu(host, LBNativeBar);
-@@ -1394,7 +2144,102 @@
+@@ -1394,7 +2175,102 @@
      dispatch_async_f(dispatch_get_main_queue(), NULL, LBNativeMenuSync);
  }
  
@@ -1293,7 +1347,7 @@
      LBNativeMenuTables();
      if (type == 14) { // about to open: refresh from the NSMenu, then let the host show it
          NSMenu *menu = [LBMenuByNativeHandle objectForKey: [NSNumber numberWithUnsignedLongLong: handle]];
-@@ -1414,13 +2259,7 @@
+@@ -1414,13 +2290,7 @@
              lbws_menu_ready();
          }
      } else if (type == 15) {

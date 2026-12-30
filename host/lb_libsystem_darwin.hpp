@@ -302,8 +302,7 @@ inline DWORD WINAPI MkTimerWatch(LPVOID)
         std::fflush(stderr);
     }
 }
-inline const bool g_mk_watch = std::getenv("LB_TRACE_MKTIMER") != nullptr &&
-    CreateThread(nullptr, 0, MkTimerWatch, nullptr, 0, nullptr) != nullptr;
+inline void StartMkWatch() { if (std::getenv("LB_TRACE_MKTIMER")) CreateThread(nullptr, 0, MkTimerWatch, nullptr, 0, nullptr); } // (from main(), see StartWatchers)
 
 // ------------------------------------------------------------ Mach port queries
 LB_SYSV inline int PortGetAttributes(port_t, port_t, int flavor, int* info, std::uint32_t* count)

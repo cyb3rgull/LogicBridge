@@ -70,6 +70,11 @@ static CFStringRef inTable(CFStringRef words) { // (Logic's own table; one spell
         CFRelease(key);
         if (found) return said;
     }
+    // (R581: the box in an alert. Logic has it in its windows only, where it is a key of theirs.)
+    if (CFEqual(words, CFSTR("Do not show this message again"))) {
+        CFStringRef said = (CFStringRef) ((id (*)(id, SEL, id, id, id)) objc_msgSend)(logic, S("localizedStringForKey:value:table:"), (id) CFSTR("100165.title"), (id) CFSTR("\1"), (id) CFSTR("ImportAudioChannelModeDialog"));
+        if (said && !CFEqual(said, CFSTR("\1"))) return said;
+    }
     return NULL;
 }
 static id (*sLocalized)(id, SEL, id, id, id);

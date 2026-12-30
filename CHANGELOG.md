@@ -2,6 +2,23 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.581 (R581) · 30 December 2026
+
+Whole songs, for hours, without a restart. An automatic test now records, cuts, mixes, saves and exports one song after the other. What it found is fixed here. In the last run it finished 26 songs in 3 hours and 20 minutes without a fault, a crash or a dropout.
+
+**Fixed**
+- **Memory:** working on one song after the other left about 1.9 GB behind per song, now about 85 MB. Views, windows, tracking areas and save dialogs that were closed stayed in memory, delayed calls held on to their objects, and every drawn view kept its own work space.
+- Sound no longer breaks off once about 20 seconds after the start. The search for audio devices asked the ASIO driver while it was already playing.
+- A rare hang at the start is gone (about 3 of 100 starts before, none in 9,500 afterwards).
+- Work that one thread hands to another arrives. Before, some of it was never done, or the caller waited forever.
+- New objects no longer inherit the observers of old ones that were at the same address.
+- Windows menus and the handles of ended threads are given back.
+- A second project opens in a maximised window, as the first one does.
+- The box *Do not show this message again* appears in Logic's language.
+
+**Known**
+- Memory still grows a little with every song. Hours of recording from a real audio interface have not been tested.
+
 ## 0.578 (R578) · 29 December 2026
 
 Thanks to the first tester for a careful report.

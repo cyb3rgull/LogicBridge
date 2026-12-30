@@ -1913,6 +1913,7 @@ __attribute__((constructor)) static void LBInstallThrowTrace(void)
 // contents stay Logic's. LB_INWINDOW_MENU=1 brings back the bar drawn inside the window.
 extern uint64_t lbws_menu_create(uint32_t bar);
 extern void lbws_menu_reset(uint64_t menu);
+extern void lbws_menu_destroy(uint64_t menu);
 extern void lbws_menu_append(uint64_t menu, uint32_t ident, uint32_t flags, const char *utf8, uint64_t submenu);
 extern void lbws_window_set_menu(uint64_t window, uint64_t menu);
 extern uint32_t lbws_menu_popup(uint64_t window, uint64_t menu, double sx, double sy);
@@ -1954,8 +1955,35 @@ static void LBNativeMenuTables(void) {
     LBIdentByItem = [[NSMapTable weakToStrongObjectsMapTable] retain];
 }
 
+// The Windows menu of an NSMenu goes with it (R581: before, each project left the 18 of its menu bar behind, each contextual menu its own; Windows
+// gives a program 10,000). Not at once: a bar or a menu that is on the screen may still name it until the next sync.
+static NSMutableDictionary *LBAllMenus;    // NSNumber (HMENU) -> NSNumber (when its NSMenu was first seen gone, 0 while it is there)
+
+static void LBDestroyOldMenus(void) {
+    static NSTimeInterval last;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (LBAllMenus == nil || now - last < 2 || lbws_menu_tracking())
+        return;
+    last = now;
+    for (NSNumber *handle in [LBAllMenus allKeys]) {
+        if ([LBMenuByNativeHandle objectForKey: handle] != nil)
+            continue;
+        double gone = [[LBAllMenus objectForKey: handle] doubleValue];
+        if (gone == 0) {
+            [LBAllMenus setObject: [NSNumber numberWithDouble: now] forKey: handle];
+        } else if (now - gone > 3) {
+            // (Windows destroys submenus with their menu; each of them has its own NSMenu here, so they are taken out first)
+            lbws_menu_reset([handle unsignedLongLongValue]);
+            lbws_menu_destroy([handle unsignedLongLongValue]);
+            [LBMenuByNativeHandle removeObjectForKey: handle];
+            [LBAllMenus removeObjectForKey: handle];
+        }
+    }
+}
+
 static uint64_t LBNativeHandleForMenu(NSMenu *menu, BOOL bar) {
     LBNativeMenuTables();
+    LBDestroyOldMenus();
     NSNumber *known = [LBNativeHandleByMenu objectForKey: menu];
     if (known != nil)
         return [known unsignedLongLongValue];
@@ -1965,6 +1993,9 @@ static uint64_t LBNativeHandleForMenu(NSMenu *menu, BOOL bar) {
     NSNumber *number = [NSNumber numberWithUnsignedLongLong: handle];
     [LBNativeHandleByMenu setObject: number forKey: menu];
     [LBMenuByNativeHandle setObject: menu forKey: number];
+    if (LBAllMenus == nil)
+        LBAllMenus = [[NSMutableDictionary alloc] init];
+    [LBAllMenus setObject: [NSNumber numberWithDouble: 0] forKey: number];
     return handle;
 }
 

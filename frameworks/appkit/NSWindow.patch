@@ -140,12 +140,25 @@
      return self;
  }
  
-@@ -1178,15 +1242,28 @@
+@@ -1166,6 +1230,7 @@
+     [NS_EXTRA(NSWindow, self)->_sessionToplevelName release];
+     [NS_EXTRA(NSWindow, self)->_subtitle release];
+     [NS_EXTRA(NSWindow, self)->_childWindows release];
++    [NS_EXTRA(NSWindow, self)->_drawers release];
+     [NS_EXTRA(NSWindow, self)->_representedFilename release];
+     [_representedURL release];
+     [NS_EXTRA(NSWindow, self)->_title release];
+@@ -1178,15 +1243,33 @@
      [delegate release];
      objc_storeWeak((id *) &NS_EXTRA(NSWindow, self)->_windowController, nil);
      objc_storeWeak(&NS_EXTRA(NSWindow, self)->_appearanceSource, nil);
 +    [objc_getAssociatedObject(self, &lbPrimaryFailureContext) invalidate];
 +    objc_setAssociatedObject(self, &lbPrimaryFailureContext, nil, OBJC_ASSOCIATION_ASSIGN);
++    [_toolbar _setWindow: nil]; // (it was never released: its items, their views and what those hold stayed)
++    [_toolbar release];
++    _toolbar = nil;
++    [_defaultButtonCell release];
++    _defaultButtonCell = nil;
      [_backgroundView setNextResponder: nil];
      [_backgroundView _setWindow: nil];
      [_backgroundView release];
@@ -169,7 +182,7 @@
      [NS_EXTRA(NSWindow, self)->_draggedTypes release];
      [NS_EXTRA(NSWindow, self)->_trackingAreas release];
      [NS_EXTRA(NSWindow, self)->_mouseDownViews release];
-@@ -1200,6 +1277,7 @@
+@@ -1200,6 +1283,7 @@
      [NS_EXTRA(NSWindow, self)->_colorSpace release];
      [NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers release];
      // A weak slot has to be unregistered before the memory holding it goes.
@@ -177,7 +190,7 @@
      objc_storeWeak((id *) &_firstResponder, nil);
      NS_EXTRA_FREE(NSWindow, self);
      [super dealloc];
-@@ -1212,11 +1290,29 @@
+@@ -1212,11 +1296,29 @@
          title = [self miniwindowTitle];
      else
          title = [self title];
@@ -209,7 +222,7 @@
  }
  
  /*
-@@ -1561,7 +1657,7 @@
+@@ -1561,7 +1663,7 @@
  }
  
  - (NSView *) initialFirstResponder {
@@ -218,7 +231,7 @@
  }
  
  - (void) setDelegate: (id<NSWindowDelegate>) delegate {
-@@ -1720,10 +1816,30 @@
+@@ -1720,10 +1822,30 @@
      return NS_EXTRA(NSWindow, self)->_animationContext;
  }
  
@@ -249,7 +262,7 @@
      BOOL didSize = !NSEqualSizes(newFrame.size, _frame.size);
      BOOL didMove = !NSEqualPoints(newFrame.origin, _frame.origin);
      NSSize moved = NSMakeSize(newFrame.origin.x - _frame.origin.x, newFrame.origin.y - _frame.origin.y);
-@@ -1747,6 +1863,8 @@
+@@ -1747,6 +1869,8 @@
          [self _moveChildWindowsBy: moved];
          [self postNotificationName: NSWindowDidMoveNotification];
      }
@@ -258,7 +271,7 @@
  
      // If you setFrame:display:YES before rearranging views with only setFrame:
      // calls (which do not mark the view for display) Cocoa will properly
-@@ -1777,19 +1895,24 @@
+@@ -1777,19 +1901,24 @@
      [self setFrame: frame display: YES];
  }
  
@@ -292,7 +305,7 @@
  }
  
  // The window system limits user resizing to the sizes below, which a platform window reads when
-@@ -1963,6 +2086,8 @@
+@@ -1963,6 +2092,8 @@
      NSSize size = [controller preferredContentSize];
      if (NSEqualSizes(size, NSZeroSize))
          size = [[controller view] frame].size;
@@ -301,7 +314,7 @@
      NSWindow *window = [[[self alloc]
              initWithContentRect: NSMakeRect(0, 0, size.width, size.height)
                        styleMask: NSTitledWindowMask | NSClosableWindowMask |
-@@ -1993,6 +2118,13 @@
+@@ -1993,6 +2124,13 @@
      if (_contentView != nil)
          [view setFrame: [_contentView frame]];
  
@@ -315,7 +328,7 @@
      [_contentView removeFromSuperview];
      [_contentView release];
  
-@@ -2002,7 +2134,8 @@
+@@ -2002,7 +2140,8 @@
  }
  
  - (void) setInitialFirstResponder: (NSView *) view {
@@ -325,7 +338,7 @@
  }
  
  - (void) setMiniwindowImage: (NSImage *) image {
-@@ -2049,13 +2182,30 @@
+@@ -2049,13 +2188,30 @@
      NSRect backgroundBounds = [self _backgroundView].bounds;
      NSPoint toolbarOrigin;
      toolbarOrigin.x = backgroundBounds.origin.x;
@@ -357,7 +370,7 @@
  }
  
  - (void) setToolbar: (NSToolbar *) toolbar {
-@@ -2525,11 +2675,15 @@
+@@ -2525,11 +2681,15 @@
      return NSWindowOcclusionStateVisible;
  }
  
@@ -373,7 +386,7 @@
      return ([NSApp mainWindow] == self) ? YES : NO;
  }
  
-@@ -2690,8 +2844,8 @@
+@@ -2690,8 +2850,8 @@
  // title bar, the title's visibility and the standard buttons.
  - (void) _titlebarVisibilityChanged {
      [self _updatePlatformTitlebarKindForStyleMask: NS_EXTRA(NSWindow, self)->_styleMask];
@@ -384,7 +397,7 @@
  }
  
  - (BOOL) titlebarAppearsTransparent {
-@@ -2751,6 +2905,7 @@
+@@ -2751,6 +2911,7 @@
      if ([_toolbar _view] != nil && ![[_toolbar _view] isHidden]) {
          result.size.height += [[_toolbar _view] frame].size.height;
      }
@@ -392,7 +405,7 @@
  
      return result;
  }
-@@ -2765,6 +2920,15 @@
+@@ -2765,6 +2926,15 @@
  - (NSRect) constrainFrameRect: (NSRect) rect toScreen: (NSScreen *) screen {
      if (!(NS_EXTRA(NSWindow, self)->_styleMask & NSWindowStyleMaskTitled)) {
          return rect;
@@ -408,7 +421,7 @@
      }
      return constrainRectToScreen(rect, screen);
  }
-@@ -2982,7 +3146,9 @@
+@@ -2982,7 +3152,9 @@
  }
  
  - (void) makeMainWindow {
@@ -419,7 +432,7 @@
  }
  
  - (void) becomeKeyWindow {
-@@ -3258,6 +3424,38 @@
+@@ -3258,6 +3430,38 @@
      return NS_EXTRA(NSWindow, self)->_viewsNeedDisplay;
  }
  
@@ -458,7 +471,7 @@
  - (void) setViewsNeedDisplay: (BOOL) viewsNeedDisplay {
      if (viewsNeedDisplay == NS_EXTRA(NSWindow, self)->_viewsNeedDisplay) {
          // the desired state is already the active one; do nothing
-@@ -3277,11 +3475,11 @@
+@@ -3277,11 +3481,11 @@
  
      // Be sure we don't accumulate unneeded perform operations.
      NSRunLoop *runLoop = [NSRunLoop currentRunLoop];
@@ -474,7 +487,7 @@
                      argument: nil
                         order: 0
                         modes: [NSArray arrayWithObjects:
-@@ -3323,7 +3521,22 @@
+@@ -3323,7 +3527,22 @@
          doFlush = NO;
      }
      if (doFlush) {
@@ -498,7 +511,7 @@
      }
  }
  
-@@ -3341,35 +3554,66 @@
+@@ -3341,35 +3560,66 @@
  
      {
          NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -591,7 +604,7 @@
      }
  }
  
-@@ -3400,8 +3644,10 @@
+@@ -3400,8 +3650,10 @@
      // gets 301 and one that needs 300.25 gets 300 (macOS 26.7.3), with no further fitting. A
      // fractional size would not survive the window system's whole pixels and would ask for the
      // same fit again after every resize.
@@ -604,7 +617,7 @@
  
      if (size.width < 0 || size.height < 0 || NSEqualSizes(size, content.size)) {
          DarlingLayoutSetLastGeneration(_contentView, DarlingLayoutKindWindowFit, generation);
-@@ -3425,7 +3671,18 @@
+@@ -3425,7 +3677,18 @@
  - (void) _layoutAndDisplayIfNeeded {
      if ([self isVisible] && ![self isMiniaturized]) {
          [self _fitContentSizeToConstraints];
@@ -624,7 +637,7 @@
      }
      [self displayIfNeeded];
  }
-@@ -3521,10 +3778,104 @@
+@@ -3521,10 +3784,104 @@
      [self _invalidateTrackingAreas];
  }
  
@@ -729,7 +742,7 @@
  }
  
  // This shall be received in case of
-@@ -3544,6 +3895,7 @@
+@@ -3544,6 +3901,7 @@
      if (NS_EXTRA(NSWindow, self)->_trackingAreas != nil) {
          return;
      }
@@ -737,7 +750,7 @@
      NSInteger count;
      BOOL toolTipsAllowed =
              [NSApp isActive] || [self allowsToolTipsWhenApplicationIsInactive];
-@@ -3602,25 +3954,24 @@
+@@ -3602,25 +3960,24 @@
          return;
      NS_EXTRA(NSWindow, self)->_isClosed = YES;
      NSTouchCancelAll(self);
@@ -775,7 +788,7 @@
  
      if (NS_EXTRA(NSWindow, self)->_releaseWhenClosed)
          [self autorelease];
-@@ -3648,13 +3999,8 @@
+@@ -3648,13 +4005,8 @@
      BOOL wasVisible = NS_EXTRA(NSWindow, self)->_isVisible;
      NSArray *appearance = nil;
  
@@ -791,7 +804,7 @@
      switch (place) {
      case NSWindowAbove:
          [self _willOrderOnScreen: YES];
-@@ -3673,8 +4019,11 @@
+@@ -3673,8 +4025,11 @@
             a window front, the window is not displayed right (black,
             incomplete). This may be the right place to do this, maybe not,
             further investigation is required.
@@ -804,7 +817,7 @@
          // This is here since it would seem that doing this any earlier will not
          // work.
          if (![self isKindOfClass: [NSPanel class]] &&
-@@ -3700,8 +4049,11 @@
+@@ -3700,8 +4055,11 @@
             a window front, the window is not displayed right (black,
             incomplete). This may be the right place to do this, maybe not,
             further investigation is required.
@@ -817,7 +830,7 @@
          // This is here since it would seem that doing this any earlier will not
          // work.
          if (![self isKindOfClass: [NSPanel class]] &&
-@@ -3735,12 +4087,26 @@
+@@ -3735,12 +4093,26 @@
          }
          if ([self isKeyWindow])
              [self _passKeyToFrontmostWindow];
@@ -845,7 +858,7 @@
  }
  
  // Like macOS, ordering out the key window makes the frontmost remaining
-@@ -3791,7 +4157,7 @@
+@@ -3791,7 +4163,7 @@
                                     untilDate: untilDate
                                        inMode: mode
                                       dequeue: dequeue];
@@ -854,7 +867,7 @@
  
      return event;
  }
-@@ -3902,6 +4268,18 @@
+@@ -3902,6 +4274,18 @@
  // A mouse click in a window that is not key makes it key (a click does not wait for the window
  // system's focus, which on its own does not always hand out the key status). A panel that becomes key
  // only if needed takes it only for a click on a view that needs the panel to be key.
@@ -873,7 +886,7 @@
  // The left click that finds a window not key (the click that activates it) is
  // delivered only to a view that accepts first mouse; for any other view it only
  // makes the window key (if it is not already), and the matching release and
-@@ -3916,7 +4294,7 @@
+@@ -3916,7 +4300,7 @@
      BOOL wasKey = [self isKeyWindow];
      if ([event isKindOfClass: [NSEvent_mouse class]] && [(NSEvent_mouse *) event _hasWindowKeyStateOnArrival])
          wasKey = [(NSEvent_mouse *) event _windowWasKeyOnArrival];
@@ -882,7 +895,7 @@
          return NO;
      return ![view acceptsFirstMouse: event];
  }
-@@ -3924,8 +4302,7 @@
+@@ -3924,8 +4308,7 @@
  - (void) _makeKeyForMouseDownInView: (NSView *) view {
      if ([self isKeyWindow] || ![self canBecomeKeyWindow])
          return;
@@ -892,7 +905,7 @@
          return;
      [self makeKeyWindow];
  }
-@@ -3960,6 +4337,148 @@
+@@ -3960,6 +4343,148 @@
      }
  }
  
@@ -1041,7 +1054,7 @@
  - (void) sendEvent: (NSEvent *) event {
      if (([event type] == NSEventTypeKeyDown || [event type] == NSEventTypeKeyUp) && getenv("LB_TRACE_EVENTS") != NULL)
          fprintf(stderr, "LB_EVENT window %s got key%s code=%u firstResponder=%s\n", class_getName([self class]),
-@@ -3968,6 +4487,23 @@
+@@ -3968,6 +4493,23 @@
      // Some events can cause our window to be destroyed
      // So make sure self lives at least through this current run loop...
      [[self retain] autorelease];
@@ -1065,7 +1078,7 @@
  
      if (NS_EXTRA(NSWindow, self)->_sheetContext != nil) {
          NSView *view = [_backgroundView hitTest: [event locationInWindow]];
-@@ -3999,12 +4535,52 @@
+@@ -3999,12 +4541,52 @@
                      sendEvent: [(NSEvent_CoreGraphics *)
                                                 event coreGraphicsEvent]];
              return;
@@ -1119,7 +1132,7 @@
  
      BOOL shouldValidateToolbarItems = YES;
      // OK let's see if anyone else wants it.
-@@ -4013,7 +4589,9 @@
+@@ -4013,7 +4595,9 @@
      case NSLeftMouseDown: {
          NSView *view = [_backgroundView hitTest: [event locationInWindow]];
  
@@ -1129,7 +1142,7 @@
              [self _makeKeyForMouseDownInView: view];
              break;
          }
-@@ -4026,13 +4604,46 @@
+@@ -4026,13 +4610,46 @@
  
          // Event goes to view, not first responder.
          [self _setMouseDownView: view forButton: 0];
@@ -1179,7 +1192,7 @@
  
      case NSRightMouseDown: {
          NSView *view = [_backgroundView hitTest: [event locationInWindow]];
-@@ -4080,17 +4691,33 @@
+@@ -4080,17 +4697,33 @@
      case NSMouseMoved: {
          NSView *hit = [_backgroundView hitTest: [event locationInWindow]];
  
@@ -1216,7 +1229,7 @@
  
      case NSRightMouseDragged:
          [[self _mouseDownViewForButton: 1] rightMouseDragged: event];
-@@ -4112,6 +4739,12 @@
+@@ -4112,6 +4745,12 @@
          break;
  
      case NSKeyDown:
@@ -1229,7 +1242,7 @@
          [[self _currentFirstResponder] keyDown: event];
          break;
  
-@@ -4175,6 +4808,13 @@
+@@ -4175,6 +4814,13 @@
                     withObject: nil
                     afterDelay: .5];
      }
@@ -1243,7 +1256,7 @@
  }
  
  // The toolbar is validated after events only while the window is shown: an event can close the window, and its
-@@ -4261,16 +4901,48 @@
+@@ -4261,16 +4907,48 @@
      NS_EXTRA(NSWindow, self)->_draggedTypes = nil;
  }
  
@@ -1302,7 +1315,7 @@
          view = [view superview];
      return view;
  }
-@@ -4301,6 +4973,7 @@
+@@ -4301,6 +4979,7 @@
                        source: (id) source
  {
      NSWindowLocalDraggingInfo *info = [[NSWindowLocalDraggingInfo alloc] init];
@@ -1310,7 +1323,7 @@
      info->_validItems = -1;
      info->_pasteboard = pasteboard;
      info->_image = image;
-@@ -4345,7 +5018,6 @@
+@@ -4345,7 +5024,6 @@
      if ([source respondsToSelector: @selector(draggedImage:beganAt:)])
          [source draggedImage: image beganAt: imageOrigin];
  
@@ -1318,7 +1331,7 @@
      id destination = nil;
      NSDragOperation operation = NSDragOperationNone;
      BOOL dropped = NO;
-@@ -4360,14 +5032,14 @@
+@@ -4360,14 +5038,14 @@
                  [info->_destinationWindow release];
                  info->_destinationWindow = [window retain];
              }
@@ -1335,7 +1348,7 @@
                  operation = NSDragOperationNone;
                  if ([destination respondsToSelector: @selector(draggingEntered:)])
                      operation = [destination draggingEntered: info];
-@@ -4430,13 +5102,110 @@
+@@ -4430,13 +5108,110 @@
      }
      if (!performed)
          operation = NSDragOperationNone;
@@ -1448,7 +1461,7 @@
  }
  
  - (void) dragImage: (NSImage *) image
-@@ -4503,6 +5272,9 @@
+@@ -4503,6 +5278,9 @@
      NSArray *appearance = [self _willChangeViewAppearanceForVisible: visible];
      NS_EXTRA(NSWindow, self)->_isVisible = visible;
      if (visible) {
@@ -1458,7 +1471,7 @@
          [[self platformWindow] showWindowWithoutActivation];
      } else {
          [[self platformWindow] hideWindow];
-@@ -5227,7 +5999,9 @@
+@@ -5227,7 +6005,9 @@
  - (void) _setSheetOriginAndFront {
      if (NS_EXTRA(NSWindow, self)->_sheetContext != nil) {
          [self _setSheetOrigin];
@@ -1469,7 +1482,7 @@
      }
  }
  
-@@ -5258,6 +6032,10 @@
+@@ -5258,6 +6038,10 @@
      [[sheet platformWindow] sheetOrderFrontFromFrame: sheetFrame
                                           aboveWindow: [self platformWindow]];
      [sheet makeKeyWindow];
@@ -1480,7 +1493,7 @@
  }
  
  - (void) _setSheetContext: (NSSheetContext *) sheetContext {
-@@ -5294,6 +6072,14 @@
+@@ -5294,6 +6078,14 @@
          [[self platformWindow] flashWindow];
  }
  
@@ -1495,7 +1508,7 @@
  - (void) platformWindowActivated: (CGWindow *) window
                   displayIfNeeded: (BOOL) displayIfNeeded
  {
-@@ -5330,7 +6116,7 @@
+@@ -5330,7 +6122,7 @@
      }
  
      [NS_EXTRA(NSWindow, self)->_menuView setNeedsDisplay: YES];
@@ -1504,7 +1517,7 @@
          [self displayIfNeeded];
      }
  
-@@ -5352,7 +6138,8 @@
+@@ -5352,7 +6144,8 @@
      NS_EXTRA(NSWindow, self)->_isActive = NO;
  
      [NS_EXTRA(NSWindow, self)->_menuView setNeedsDisplay: YES];
@@ -1514,7 +1527,7 @@
  
      if (checkForAppDeactivation)
          [NSApp performSelector: @selector(_checkForAppActivation)];
-@@ -5469,8 +6256,12 @@
+@@ -5469,8 +6262,12 @@
      if (didSize) {
          // Don't redraw everything unless we really have to.
          [_backgroundView setFrameSize: _frame.size];
@@ -1529,7 +1542,7 @@
          [self saveFrameUsingName: _autosaveFrameName];
          [self postNotificationName: NSWindowDidResizeNotification];
          if (NS_EXTRA(NSWindow, self)->_fullScreenTransition != FullScreenIdle) {
-@@ -5586,6 +6377,34 @@
+@@ -5586,6 +6383,34 @@
      return [NSApp modalWindow] != self;
  }
  
@@ -1564,7 +1577,7 @@
  - (BOOL) platformWindowSetCursorEvent: (CGWindow *) window {
      NSMutableArray *exited = [NSMutableArray array];
      NSMutableArray *entered = [NSMutableArray array];
-@@ -5603,9 +6422,14 @@
+@@ -5603,9 +6428,14 @@
      [self _resetTrackingAreas];
      [self _dismissLostToolTip];
  
@@ -1580,7 +1593,7 @@
          id owner = [area owner];
  
          if ([area _isToolTip]) {
-@@ -5695,7 +6519,7 @@
+@@ -5695,7 +6525,7 @@
                  mouseWasInside && !mouseIsInside) {
                  [exited addObject: area];
              }
@@ -1589,7 +1602,7 @@
                  [self acceptsMouseMovedEvents]) {
                  [moved addObject: area];
              }
-@@ -6131,6 +6955,7 @@
+@@ -6131,6 +6961,7 @@
          NSToolbar *toolbar = _toolbar;
          if ([toolbar _view] != nil && ![[toolbar _view] isHidden])
              result.size.height -= [[toolbar _view] frame].size.height;
@@ -1597,7 +1610,7 @@
      } else {
          result = [self contentRectForFrameRect: frame];
      }
-@@ -6303,6 +7128,58 @@
+@@ -6303,6 +7134,58 @@
      if (NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers == nil)
          NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers = [[NSMutableArray alloc] init];
      [NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers addObject: controller];
@@ -1656,7 +1669,7 @@
  }
  
  @end
-@@ -6326,6 +7203,7 @@
+@@ -6326,6 +7209,7 @@
      if (accessories == nil)
          accessories = NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers = [[NSMutableArray alloc] init];
      [accessories insertObject: controller atIndex: index];
@@ -1664,7 +1677,7 @@
  }
  
  - (void) removeTitlebarAccessoryViewControllerAtIndex: (NSInteger) index {
-@@ -6337,7 +7215,11 @@
+@@ -6337,7 +7221,11 @@
                      format: @"-[NSWindow removeTitlebarAccessoryViewControllerAtIndex:]: index %ld is out of range",
                              (long) index];
      }

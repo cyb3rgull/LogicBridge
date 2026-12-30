@@ -1424,6 +1424,9 @@ typedef struct __VFlags {
     [NS_EXTRA(NSView, self)->_constraints makeObjectsPerformSelector: @selector(_detachFromOwner:) withObject: self];
     [NS_EXTRA(NSView, self)->_constraints release];
     [NS_EXTRA(NSView, self)->_pendingDecodedConstraints release];
+    [NS_EXTRA(NSView, self)->_shadow release];
+    [NS_EXTRA(NSView, self)->_animations release];
+    [NS_EXTRA(NSView, self)->_appearance release];
 
     if (NS_EXTRA(NSView, self)->_invalidRects != NULL)
         NSZoneFree(NULL, NS_EXTRA(NSView, self)->_invalidRects);

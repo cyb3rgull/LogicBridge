@@ -809,8 +809,7 @@ inline DWORD WINAPI HangDumpThread(LPVOID)
 	}
 	return 0;
 }
-inline const bool g_hang_dump_started = std::getenv("LB_HANG_DUMP") != nullptr &&
-	CreateThread(nullptr, 0, HangDumpThread, nullptr, 0, nullptr) != nullptr;
+
 
 // LB_HANG_ALL=<seconds>[;<seconds>...]: at each time EVERY thread of the process is suspended together and its rip
 // plus the code addresses on its stack are written straight to the stderr handle (WriteFile, wsprintfA: no CRT lock, no
@@ -916,8 +915,7 @@ inline void HangAllFromHere()
 	const HANDLE done = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { HangAllNow(-1); return 0; }, nullptr, 0, nullptr);
 	if (done) { WaitForSingleObject(done, 5000); CloseHandle(done); }
 }
-inline const bool g_hang_all_started = std::getenv("LB_HANG_ALL") != nullptr &&
-	CreateThread(nullptr, 0, HangAllThread, nullptr, 0, nullptr) != nullptr;
+
 // LogicBridge R579: on request of the LogicBridge Manager, through an event of this user's session.
 inline DWORD WINAPI StacksOnRequest(LPVOID)
 {
@@ -931,7 +929,6 @@ inline DWORD WINAPI StacksOnRequest(LPVOID)
 	}
 	return 0;
 }
-inline const HANDLE g_stacks_on_request = CreateThread(nullptr, 1 << 16, StacksOnRequest, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
 
 // LB_SAMPLE_MAIN=<from s>:<to s>[:<interval ms>]: a sampling profiler of the main thread. Every interval (default 1 ms, minimum 0.05 ms)
 // the main thread is suspended, its rip and the first 24 code addresses on its stack are kept (no heap use while it
@@ -1079,8 +1076,7 @@ inline DWORD WINAPI SampleMainThread(LPVOID)
 	}
 	return 0;
 }
-inline const bool g_sample_main_started = std::getenv("LB_SAMPLE_MAIN") != nullptr &&
-	CreateThread(nullptr, 0, SampleMainThread, nullptr, 0, nullptr) != nullptr;
+
 
 // ---------------------------------------------------------------- slow moments of a real session
 // lb_slow_watch(busy, ms): the calling thread keeps in *busy a number that is not 0 while it works on something (another one each time) and 0 while it
@@ -1321,8 +1317,17 @@ inline DWORD WINAPI BreakArmThread(LPVOID)
 	}
 	return 0;
 }
-inline const bool g_break_started = std::getenv("LB_BREAK") != nullptr &&
-	CreateThread(nullptr, 0, BreakArmThread, nullptr, 0, nullptr) != nullptr;
+// Called once, from main(). (R581: these were started by constructors of the program. A thread that starts while others of them have still to run meets a mutex
+// that is made anew under its hands, and the program then waited for ever, before its first window. With two such threads about 3 of 100 starts hung or crashed.)
+inline void StartWatchers()
+{
+	const auto start = [](LPTHREAD_START_ROUTINE f, SIZE_T size = 0, DWORD flags = 0) { if (const HANDLE h = CreateThread(nullptr, size, f, nullptr, flags, nullptr)) CloseHandle(h); };
+	start(StacksOnRequest, 1 << 16, STACK_SIZE_PARAM_IS_A_RESERVATION);
+	if (std::getenv("LB_HANG_DUMP")) start(HangDumpThread);
+	if (std::getenv("LB_HANG_ALL")) start(HangAllThread);
+	if (std::getenv("LB_SAMPLE_MAIN")) start(SampleMainThread);
+	if (std::getenv("LB_BREAK")) start(BreakArmThread);
+}
 
 // ---------------------------------------------------------------- debugging: a data watchpoint
 // lb_debug_watch(address, length): hardware breakpoint (DR0, write) on every thread of the process, re-applied to new

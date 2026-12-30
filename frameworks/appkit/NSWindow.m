@@ -1230,6 +1230,7 @@ static NSArray *onScreenWindowDescriptions(void) {
     [NS_EXTRA(NSWindow, self)->_sessionToplevelName release];
     [NS_EXTRA(NSWindow, self)->_subtitle release];
     [NS_EXTRA(NSWindow, self)->_childWindows release];
+    [NS_EXTRA(NSWindow, self)->_drawers release];
     [NS_EXTRA(NSWindow, self)->_representedFilename release];
     [_representedURL release];
     [NS_EXTRA(NSWindow, self)->_title release];
@@ -1244,6 +1245,11 @@ static NSArray *onScreenWindowDescriptions(void) {
     objc_storeWeak(&NS_EXTRA(NSWindow, self)->_appearanceSource, nil);
     [objc_getAssociatedObject(self, &lbPrimaryFailureContext) invalidate];
     objc_setAssociatedObject(self, &lbPrimaryFailureContext, nil, OBJC_ASSOCIATION_ASSIGN);
+    [_toolbar _setWindow: nil]; // (it was never released: its items, their views and what those hold stayed)
+    [_toolbar release];
+    _toolbar = nil;
+    [_defaultButtonCell release];
+    _defaultButtonCell = nil;
     [_backgroundView setNextResponder: nil];
     [_backgroundView _setWindow: nil];
     [_backgroundView release];

@@ -1,0 +1,65 @@
+--- a/NSTrackingArea.m
++++ b/NSTrackingArea.m
+@@ -28,6 +28,18 @@
+ 
+ #import <AppKit/NSTrackingArea.h>
+ #import <AppKit/NSView.h>
++#import <objc/runtime.h>
++
++id objc_initWeakOrNil(id *location, id object);
++id objc_loadWeak(id *location);
++void objc_destroyWeak(id *location);
++
++// As on macOS an area does not keep its owner (the property is weak): the owner is mostly the view that has the area, or
++// something the view holds, and neither would ever go. Two private kinds have an owner nobody else keeps: the cursor of a cursor
++// rectangle and the text of a tool tip.
++static BOOL keepsOwner(BOOL isToolTip, BOOL isLegacy, id owner) {
++    return isLegacy || (isToolTip && [owner isKindOfClass: [NSString class]]);
++}
+ 
+ static NSInteger lastTag;
+ 
+@@ -59,7 +71,6 @@
+     if (self != nil) {
+         NS_EXTRA(NSTrackingArea, self)->_rect = rect;
+         NS_EXTRA(NSTrackingArea, self)->_options = options;
+-        NS_EXTRA(NSTrackingArea, self)->_owner = [owner retain];
+         NS_EXTRA(NSTrackingArea, self)->_userData = userData;
+         NS_EXTRA(NSTrackingArea, self)->_retainUserData = retainUserData;
+         if (NS_EXTRA(NSTrackingArea, self)->_retainUserData)
+@@ -73,13 +84,16 @@
+         NS_EXTRA(NSTrackingArea, self)->_rectInWindow = NSZeroRect;
+         NS_EXTRA(NSTrackingArea, self)->_isToolTip = isToolTip;
+         NS_EXTRA(NSTrackingArea, self)->_legacy = legacy;
++        objc_initWeakOrNil(&NS_EXTRA(NSTrackingArea, self)->_owner, owner);
++        if (keepsOwner(isToolTip, legacy, owner))
++            objc_setAssociatedObject(self, &lastTag, owner, OBJC_ASSOCIATION_RETAIN);
+         NS_EXTRA(NSTrackingArea, self)->_tag = __sync_add_and_fetch(&lastTag, 1);
+     }
+     return self;
+ }
+ 
+ - (void) dealloc {
+-    [NS_EXTRA(NSTrackingArea, self)->_owner release];
++    objc_destroyWeak(&NS_EXTRA(NSTrackingArea, self)->_owner);
+     if (NS_EXTRA(NSTrackingArea, self)->_retainUserData)
+         [(id) NS_EXTRA(NSTrackingArea, self)->_userData release];
+     NS_EXTRA_FREE(NSTrackingArea, self);
+@@ -95,7 +109,7 @@
+ }
+ 
+ - (id) owner {
+-    return NS_EXTRA(NSTrackingArea, self)->_owner;
++    return objc_loadWeak(&NS_EXTRA(NSTrackingArea, self)->_owner);
+ }
+ 
+ - (NSDictionary *) userInfo {
+@@ -158,7 +172,7 @@
+                     @"<%@[%p] rect:%@ options:%lu owner:%@ userInfo:%p view:%@ "
+                     @"rectInWindow:%@ mouseInside:%@ isToolTip:%@>",
+                     [self class], self, NSStringFromRect(NS_EXTRA(NSTrackingArea, self)->_rect), (unsigned long)NS_EXTRA(NSTrackingArea, self)->_options,
+-                    [NS_EXTRA(NSTrackingArea, self)->_owner class], NS_EXTRA(NSTrackingArea, self)->_userData, [NS_EXTRA(NSTrackingArea, self)->_view class],
++                    [[self owner] class], NS_EXTRA(NSTrackingArea, self)->_userData, [NS_EXTRA(NSTrackingArea, self)->_view class],
+                     NSStringFromRect(NS_EXTRA(NSTrackingArea, self)->_rectInWindow),
+                     NS_EXTRA(NSTrackingArea, self)->_mouseInside ? @"YES" : @"NO", NS_EXTRA(NSTrackingArea, self)->_isToolTip ? @"YES" : @"NO"];
+ }

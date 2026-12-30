@@ -566,7 +566,17 @@
      [NS_EXTRA(NSView, self)->_menu release];
  
      _superview = nil;
-@@ -1042,6 +1448,10 @@
+@@ -1018,6 +1424,9 @@
+     [NS_EXTRA(NSView, self)->_constraints makeObjectsPerformSelector: @selector(_detachFromOwner:) withObject: self];
+     [NS_EXTRA(NSView, self)->_constraints release];
+     [NS_EXTRA(NSView, self)->_pendingDecodedConstraints release];
++    [NS_EXTRA(NSView, self)->_shadow release];
++    [NS_EXTRA(NSView, self)->_animations release];
++    [NS_EXTRA(NSView, self)->_appearance release];
+ 
+     if (NS_EXTRA(NSView, self)->_invalidRects != NULL)
+         NSZoneFree(NULL, NS_EXTRA(NSView, self)->_invalidRects);
+@@ -1042,6 +1451,10 @@
  }
  
  static void invalidateTransform(NSView *self) {
@@ -577,7 +587,7 @@
      NS_EXTRA(NSView, self)->_validTransforms = NO;
      NS_EXTRA(NSView, self)->_validTrackingAreas = NO;
  
-@@ -1152,6 +1562,15 @@
+@@ -1152,6 +1565,15 @@
          decided = YES;
      }
      return value;
@@ -593,7 +603,7 @@
  }
  
  // Places the layer in its superlayer. In the old layout the layer has its y axis pointing up, so in the layer of a
-@@ -1214,16 +1633,53 @@
+@@ -1214,16 +1636,53 @@
  // layersUseGeometryFlipped), and the mirrored one in the old layout (10.14.4, SDK 10.7 or earlier; 10.14.4 draws the same
  // boxes with a view that has no layer; there is no maskView there).
  // Test: appkit-view-frame-transform, appkit-layer-flipped-geometry-sdk.
@@ -649,7 +659,7 @@
      }
      [layer setAffineTransform: m];
  }
-@@ -1239,17 +1695,62 @@
+@@ -1239,17 +1698,62 @@
      [self->_layer setMask: [mask layer]];
  }
  
@@ -713,7 +723,7 @@
      configureLayerFrameTransform(self);
  
      // In the old layout the sublayers of a flipped view are placed from its bounds, so they
-@@ -1313,13 +1814,51 @@
+@@ -1313,13 +1817,51 @@
      return NS_EXTRA(NSView, self)->_boundsRotation;
  }
  
@@ -767,7 +777,7 @@
      return NO;
  }
  
-@@ -1616,9 +2155,9 @@
+@@ -1616,9 +2158,9 @@
  static BOOL viewShowsFocusRing(NSView *view) {
      NSWindow *window = [view window];
  
@@ -779,7 +789,7 @@
          return NO;
  
      NSFocusRingType type = [view focusRingType];
-@@ -1737,6 +2276,8 @@
+@@ -1737,6 +2279,8 @@
      CGFloat scaleY = (CGFloat) [imageRep pixelsHigh] / NSHeight(rect);
  
      CGContextSaveGState(port);
@@ -788,7 +798,7 @@
      CGContextClearRect(port, CGRectMake(0, 0, [imageRep pixelsWide], [imageRep pixelsHigh]));
      CGContextScaleCTM(port, scaleX, scaleY);
      if ([self isFlipped]) {
-@@ -2155,8 +2696,10 @@
+@@ -2155,8 +2699,10 @@
  
  // Something a layout pass reads changed (a frame, a constraint, an intrinsic size, the view tree): the
  // next display cycle lays the window out again.
@@ -799,7 +809,7 @@
      [self->_window setViewsNeedDisplay: YES];
  }
  
-@@ -2191,8 +2734,17 @@
+@@ -2191,8 +2737,17 @@
      if (context != nil) {
          [context setFrame: layerContextFrame(self)];
          [context setClipRect: layerContextClipRect(self)];
@@ -819,7 +829,7 @@
      for (NSView *child in self->_subviews)
          updateLayerContextFrames(child);
  }
-@@ -2217,6 +2769,7 @@
+@@ -2217,6 +2772,7 @@
      }
      if (readAsIntrinsicSize) {
          NS_EXTRA(NSView, self)->_intrinsicInvalidatedAt = DarlingLayoutFrameChanged();
@@ -827,7 +837,7 @@
          [self->_window setViewsNeedDisplay: YES];
      } else
          layoutInputsChanged(self);
-@@ -2225,23 +2778,22 @@
+@@ -2225,23 +2781,22 @@
  // Stores a new frame and lays out the subviews, without posting
  // NSViewFrameDidChangeNotification. Returns whether the frame changed.
  
@@ -859,7 +869,7 @@
  static BOOL applyFrame(NSView *self, NSRect frame) {
      if (NSEqualRects(self->_frame, frame))
          return NO;
-@@ -2291,7 +2843,7 @@
+@@ -2291,7 +2846,7 @@
          }
      }
  
@@ -868,7 +878,7 @@
                                                          // invalidates
                                                          // tracking areas
  
-@@ -2306,7 +2858,9 @@
+@@ -2306,7 +2861,9 @@
                      self->_bounds.size.width, self->_bounds.size.height, (int) NS_EXTRA(NSView, self)->_autoresizesSubviews,
                      (unsigned long) [self->_subviews count]);
      }
@@ -879,7 +889,7 @@
          if (givenBySizedLayout)
              ++layoutPhaseSizedDepth;
          @try {
-@@ -2335,12 +2889,44 @@
+@@ -2335,12 +2892,44 @@
      static int frameRepaint = -1;
      if (frameRepaint < 0) frameRepaint = getenv("LB_FRAME_CHANGE_REPAINT") != NULL;
      if (!frameRepaint && self->_layer != nil && self->_superview != nil && [self->_superview layer] != nil) {
@@ -927,7 +937,7 @@
      [self setNeedsDisplay: YES];
      [self->_superview setNeedsDisplay: YES];
      return YES;
-@@ -2397,6 +2983,9 @@
+@@ -2397,6 +2986,9 @@
  }
  
  - (void) setFrameRotation: (CGFloat) angle {
@@ -937,7 +947,7 @@
      NSUnimplementedMethod();
  }
  
-@@ -2406,6 +2995,9 @@
+@@ -2406,6 +2998,9 @@
  
  - (void) setBounds: (NSRect) bounds {
      if (!NSEqualRects(bounds, _bounds)) {
@@ -947,7 +957,7 @@
          // The subviews' autoresizing follows the bounds size; scrolling (a new origin) changes
          // no layout result.
          if (!NSEqualSizes(bounds.size, _bounds.size) && geometryIsLayoutInput(self))
-@@ -2419,7 +3011,7 @@
+@@ -2419,7 +3014,7 @@
          for (NSView *child in _subviews)
              updateLayerContextFrames(child);
  
@@ -956,7 +966,7 @@
                                                        // tracking areas
  
          if (NS_EXTRA(NSView, self)->_postsNotificationOnBoundsChange)
-@@ -2446,6 +3038,9 @@
+@@ -2446,6 +3041,9 @@
  }
  
  - (void) setBoundsRotation: (CGFloat) angle {
@@ -966,7 +976,7 @@
      NSUnimplementedMethod();
  }
  
-@@ -2462,8 +3057,25 @@
+@@ -2462,8 +3060,25 @@
  // out once, by the outermost call, and reported around it.
  static int setWindowDepth;
  
@@ -992,7 +1002,7 @@
          NSArray *appearance = nil;
          if (setWindowDepth == 0) {
              appearance = [NSViewController
-@@ -2502,7 +3114,7 @@
+@@ -2502,7 +3117,7 @@
  
          [_subviews makeObjectsPerformSelector: _cmd withObject: window];
          NS_EXTRA(NSView, self)->_validTrackingAreas = NO;
@@ -1001,7 +1011,7 @@
                                                        // tracking areas
  
          if (windowRecalulatesKeyViewLoop)
-@@ -2514,15 +3126,33 @@
+@@ -2514,15 +3129,33 @@
  
          setWindowDepth--;
          // Changes the views of the subtree made while it moved were credited to the window the view still had then.
@@ -1037,7 +1047,7 @@
      // The window the view leaves and the one it joins both change.
      layoutInputsChanged(self);
      if ([superview window] != nil && [superview window] != _window)
-@@ -2531,10 +3161,10 @@
+@@ -2531,10 +3164,10 @@
      if (_layer != nil)
          [self _removeLayerFromSuperlayer];
      _superview = superview;
@@ -1052,7 +1062,7 @@
      // The cached transforms to the window follow the superview chain. -_setWindow: places the native windows
      // of root layers from them (layerContextFrame).
      // Test: tests/appkit-layer-backed-subtree-origin.m
-@@ -2543,7 +3173,7 @@
+@@ -2543,7 +3176,7 @@
      if (_layer != nil && _superview != nil)
          [self _addLayerToSuperlayer];
  
@@ -1061,7 +1071,7 @@
                                                    // tracking areas
  
      // A view's controller sits between the view and its superview in the responder chain (-[NSViewController setView:]
-@@ -2629,8 +3259,9 @@
+@@ -2629,8 +3262,9 @@
      // whether the view above wants its layer or got it from its own superview
      // (black-box observation on macOS 10.14.4 and 26.7.3).
      // Test: tests/appkit-layer-backed-subviews.m
@@ -1072,7 +1082,7 @@
          [view _createLayersInTreeIfNeeded];
      else if (_layer == nil && ![view wantsLayer] && NS_EXTRA(NSView, view)->_NSViewOwnsBackingLayer)
          [view _removeLayerBackedViewsFromTree];
-@@ -2954,8 +3585,22 @@
+@@ -2954,8 +3588,22 @@
  
  // A snapshot: -updateTrackingAreas overrides commonly walk the array while
  // removing each area from the view.
@@ -1096,7 +1106,7 @@
  }
  
  - (void) _trackingAreasChanged {
-@@ -2991,7 +3636,7 @@
+@@ -2991,7 +3639,7 @@
      area = [[NSTrackingArea alloc] _initWithRect: rect
                                           options: options
                                             owner: owner
@@ -1105,7 +1115,7 @@
                                    retainUserData: NO
                                         isToolTip: NO
                                          isLegacy: NO];
-@@ -3155,10 +3800,48 @@
+@@ -3155,10 +3803,48 @@
  }
  
  - (void) resizeSubviewsWithOldSize: (NSSize) oldSize {
@@ -1158,7 +1168,7 @@
  }
  
  - (void) resizeWithOldSuperviewSize: (NSSize) oldSize {
-@@ -3173,14 +3856,14 @@
+@@ -3173,14 +3859,14 @@
                  frame.size.width +=
                          ((superFrame.size.width - oldSize.width) / 3);
              } else {
@@ -1177,7 +1187,7 @@
              originChanged = YES;
          } else {
              frame.origin.x += superFrame.size.width - oldSize.width;
-@@ -3188,7 +3871,7 @@
+@@ -3188,7 +3874,7 @@
          }
      } else if (NS_EXTRA(NSView, self)->_autoresizingMask & NSViewWidthSizable) {
          if (NS_EXTRA(NSView, self)->_autoresizingMask & NSViewMaxXMargin)
@@ -1186,7 +1196,7 @@
          else
              frame.size.width += superFrame.size.width - oldSize.width;
          sizeChanged = YES;
-@@ -3204,15 +3887,14 @@
+@@ -3204,15 +3890,14 @@
                  frame.size.height +=
                          ((superFrame.size.height - oldSize.height) / 3);
              } else {
@@ -1206,7 +1216,7 @@
              originChanged = YES;
          } else {
              frame.origin.y += superFrame.size.height - oldSize.height;
-@@ -3220,8 +3902,7 @@
+@@ -3220,8 +3905,7 @@
          }
      } else if (NS_EXTRA(NSView, self)->_autoresizingMask & NSViewHeightSizable) {
          if (NS_EXTRA(NSView, self)->_autoresizingMask & NSViewMaxYMargin)
@@ -1216,7 +1226,7 @@
          else
              frame.size.height += superFrame.size.height - oldSize.height;
          sizeChanged = YES;
-@@ -3246,12 +3927,12 @@
+@@ -3246,12 +3930,12 @@
  
  - (void) viewWillStartLiveResize {
      NS_EXTRA(NSView, self)->_inLiveResize = YES;
@@ -1231,7 +1241,7 @@
  }
  
  - (BOOL) enterFullScreenMode: (NSScreen *) screen
-@@ -3381,8 +4062,13 @@
+@@ -3381,8 +4065,13 @@
      return _layer;
  }
  
@@ -1246,7 +1256,7 @@
  }
  
  - (void) updateLayer {
-@@ -3445,6 +4131,20 @@
+@@ -3445,6 +4134,20 @@
  
  - (void) setAllowedTouchTypes: (NSTouchTypeMask) value {
      NS_EXTRA(NSView, self)->_allowedTouchTypes = value;
@@ -1267,7 +1277,7 @@
  }
  
  - (CALayer *) makeBackingLayer {
-@@ -3498,7 +4198,31 @@
+@@ -3498,7 +4201,31 @@
      if (superlayer != nil) {
          if ([_layer superlayer] != superlayer || NS_EXTRA(NSView, self)->_layerContext != nil) {
              [self _removeLayerFromSuperlayer];
@@ -1300,7 +1310,7 @@
              // where the layer goes depends on the superview it now has
              configureLayerGeometry(self);
          }
-@@ -3554,8 +4278,12 @@
+@@ -3554,8 +4281,12 @@
  
  - (void) _removeLayerBackedViewsFromTree {
      if (NS_EXTRA(NSView, self)->_wantsLayer) {
@@ -1314,7 +1324,7 @@
      } else {
          [self _removeLayerFromSuperlayer];
  
-@@ -3563,6 +4291,7 @@
+@@ -3563,6 +4294,7 @@
              clearOwnedBackingLayerDelegate(self);
              [_layer release];
              _layer = nil;
@@ -1322,7 +1332,7 @@
          }
  
          [_subviews makeObjectsPerformSelector: _cmd];
-@@ -3577,6 +4306,7 @@
+@@ -3577,6 +4309,7 @@
      if (_layer == nil) {
          _layer = [[self makeBackingLayer] retain];
          createdBackingLayer = (_layer != nil);
@@ -1330,7 +1340,7 @@
          NS_EXTRA(NSView, self)->_NSViewOwnsBackingLayer = createdBackingLayer;
          [_layer setOpacity: NS_EXTRA(NSView, self)->_alphaValue];
          if (NS_EXTRA(NSView, self)->_clipsToBounds)
-@@ -3652,6 +4382,7 @@
+@@ -3652,6 +4385,7 @@
          return;
  
      if (value != _layer) {
@@ -1338,7 +1348,7 @@
          [_subviews makeObjectsPerformSelector: @selector
                     (_removeLayerFromSuperlayer)];
  
-@@ -3897,14 +4628,24 @@
+@@ -3897,14 +4631,24 @@
          root = v;
          static int opaqueOnly = -1;
          if (opaqueOnly < 0) opaqueOnly = getenv("LB_DISPLAY_ROOT_OPAQUE_ONLY") != NULL;
@@ -1364,7 +1374,7 @@
  
      // We removed them for YES to indicate entire view, and NO for obvious
      // reasons
-@@ -3922,6 +4663,10 @@
+@@ -3922,6 +4666,10 @@
  }
  
  - (void) setNeedsDisplayInRect: (NSRect) rect {
@@ -1375,7 +1385,7 @@
      // We only add rects if its not the entire view
      if (!NS_EXTRA(NSView, self)->_needsDisplay || NS_EXTRA(NSView, self)->_invalidRects != NULL) {
          NSRect visibleRect = [self visibleRect];
-@@ -4008,6 +4753,34 @@
+@@ -4008,6 +4756,34 @@
      return NS_EXTRA(NSView, self)->_canDrawConcurrently;
  }
  
@@ -1410,7 +1420,7 @@
  // Sends -viewWillDraw to the views of the subtree that need display themselves, and passes through the ones that
  // do not on the way to a descendant that does.
  // QUIRK: a view that needs no display is not sent -viewWillDraw because a descendant does. Not documented.
-@@ -4021,17 +4794,21 @@
+@@ -4021,17 +4797,21 @@
          [self viewWillDraw];
          return;
      }
@@ -1440,7 +1450,7 @@
  }
  
  - (void) setCanDrawConcurrently: (BOOL) canDraw {
-@@ -4053,7 +4830,7 @@
+@@ -4053,7 +4833,7 @@
                  backingScale = 1;
              CGFloat width = _frame.size.width;
              CGFloat height = _frame.size.height;
@@ -1449,7 +1459,7 @@
              if (withoutBacking) {
                  width = height = 1;
                  backingScale = 1;
-@@ -4073,52 +4850,78 @@
+@@ -4073,52 +4853,78 @@
                  partial = LBPartialAround(visible, _bounds);
                  // The part the bitmap already covers stays while it still holds what is visible (and the view kept its
                  // size): drawing does not move it, only scrolling past its margin does (-_lbVisibleRectChanged).
@@ -1541,7 +1551,7 @@
                      CGContextDrawImage(graphicsPort,
                                         CGRectMake(0, 0, pixelsWide, pixelsHigh),
                                         image);
-@@ -4146,8 +4949,9 @@
+@@ -4146,8 +4952,9 @@
          CGContextSetCTM(graphicsPort, [self transformToWindow]);
          CGContextClipToRect(graphicsPort, [self visibleRect]);
          // LogicBridge: the window's backing changes here; the platform window presents only what changed.
@@ -1552,7 +1562,7 @@
      } else {
          CGAffineTransform transform = CGAffineTransformIdentity;
          if (viewBeingPrinted != nil) {
-@@ -4158,11 +4962,23 @@
+@@ -4158,11 +4965,23 @@
          NSView *targetView = viewBeingPrinted == nil ? self : viewBeingPrinted;
          transform = CGAffineTransformConcat(transform,
                                              [targetView transformToLayer]);
@@ -1577,7 +1587,7 @@
          CGContextSetCTM(graphicsPort, transform);
      }
  
-@@ -4174,7 +4990,7 @@
+@@ -4174,7 +4993,7 @@
  }
  
  - (void) _lbRedisplayPartial {
@@ -1586,7 +1596,7 @@
      if (partial != nil)
          [self setNeedsDisplayInRect: [partial rectValue]];
  }
-@@ -4191,19 +5007,41 @@
+@@ -4191,19 +5010,41 @@
          for (NSView *subview in _subviews)
              if (!subview.hidden)
                  [subview _lbVisibleRectChanged];
@@ -1631,7 +1641,7 @@
      if (bytes == NULL || !NSEqualSizes(moved.size, old.size)) {
          if (LBPerfEnabled())
              fprintf(stderr, "LB_PERF partial backing cannot move %s (%s -> %s)\n", class_getName([self class]),
-@@ -4219,6 +5057,7 @@
+@@ -4219,6 +5060,7 @@
      // (old.x - new.x, new.maxY - old.maxY) pixels.
      long dx = lround((CGRectGetMinX(oldLayer) - CGRectGetMinX(newLayer)) * scale);
      long dy = lround((CGRectGetMaxY(newLayer) - CGRectGetMaxY(oldLayer)) * scale);
@@ -1639,7 +1649,7 @@
      if (labs(dx) >= (long) width || labs(dy) >= (long) height) {
          memset(bytes, 0, rowBytes * height);
      } else {
-@@ -4244,13 +5083,17 @@
+@@ -4244,13 +5086,17 @@
      if (perfMove != 0)
          fprintf(stderr, "LB_PERF partial backing moved %s by %ld,%ld px in %.1fms\n", class_getName([self class]), dx, dy,
                  (CFAbsoluteTimeGetCurrent() - perfMove) * 1000.0);
@@ -1660,7 +1670,7 @@
      if ([_layer respondsToSelector: @selector(_lbContentsDidChange)])
          [_layer performSelector: @selector(_lbContentsDidChange)];
      // What comes into the bitmap: the parts of the new part that the old one did not have.
-@@ -4301,44 +5144,54 @@
+@@ -4301,44 +5147,54 @@
      NSGraphicsContext *graphicsContext = [NSGraphicsContext currentContext];
      CGContextRef context = [graphicsContext graphicsPort];
  
@@ -1753,7 +1763,7 @@
  }
  
  - (BOOL) needsToDrawRect: (NSRect) rect {
-@@ -4467,35 +5320,12 @@
+@@ -4467,35 +5323,12 @@
      [self displayRect: [self visibleRect]];
  }
  
@@ -1793,7 +1803,7 @@
          int count = NS_EXTRA(NSView, self)->_invalidRectCount;
          // Many small separate areas (the level meters of all tracks) are drawn one by one, not as their union.
          NSRect stackRects[64], *rects = stackRects;
-@@ -4509,6 +5339,12 @@
+@@ -4509,6 +5342,12 @@
                  for (int i = 0; i < count; i++) {
                      for (int j = i + 1; j < count; j++) {
                          if (NSIntersectsRect(rects[i], rects[j])) {
@@ -1806,7 +1816,7 @@
                              rects[i] = NSUnionRect(rects[i], rects[j]);
                              rects[j] = rects[--count];
                              j = i;
-@@ -4526,17 +5362,39 @@
+@@ -4526,17 +5365,39 @@
                  }
                  CGFloat uniArea = uni.size.width * uni.size.height;
                  if (uniArea > sumArea * 1.5) {
@@ -1850,7 +1860,7 @@
      }
  
  display_subviews:
-@@ -4544,11 +5402,14 @@
+@@ -4544,11 +5405,14 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1870,7 +1880,7 @@
  }
  
  - (void) displayIfNeeded {
-@@ -4565,15 +5426,18 @@
+@@ -4565,15 +5429,18 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1898,7 +1908,7 @@
  }
  
  - (void) displayIfNeededInRectIgnoringOpacity: (NSRect) rect {
-@@ -4585,16 +5449,19 @@
+@@ -4585,16 +5452,19 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1928,7 +1938,7 @@
  }
  
  - (void) displayIfNeededIgnoringOpacity {
-@@ -4604,11 +5471,14 @@
+@@ -4604,11 +5474,14 @@
  
      SubviewSnapshot snapshot;
      takeSubviewSnapshot(self, &snapshot);
@@ -1948,7 +1958,7 @@
  }
  
  - (void) displayRect: (NSRect) rect {
-@@ -4649,7 +5519,1119 @@
+@@ -4649,7 +5522,1119 @@
      return rect;
  }
  
@@ -3068,7 +3078,7 @@
      NSRect visibleRect = [self visibleRect];
  
      rect = NSIntersectionRect(rect, visibleRect);
-@@ -4659,10 +6641,17 @@
+@@ -4659,10 +6644,17 @@
  
      [self _layerBackSubviewsOverLayerBackedSiblings];
  
@@ -3089,7 +3099,7 @@
      if ([self canDraw]) {
          // LogicBridge: see LBBackingContextKey above.
          BOOL layered = _layer != nil && viewBeingPrinted == nil;
-@@ -4671,177 +6660,349 @@
+@@ -4671,177 +6663,349 @@
                               ![NSGraphicsContext inQuartzDebugMode];
          if (LBTraceDrawMatches(self))
              fprintf(stderr, "LB_DRAW display %s layered %d updatesLayer %d nothingToDraw %d rect %s\n",
@@ -3587,7 +3597,7 @@
          CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
          [NS_EXTRA(NSView, self)->_layerContext render];
          LBPerfAdd("(layer tree render)", CFAbsoluteTimeGetCurrent() - started, 0);
-@@ -4850,7 +7011,7 @@
+@@ -4850,7 +7014,7 @@
  
      // Don't do anything to interfere with what will be drawn in non-debug mode
      if ([NSGraphicsContext inQuartzDebugMode] == NO) {
@@ -3596,7 +3606,7 @@
  
          // Rects being drawn are only valid while we redraw
          clearRectsBeingRedrawn(self);
-@@ -5493,10 +7654,12 @@
+@@ -5493,10 +7657,12 @@
          if (!NS_EXTRA(NSView, self)->_needsUpdateConstraints)
              NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = YES;
          NS_EXTRA(NSView, self)->_needsUpdateConstraints = YES;
@@ -3609,7 +3619,7 @@
      [self->_window setViewsNeedDisplay: YES];
      [[self superview] _subviewIntrinsicContentSizeDidChange: self];
  }
-@@ -5523,6 +7686,19 @@
+@@ -5523,6 +7689,19 @@
          [first _constraintNamingDidChange];
      if (second != self && second != first && [second isKindOfClass: [NSView class]])
          [second _constraintNamingDidChange];
@@ -3629,7 +3639,7 @@
  }
  
  - (void) addConstraint: (NSLayoutConstraint *) constraint {
-@@ -5533,6 +7709,7 @@
+@@ -5533,6 +7712,7 @@
      [NS_EXTRA(NSView, self)->_constraints addObject: constraint];
      [constraint _attachToOwner: self];
      [self setNeedsUpdateConstraints: YES];
@@ -3637,7 +3647,7 @@
      [self _noteItemsOfConstraint: constraint];
  }
  
-@@ -5549,12 +7726,14 @@
+@@ -5549,12 +7729,14 @@
      [NS_EXTRA(NSView, self)->_constraints removeObject: constraint];
      [constraint _detachFromOwner: self];
      [self setNeedsUpdateConstraints: YES];
@@ -3652,7 +3662,7 @@
  }
  
  - (void) removeConstraints: (NSArray *) constraints {
-@@ -5823,7 +8002,9 @@
+@@ -5823,7 +8005,9 @@
      NS_EXTRA(NSView, self)->_needsUpdateConstraints = flag;
      NS_EXTRA(NSView, self)->_updateOnlyForIntrinsicSize = NO;
      if (flag) {
@@ -3662,7 +3672,7 @@
          layoutInputsChanged(self);
      }
  }
-@@ -5859,30 +8040,120 @@
+@@ -5859,30 +8043,120 @@
  }
  
  - (void) updateConstraintsForSubtreeIfNeeded {
@@ -3789,7 +3799,7 @@
      if (NS_EXTRA(NSView, self)->_needsLayout) {
          NSViewController *controller = [NS_EXTRA(NSView, self)->_viewController retain];
          @try {
-@@ -5893,15 +8164,39 @@
+@@ -5893,15 +8167,39 @@
              [controller release];
          }
      }
@@ -3835,7 +3845,7 @@
      }
  }
  
-@@ -5910,16 +8205,22 @@
+@@ -5910,16 +8208,22 @@
  // the update before that pass ran with this size, so it would only start the pass again (a host whose -layout
  // invalidates its intrinsic size and whose -updateConstraints asks for a layout is one such loop).
  - (BOOL) _subtreeNeedsUpdateConstraintsAfterPassAt: (uint64_t) passStart inPassOver: (NSView *) root {
@@ -3863,7 +3873,7 @@
      }
      if (!NS_EXTRA(NSView, self)->_needsUpdateConstraints)
          return needs;
-@@ -6121,8 +8422,13 @@
+@@ -6121,8 +8425,13 @@
      NS_EXTRA(NSView, self)->_frameTransform = transform;
      if (NS_EXTRA(NSView, self)->_hasFrameTransform)
          configureLayerFrameTransform(self);

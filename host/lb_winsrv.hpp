@@ -84,6 +84,7 @@ struct Win {
     bool changingDpi = false;
     UINT preparedDpi = 0; // Target of a synchronous, already scaled SetWindowPos.
 	HMENU menu = nullptr;                  // native menu bar (main windows)
+	bool placed = false;                   // (see MaximizeInitialDocument)
 	int top_gap = 0;                       // client rows between the menu bar and the guest's content (negative: rows of
 	                                       // the guest's frame cut off at the top, see crop)
 	int crop = 0;                          // rows at the top of the guest's window frame not shown: its own title bar,
@@ -1160,13 +1161,26 @@ struct TitleReq { Win* w; std::wstring title; };
 // The guest installs the menu after ordering the main document window.
 // Only maximize once. A later restore, another document or a tool panel
 // must not steal focus or override the user's placement.
+//
+// R581: a further document whose window fills the work area when it comes was maximised when its project was saved (the guest knows only its frame): it
+// is a maximised one here too. Each window is looked at once.
+inline bool FillsWorkArea(HWND h)
+{
+    RECT r{}; MONITORINFO m{sizeof m}; if (!GetWindowRect(h, &r) || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m)) return false;
+    const RECT& a = m.rcWork; return r.left <= a.left && r.top <= a.top + 1 && r.right >= a.right && r.bottom >= a.bottom - 1;
+}
 inline void MaximizeInitialDocument(Win* w)
 {
     static bool done = false; // window thread
+    if (done && !w->placed && w->menu && w->decorated && !w->fixed && !w->crop && IsWindowVisible(w->hwnd) && !GetWindow(w->hwnd, GW_OWNER) &&
+        (GetWindowLongPtrW(w->hwnd, GWL_STYLE) & WS_MAXIMIZEBOX)) {
+        w->placed = true; if (!std::getenv("LB_KEEP_WINDOW_SIZE") && !IsIconic(w->hwnd) && !IsZoomed(w->hwnd) && FillsWorkArea(w->hwnd)) ShowWindow(w->hwnd, SW_MAXIMIZE);
+        return;
+    }
     if (done || !w->menu || !w->decorated || w->fixed || w->crop ||
         !IsWindowVisible(w->hwnd) || GetWindow(w->hwnd, GW_OWNER) ||
         !(GetWindowLongPtrW(w->hwnd, GWL_STYLE) & WS_MAXIMIZEBOX)) return;
-    done = true;
+    done = w->placed = true;
     if (std::getenv("LB_KEEP_WINDOW_SIZE") || IsIconic(w->hwnd)) return;
     if (!IsZoomed(w->hwnd)) ShowWindow(w->hwnd, SW_MAXIMIZE);
     if (std::getenv("LB_TRACE_WINDOWS"))

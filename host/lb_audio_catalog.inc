@@ -100,7 +100,7 @@ public:
 	void Save()
 	{
 		std::string text = "lbaudio 1\n";
-		{ std::lock_guard<std::mutex> g(lock_); for (const auto& [id, c] : exclusive_) text += Line(id.c_str(), c); for (const auto& [id, c] : asio_) if (AsioTestId() == nullptr || id != AsioTestId()) text += Line(id.c_str(), c); }
+		{ std::lock_guard<std::mutex> g(lock_); if (!set_.empty()) text += "devices " + set_ + "\n"; for (const auto& [id, c] : exclusive_) text += Line(id.c_str(), c); for (const auto& [id, c] : asio_) if (AsioTestId() == nullptr || id != AsioTestId()) text += Line(id.c_str(), c); }
 		const auto path = Path(); if (path.empty()) return;
 		std::error_code e; std::filesystem::create_directories(path.parent_path(), e); auto part = path; part += L".part";
 		if (FILE* f = _wfopen(part.c_str(), L"wb")) { std::fwrite(text.data(), 1, text.size(), f); std::fclose(f); std::filesystem::rename(part, path, e); }
@@ -112,23 +112,37 @@ public:
 	}
 	// ---- in lbaudioscan.exe
 	// Asks everything that can be asked now. A driver that a LogicBridge has open is left alone: it is there, and most serve one program at a time.
-	void Ask()
+	// Asking an ASIO driver can end every stream of its device, also those of other programs (one maker's does): a driver that is known to work is therefore
+	// asked again only with `all`, which is before Logic plays anything and only when the devices are others than those the file was written with.
+	void Ask(bool all)
 	{
+		const std::string now = Set();
 		Learn(Scan(L"exclusive", 20000));
 		for (const auto& d : AsioDrivers()) {
 			if (AsioTestId() != nullptr && d.id == AsioTestId()) continue;
+			if (AsioCaps c; !all && Asio(d.id, c) && c.state == 1) continue;
 			if (HANDLE used = OpenMutexW(SYNCHRONIZE, FALSE, AsioDriver::Mark(d.id).c_str())) { CloseHandle(used); continue; }
 			const std::string said = Scan(L"asio " + std::wstring(d.id.begin(), d.id.end()), 15000); Learn(said.empty() ? Line(d.id.c_str(), AsioCaps{}) : said);
 		}
+		if (all) { std::lock_guard<std::mutex> g(lock_); set_ = now; }
 		Save();
 	}
-	// As long as the process `parent` runs: at once where something is not known yet, else a little after the start, and whenever a device came or went.
+	// The devices and drivers that are there now, as one word.
+	static std::string Set()
+	{
+		std::set<std::string> ids; for (std::uint32_t direction = 0; direction < 2; ++direction) { Endpoint e; for (std::uint32_t i = 0; EndpointAt(direction, i, &e) == 0; ++i) if (e.available && std::strchr(e.uid, '{') != nullptr) ids.insert(e.uid); }
+		for (const auto& d : AsioDrivers()) ids.insert(d.id);
+		std::uint64_t h = 1469598103934665603ull; for (const auto& id : ids) for (const char c : id + '\n') h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+		char t[24]; std::snprintf(t, sizeof t, "%016llx", static_cast<unsigned long long>(h)); return t;
+	}
+	// As long as the process `parent` runs: at once, and whenever a device came or went.
 	void Watch(DWORD parent)
 	{
 		HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, parent); if (p == nullptr) return;
 		std::uint32_t known = Changed().count.load();
-		for (DWORD wait = Missing() ? 0 : 20000; WaitForSingleObject(p, wait) == WAIT_TIMEOUT; wait = 1500) { // (its driver may need a moment until it answers)
-			known = Changed().count.load(); Ask();
+		bool all; { std::lock_guard<std::mutex> g(lock_); Load(); all = set_ != Set(); }
+		for (DWORD wait = 0; WaitForSingleObject(p, wait) == WAIT_TIMEOUT; wait = 1500, all = false) { // (its driver may need a moment until it answers)
+			known = Changed().count.load(); Ask(all);
 			while (Changed().count.load() == known) if (WaitForSingleObject(p, 1000) != WAIT_TIMEOUT) return;
 		}
 	}
@@ -160,6 +174,7 @@ private:
 		for (std::size_t a = 0, b; a < text.size(); a = b + 1) {
 			b = text.find('\n', a); if (b == std::string::npos) b = text.size();
 			const std::string line = text.substr(a, b - a); char id[160]{}; AsioCaps c; ExclusiveCaps x;
+			if (std::sscanf(line.c_str(), "devices %159s", id) == 1) { set_ = id; continue; }
 			if (std::sscanf(line.c_str(), "asio %159s %u %u %u %u %ld %ld %ld %ld", id, &c.state, &c.inputs, &c.outputs, &c.rates, &c.least, &c.most, &c.preferred, &c.step) == 9) {
 				if (c.state == 2) continue; // (what is known of it stays)
 				auto& old = asio_[id]; fresh |= old.state != c.state || old.inputs != c.inputs || old.outputs != c.outputs || old.rates != c.rates; old = c;
@@ -168,12 +183,6 @@ private:
 			}
 		}
 		return fresh;
-	}
-	bool Missing()
-	{
-		for (std::uint32_t direction = 0; direction < 2; ++direction) { Endpoint e; for (std::uint32_t i = 0; EndpointAt(direction, i, &e) == 0; ++i) { ExclusiveCaps c; if (e.available && std::strchr(e.uid, '{') != nullptr && !Exclusive(e.uid, c)) return true; } }
-		for (const auto& d : AsioDrivers()) { AsioCaps c; if (!Asio(d.id, c)) return true; }
-		return false;
 	}
 	static DWORD WINAPI Keep(void* context)
 	{
@@ -192,7 +201,7 @@ private:
 		return text.rfind("lbaudio 1\n", 0) == 0 && Parse(text);
 	}
 	std::filesystem::file_time_type read_{};
-	std::mutex lock_; bool loaded_ = false; std::map<std::string, ExclusiveCaps> exclusive_; std::map<std::string, AsioCaps> asio_;
+	std::mutex lock_; bool loaded_ = false; std::map<std::string, ExclusiveCaps> exclusive_; std::map<std::string, AsioCaps> asio_; std::string set_; // (set_: Set() when everything was asked)
 };
 // Logic keeps and compares only the beginning of a device's name (31 characters): there no two may be the same, or the second one could never be chosen.
 class Names {
