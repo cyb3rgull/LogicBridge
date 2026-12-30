@@ -7,7 +7,7 @@
 // ASIO wants everything but the callbacks on one thread with a message loop (AsioDriver::Run). A driver may ask for a restart (another buffer size was chosen in
 // its control panel): the streams then answer with an error, the guest closes and opens them, and the driver is loaded again.
 //
-// The driver of a sound chip and Windows may want the same chip (Realtek ASIO: the only input of a PC without a microphone). Beside an output that runs through Windows such a
+// The driver of a sound chip and Windows may want the same chip (its driver can be the only input of a PC without a microphone). Beside an output that runs through Windows such a
 // driver refuses (it says that it runs at 0 Hz), or it takes the chip and the output falls silent. What plays has precedence: the input is left out then, records silence, and is
 // asked for again only now and then (AsioInput::Open, GiveWay). With the driver chosen for the output as well both run.
 struct AsioOutput;
@@ -18,6 +18,7 @@ struct AsioDriver {
 	lb_asio::Long inputs = 0, outputs = 0, block = 0, inLatency = 0, outLatency = 0;
 	std::vector<lb_asio::Buffer> buffers; std::vector<Sample> formats; lb_asio::Callbacks calls{};
 	double rate = 0; std::uint32_t io = 0; bool tellReady = false, created = false, running = false; int users = 0;
+	std::vector<DWORD> before; DWORD stopWait = 1000, closeWait = 2000; // the driver's threads before start(); how long its other threads are waited for (Ended)
 	std::atomic<std::uint32_t> generation{0}; std::atomic<double> expected{-1}; // expected: what the delay of an input in the cycles of the open output is
 	std::atomic<bool> reset{false}; std::atomic<std::uint32_t> resyncs{0};
 	std::mutex config;                                  // opening and closing
@@ -87,7 +88,42 @@ struct AsioDriver {
 		if (asio->init(window) != 1) { Say("init", lb_asio::kNotPresent); asio->Release(); asio = nullptr; return AUDCLNT_E_DEVICE_INVALIDATED; }
 		mark = CreateMutexW(nullptr, FALSE, Mark(id).c_str()); return S_OK;
 	}
-	void Halt() { if (running) { asio->stop(); running = false; } if (created) { asio->disposeBuffers(); created = false; } } // (control thread)
+	// The threads that run in the driver's file (or were made by the C runtime, which it may use for that).
+	std::vector<DWORD> Threads() const
+	{
+		using Next = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, HANDLE*); using Query = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*); const HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+		static const auto next = reinterpret_cast<Next>(GetProcAddress(nt, "NtGetNextThread")); static const auto query = reinterpret_cast<Query>(GetProcAddress(nt, "NtQueryInformationThread")); // (a snapshot of all processes takes 25 ms)
+		const auto file = [](const void* at) { HMODULE m = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<const wchar_t*>(at), &m); return m; };
+		const HMODULE own = file(*reinterpret_cast<void* const*>(asio)), ucrt = GetModuleHandleW(L"ucrtbase.dll"), msvcrt = GetModuleHandleW(L"msvcrt.dll"); std::vector<DWORD> found;
+		if (next == nullptr || query == nullptr || own == nullptr) return found;
+		HANDLE h = nullptr;
+		for (HANDLE after = nullptr; next(GetCurrentProcess(), h, THREAD_QUERY_INFORMATION, 0, 0, &after) >= 0; after = nullptr) {
+			if (h != nullptr) CloseHandle(h);
+			h = after; void* start = nullptr; const bool told = query(h, 9 /* its start address */, &start, sizeof start, nullptr) >= 0;
+			if (const HMODULE m = told && start != nullptr ? file(start) : nullptr; m != nullptr && (m == own || m == ucrt || m == msvcrt)) found.push_back(GetThreadId(h));
+		}
+		if (h != nullptr) CloseHandle(h);
+		return found;
+	}
+	// Waits until the threads that came with start() have ended. A driver's stop() may only tell its thread to end, and neither disposeBuffers() nor Release() has to wait for it either: a thread
+	// that had not even begun went on with the freed driver. Some drivers keep their thread until disposeBuffers() or Release(), which end it themselves: that is waited for once and then known.
+	bool Ended(DWORD limit)
+	{
+		const ULONGLONG until = GetTickCount64() + limit;
+		for (const DWORD id : Threads()) {
+			if (std::find(before.begin(), before.end(), id) != before.end()) continue;
+			const HANDLE h = OpenThread(SYNCHRONIZE, FALSE, id); if (h == nullptr) continue;
+			DWORD r; do { const ULONGLONG now = GetTickCount64(); r = MsgWaitForMultipleObjects(1, &h, FALSE, now < until ? static_cast<DWORD>(until - now) : 0, QS_SENDMESSAGE); if (r == WAIT_OBJECT_0 + 1) { MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE); } } while (r == WAIT_OBJECT_0 + 1);
+			CloseHandle(h); if (r != WAIT_OBJECT_0) return false;
+		}
+		return true;
+	}
+	void Halt() // (control thread)
+	{
+		bool ended = true;
+		if (running) { asio->stop(); running = false; ended = Ended(stopWait); if (!ended) stopWait = 20; }
+		if (created) { asio->disposeBuffers(); created = false; if (!ended && !Ended(closeWait)) closeWait = 0; }
+	}
 	void Unload() { if (asio == nullptr) return; Halt(); asio->Release(); asio = nullptr; if (mark != nullptr) CloseHandle(mark); mark = nullptr; std::fprintf(stderr, "LB_ASIO %s released\n", id.c_str()); } // (control thread)
 
 	// ---- what the driver offers
@@ -160,7 +196,7 @@ struct AsioDriver {
 			return S_OK;
 		});
 	}
-	HRESULT Begin() { return running ? S_OK : Run([this]() -> HRESULT { if (!created) return E_FAIL; if (running) return S_OK; for (std::size_t i = inputs; i < buffers.size(); ++i) for (void* h : buffers[i].halves) if (h) std::memset(h, 0, static_cast<std::size_t>(block) * SampleBytes(formats[i])); const lb_asio::Long e = asio->start(); if (e != 0) return Say("start", e); running = true; return S_OK; }); }
+	HRESULT Begin() { return running ? S_OK : Run([this]() -> HRESULT { if (!created) return E_FAIL; if (running) return S_OK; for (std::size_t i = inputs; i < buffers.size(); ++i) for (void* h : buffers[i].halves) if (h) std::memset(h, 0, static_cast<std::size_t>(block) * SampleBytes(formats[i])); before = Threads(); const lb_asio::Long e = asio->start(); if (e != 0) return Say("start", e); running = true; return S_OK; }); }
 	// The output `device` cannot be opened because its device is in use: a driver that runs for an input alone is released. True: there was one.
 	static bool GiveWay(const std::string& device)
 	{

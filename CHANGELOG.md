@@ -2,6 +2,11 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.582 (R582) · 30 December 2026
+
+**Fixed**
+- A rare crash at the start on PCs whose sound chip brings an ASIO driver. LogicBridge released the driver as soon as it said that it had stopped, but the driver's own thread was still running and went on with memory that was gone. LogicBridge now waits until that thread has ended. The fault was there since ASIO was added.
+
 ## 0.581 (R581) · 30 December 2026
 
 Whole songs, for hours, without a restart. An automatic test now records, cuts, mixes, saves and exports one song after the other. What it found is fixed here. In the last run it finished 26 songs in 3 hours and 20 minutes without a fault, a crash or a dropout.

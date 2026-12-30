@@ -1,8 +1,10 @@
 // lbasiotest.dll: an ASIO driver without a device, for the tests of LogicBridge. It keeps time like an interface and is wired from its outputs to its inputs:
 // what an output plays is recorded by the input of the same number at that instant. Nothing sounds.
-// LB_ASIO_TEST_OPTS="size=64:2048:256:-1;type=18;in=2;out=2;extra=37:21;rates=15;early=0;reset=0;ready=1;ppm=0" (least:most:preferred:step; more latency
+// LB_ASIO_TEST_OPTS="size=64:2048:256:-1;type=18;in=2;out=2;extra=37:21;rates=15;early=0;reset=0;ready=1;ppm=0;lazy=0;keep=0" (least:most:preferred:step; more latency
 // LB_ASIO_TEST_GRAB=<endpoint id>: the driver takes this device of Windows for itself, as the driver of a sound chip does; busy=1: it says that it runs at 0 Hz and refuses every rate.
 // (extra: of the input and the output than one block; early: calls bufferSwitch within start(); reset: asks for a restart after so many blocks)
+// lazy=40: stop() only tells the thread to end, nothing waits for it, and the thread takes so many ms until it does its first work (the driver of a sound chip is like that);
+// keep=1: the thread lives until the driver is released. (A released driver's memory is overwritten.)
 #include "lb_audio_asio_abi.hpp"
 #include "lb_audio_format.hpp"
 #include <atomic>
@@ -24,7 +26,8 @@ static double Option(const char* name, int part, double otherwise)
 static double Now() { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return static_cast<double>(t.QuadPart) * 1e9 / static_cast<double>(f.QuadPart); }
 class Test final : public Driver {
 	std::atomic<ULONG> refs{1}; Long inputs = 0, outputs = 0, size = 0, type = 18, inMore = 0, outMore = 0; double rate = 48000; std::vector<void*> halves[2]; Callbacks* calls = nullptr;
-	std::vector<float> wire; std::size_t length = 0; HANDLE thread = nullptr; std::atomic<bool> running{false}; std::uint64_t blocks = 0; std::atomic<int> ready{0}; static inline int resets = 0;
+	std::vector<float> wire; std::size_t length = 0; HANDLE thread = nullptr; std::atomic<bool> running{false}; std::uint64_t blocks = 0; std::atomic<int> ready{0}; static inline int resets = 0; std::atomic<bool> ending{false};
+	void Join() { if (thread) { WaitForSingleObject(thread, INFINITE); CloseHandle(thread); thread = nullptr; } }
 	IAudioClient* grabbed = nullptr;
 	void Grab()
 	{
@@ -53,7 +56,7 @@ class Test final : public Driver {
 	}
 	static DWORD WINAPI Clockwork(void* p)
 	{
-		auto* t = static_cast<Test*>(p); DWORD task = 0; AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+		auto* t = static_cast<Test*>(p); DWORD task = 0; if (const double lazy = Option("lazy", 0, 0); lazy > 0) { Sleep(static_cast<DWORD>(lazy)); t->calls->message(kSelectorSupported, kOverload, nullptr, nullptr); } AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
 		HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS); const double begin = Now(), step = t->size * 1e9 / (t->rate * (1 + Option("ppm", 0, 0) * 1e-6)); const std::uint64_t early = t->blocks, after = static_cast<std::uint64_t>(Option("reset", 0, 0));
 		while (t->running.load()) {
 			const double due = begin + static_cast<double>(t->blocks - early + 1) * step; double left = due - Now();
@@ -63,12 +66,12 @@ class Test final : public Driver {
 			t->Block();
 			if (after != 0 && t->blocks == after && resets++ == 0) t->calls->message(kResetRequest, 0, nullptr, nullptr);
 		}
-		CloseHandle(timer); return 0;
+		CloseHandle(timer); while (Option("keep", 0, 0) != 0 && !t->ending.load()) Sleep(1); return 0;
 	}
 public:
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override { if (id == IID_IUnknown || id == kId) { *out = this; AddRef(); return S_OK; } *out = nullptr; return E_NOINTERFACE; }
 	ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
-	ULONG STDMETHODCALLTYPE Release() override { const ULONG n = --refs; if (n == 0) { disposeBuffers(); Free(); delete this; } return n; }
+	ULONG STDMETHODCALLTYPE Release() override { const ULONG n = --refs; if (n == 0) { ending = true; disposeBuffers(); if (Option("lazy", 0, 0) == 0) Join(); Free(); this->~Test(); std::memset(static_cast<void*>(this), 0x61, sizeof(Test)); } return n; }
 	Long init(void*) override { type = static_cast<Long>(Option("type", 0, 18)); inputs = static_cast<Long>(Option("in", 0, 2)); outputs = static_cast<Long>(Option("out", 0, 2)); inMore = static_cast<Long>(Option("extra", 0, 37)); outMore = static_cast<Long>(Option("extra", 1, 21)); return 1; }
 	void getDriverName(char* name) override { std::strcpy(name, "LogicBridge Test ASIO"); }
 	Long getDriverVersion() override { return 1; }
@@ -79,7 +82,7 @@ public:
 		for (int i = 0; i < static_cast<int>(Option("early", 0, 0)); ++i) Block();
 		thread = CreateThread(nullptr, 0, &Clockwork, this, 0, nullptr); return 0;
 	}
-	Long stop() override { running = false; if (thread) { WaitForSingleObject(thread, INFINITE); CloseHandle(thread); thread = nullptr; } return 0; }
+	Long stop() override { running = false; if (Option("lazy", 0, 0) == 0 && Option("keep", 0, 0) == 0) Join(); return 0; }
 	Long getChannels(Long* in, Long* out) override { *in = inputs; *out = outputs; return 0; }
 	Long getLatencies(Long* in, Long* out) override { *in = InLatency(); *out = OutLatency(); return 0; }
 	Long getBufferSize(Long* least, Long* most, Long* preferred, Long* step) override { *least = static_cast<Long>(Option("size", 0, 32)); *most = static_cast<Long>(Option("size", 1, 2048)); *preferred = static_cast<Long>(Option("size", 2, 256)); *step = static_cast<Long>(Option("size", 3, -1)); return 0; }
