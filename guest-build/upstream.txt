@@ -1,0 +1,23 @@
+# name                     address                                                         commit
+darling                    https://github.com/darlinghq/darling                            7ed20ecd91673a23e80653b93d38400266e9c6e1
+darling-cocotron           https://github.com/darlinghq/darling-cocotron                   e3c818fc254683cf7a56e1e15c0ad8afd87502c9
+darling-foundation         https://github.com/darlinghq/darling-foundation                 606a2210d5038b32dff18f79d16236b01a1a34e1
+darling-corefoundation     https://github.com/darlinghq/darling-corefoundation             3f2123244d89228bc757683af79c08e77ff0ea97
+darling-cfnetwork          https://github.com/darlinghq/darling-cfnetwork                  6404eb3abbeeabee270c5d279a091d0ede8c4621
+darling-metal              https://github.com/darlinghq/darling-metal                      2d7841fc40207464ca707d2439248704c3503fa0
+darling-iokituser          https://github.com/darlinghq/darling-iokituser                  f033adbdfe1ec5479fe2466aeb05bb729bd4daef
+darling-xnu                https://github.com/darlinghq/darling-xnu                        bda9af9e2f390b670daef886509cda42629f4616
+darling-Libinfo            https://github.com/darlinghq/darling-Libinfo                    f24cfd7d136571d3e6e8c7f4ed8bcfe323a35092
+darling-libxml2            https://github.com/darlinghq/darling-libxml2                    cc995e5c8bb1aba034609fb7a374d865d2247d00
+darling-libxpc             https://github.com/darlinghq/darling-libxpc                     6cc3e83c256c7fbbbbc652089abf1e77a8a9b3a2
+darling-libtrace           https://github.com/darlinghq/darling-libtrace                   892285cddb969d6e9372a753580c6901436ae19a
+objc4                      https://github.com/apple-oss-distributions/objc4                objc4-951.7
+swift-corelibs-libdispatch https://github.com/swiftlang/swift-corelibs-libdispatch         20b4c8b2e168a20a661edf8ce9c2bcc6dc79793b
+swift-corelibs-foundation  https://github.com/swiftlang/swift-corelibs-foundation          997e5d16ab6a507a153238c86879d77e54a04ff2
+swift-foundation-icu       https://github.com/apple/swift-foundation-icu                   314c6208a0d75a8a9865d129322639bb0fe75dca
+sqlite-amalgamation        https://github.com/azadkuh/sqlite-amalgamation                  15d0ff10ebc7e7225eced1de84bb52137000899b
+lzfse                      https://github.com/lzfse/lzfse                                  e634ca58b4821d9f3d560cdc6df5dec02ffc93fd
+Wintosh                    https://github.com/tarekwasfy01/Wintosh                         eaeecf1f550a45cf88e936c02ca4501a64f21a9c
+darling-swift-corelibs-foundation https://github.com/darlinghq/darling-swift-corelibs-foundation bec43f6507ca3f8373b51e97b1cfb80b58ce8845
+darling-IOHIDFamily        https://github.com/darlinghq/darling-IOHIDFamily                84ee544e3321d8f5714c76b97ca0799cdaa46d54
+darling-IOGraphics         https://github.com/darlinghq/darling-IOGraphics                 905186151d713259296f3ae9458195a7097ea323

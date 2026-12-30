@@ -1,0 +1,1174 @@
+symbol	needed by	same name in glibc/libm/libstdc++
+_AESendMessage	AppKit	
+_AudioFileClose	AppKit	
+_AudioFileGetGlobalInfo	AppKit	
+_AudioFileOpenURL	AppKit	
+_AudioFileOpenWithCallbacks	AppKit	
+_AudioQueueAddPropertyListener	AppKit	
+_AudioQueueAllocateBuffer	AppKit	
+_AudioQueueDispose	AppKit	
+_AudioQueueEnqueueBuffer	AppKit	
+_AudioQueueGetCurrentTime	AppKit	
+_AudioQueueGetProperty	AppKit	
+_AudioQueueNewOutput	AppKit	
+_AudioQueuePause	AppKit	
+_AudioQueueSetParameter	AppKit	
+_AudioQueueSetProperty	AppKit	
+_AudioQueueStart	AppKit	
+_AudioQueueStop	AppKit	
+_CFNetServiceBrowserCreate	Foundation	
+_CFNetServiceBrowserInvalidate	Foundation	
+_CFNetServiceBrowserScheduleWithRunLoop	Foundation	
+_CFNetServiceBrowserSearchForDomains	Foundation	
+_CFNetServiceBrowserSearchForServices	Foundation	
+_CFNetServiceBrowserStopSearch	Foundation	
+_CFNetServiceBrowserUnscheduleFromRunLoop	Foundation	
+_CFNetServiceCancel	Foundation	
+_CFNetServiceCreate	Foundation	
+_CFNetServiceCreateDictionaryWithTXTData	Foundation	
+_CFNetServiceCreateTXTDataWithDictionary	Foundation	
+_CFNetServiceGetAddressing	Foundation	
+_CFNetServiceGetDomain	Foundation	
+_CFNetServiceGetName	Foundation	
+_CFNetServiceGetPortNumber	Foundation	
+_CFNetServiceGetTXTData	Foundation	
+_CFNetServiceGetTargetHost	Foundation	
+_CFNetServiceGetType	Foundation	
+_CFNetServiceMonitorCreate	Foundation	
+_CFNetServiceMonitorScheduleWithRunLoop	Foundation	
+_CFNetServiceMonitorStart	Foundation	
+_CFNetServiceMonitorStop	Foundation	
+_CFNetServiceMonitorUnscheduleFromRunLoop	Foundation	
+_CFNetServiceResolveWithTimeout	Foundation	
+_CFNetServiceScheduleWithRunLoop	Foundation	
+_CFNetServiceSetClient	Foundation	
+_CFNetServiceSetTXTData	Foundation	
+_CFNetServiceUnscheduleFromRunLoop	Foundation	
+_CFStreamCreateBoundPair	Foundation	
+_CFStreamCreatePairWithSocketToNetService	Foundation	
+_CGImageDestinationAddImage	AppKit,QuartzCore	
+_CGImageDestinationCreateWithData	AppKit,QuartzCore	
+_CGImageDestinationFinalize	AppKit,QuartzCore	
+_CGImageSourceCopyPropertiesAtIndex	AppKit	
+_CGImageSourceCreateImageAtIndex	AppKit,QuartzCore	
+_CGImageSourceCreateWithData	AppKit,QuartzCore	
+_CGImageSourceGetCount	AppKit	
+_CGLChoosePixelFormat	AppKit,QuartzCore	
+_CGLContextMakeCurrentAndAttachToWindow	AppKit,QuartzCore	
+_CGLCreateContext	AppKit,QuartzCore	
+_CGLDescribePixelFormat	AppKit	
+_CGLDestroyWindow	AppKit,QuartzCore	
+_CGLFlushDrawable	AppKit,QuartzCore	
+_CGLGetCurrentContext	AppKit,QuartzCore	
+_CGLGetParameter	AppKit	
+_CGLGetShareGroup	QuartzCore	
+_CGLGetWindowForContext	AppKit,QuartzCore	
+_CGLLockContext	AppKit,QuartzCore	
+_CGLReleaseContext	AppKit,QuartzCore	
+_CGLReleasePixelFormat	AppKit,QuartzCore	
+_CGLRetainContext	AppKit,QuartzCore	
+_CGLSetCurrentContext	AppKit,QuartzCore	
+_CGLSetDrawableRefreshRate	AppKit,QuartzCore	
+_CGLSetParameter	AppKit,QuartzCore	
+_CGLTexImageIOSurface2D	QuartzCore	
+_CGLUnlockContext	AppKit,QuartzCore	
+_ColorSyncProfileCopyData	CoreGraphics,Onyx2D	
+_ColorSyncProfileCreateWithName	Onyx2D	
+_ColorSyncProfileGetTypeID	CoreGraphics	
+_CopyEventCGEvent	AppKit	
+_CreateEventWithCGEvent	AppKit	
+_DADiskCopyDescription	AppKit	
+_DADiskCopyWholeDisk	AppKit	
+_DADiskCreateFromVolumePath	AppKit	
+_DADiskEject	AppKit	
+_DADiskGetBSDName	AppKit	
+_DADiskUnmount	AppKit	
+_DARegisterDiskAppearedCallback	AppKit	
+_DARegisterDiskDescriptionChangedCallback	AppKit	
+_DARegisterDiskDisappearedCallback	AppKit	
+_DARegisterDiskUnmountApprovalCallback	AppKit	
+_DASessionCreate	AppKit	
+_DASessionScheduleWithRunLoop	AppKit	
+_DASessionUnscheduleFromRunLoop	AppKit	
+_DarlingPortalBegin	AppKit	
+_DarlingPortalRunModal	AppKit	
+_ExtAudioFileDispose	AppKit	
+_ExtAudioFileGetProperty	AppKit	
+_ExtAudioFileRead	AppKit	
+_ExtAudioFileSeek	AppKit	
+_ExtAudioFileSetProperty	AppKit	
+_ExtAudioFileWrapAudioFileID	AppKit	
+_FSRefMakePath	AppKit	
+_FcCharSetAddChar	Onyx2D	
+_FcCharSetCreate	Onyx2D	
+_FcCharSetDestroy	Onyx2D	
+_FcCharSetIsSubset	Onyx2D	
+_FcConfigAppFontAddDir	Onyx2D	
+_FcConfigAppFontAddFile	Onyx2D	
+_FcConfigBuildFonts	Onyx2D	
+_FcConfigGetFonts	AppKit	
+_FcConfigParseAndLoadFromMemory	Onyx2D	
+_FcConfigSubstitute	AppKit,Onyx2D	
+_FcDefaultSubstitute	AppKit,Onyx2D	
+_FcFontList	AppKit,Onyx2D	
+_FcFontMatch	AppKit	
+_FcFontSetDestroy	AppKit,Onyx2D	
+_FcFontSort	Onyx2D	
+_FcInitLoadConfig	Onyx2D	
+_FcLangSetHasLang	Onyx2D	
+_FcNameParse	Onyx2D	
+_FcNameUnparse	AppKit	
+_FcObjectSetAdd	AppKit,Onyx2D	
+_FcObjectSetCreate	AppKit,Onyx2D	
+_FcObjectSetDestroy	AppKit,Onyx2D	
+_FcPatternAddCharSet	Onyx2D	
+_FcPatternAddInteger	Onyx2D	
+_FcPatternAddString	AppKit,Onyx2D	
+_FcPatternCreate	AppKit,Onyx2D	
+_FcPatternDestroy	AppKit,Onyx2D	
+_FcPatternGetBool	Onyx2D	
+_FcPatternGetCharSet	Onyx2D	
+_FcPatternGetInteger	AppKit,Onyx2D	
+_FcPatternGetLangSet	Onyx2D	
+_FcPatternGetString	AppKit,Onyx2D	
+_FcStrFree	AppKit	
+_FindSpecificEventInQueue	AppKit	
+_GetEventClass	AppKit	
+_GetEventDispatcherTarget	AppKit	
+_GetEventKind	AppKit	
+_GetMainEventQueue	AppKit	
+_IOConnectCallStructMethod	CoreGraphics	
+_IODisplayCreateInfoDictionary	CoreGraphics	
+_IOIteratorNext	CoreGraphics	
+_IOObjectRelease	CoreGraphics	
+_IORegistryEntryCreateCFProperty	CoreGraphics	
+_IOServiceClose	CoreGraphics	
+_IOServiceGetMatchingServices	CoreGraphics	
+_IOServiceMatching	CoreGraphics	
+_IOServiceOpen	CoreGraphics	
+_IOSurfaceCreate	QuartzCore	
+_IOSurfaceCreateMachPort	QuartzCore	
+_IOSurfaceDecrementUseCount	CoreGraphics,QuartzCore	
+_IOSurfaceGetBaseAddress	CoreGraphics	
+_IOSurfaceGetBytesPerRow	CoreGraphics	
+_IOSurfaceGetHeight	CoreGraphics,QuartzCore	
+_IOSurfaceGetPixelFormat	QuartzCore	
+_IOSurfaceGetSeed	QuartzCore	
+_IOSurfaceGetTypeID	QuartzCore	
+_IOSurfaceGetWidth	CoreGraphics,QuartzCore	
+_IOSurfaceIncrementUseCount	QuartzCore	
+_IOSurfaceLock	QuartzCore	
+_IOSurfaceLookupFromMachPort	QuartzCore	
+_IOSurfaceUnlock	QuartzCore	
+_IsMouseCoalescingEnabled	AppKit	
+_LSCopyApplicationURLsForBundleIdentifier	AppKit	
+_LSCopyApplicationURLsForURL	AppKit	
+_LSCopyDefaultApplicationURLForURL	AppKit	
+_LSFindApplicationForInfo	AppKit	
+_LSOpenApplication	AppKit	
+_LSOpenFromURLSpec	AppKit	
+_LSOpenURLsWithRole	AppKit	
+_LSRegisterURL	AppKit	
+_LSSetDefaultHandlerForURLScheme	AppKit	
+_LSSetDefaultRoleHandlerForContentType	AppKit	
+_NSGetNextSearchPathEnumeration	CoreFoundation,Foundation	
+_NSStartSearchPathEnumeration	CoreFoundation,Foundation	
+_NXFindBestFatArch	CoreFoundation	
+_NXGetLocalArchInfo	CoreFoundation	
+_OBJC_CLASS_$_CIContext	AppKit	
+_OBJC_CLASS_$_CIImage	AppKit	
+_OBJC_CLASS_$_NSHTTPURLResponse	Foundation	
+_OBJC_CLASS_$_NSStatusItemNotifier	AppKit	
+_OBJC_CLASS_$_NSURLConnection	Foundation	
+_OBJC_CLASS_$_NSURLRequest	Foundation	
+_OBJC_CLASS_$_UTType	AppKit	
+_OSAtomicCompareAndSwap64Barrier	CoreFoundation	
+_OSAtomicCompareAndSwapPtrBarrier	CoreFoundation	
+_OSAtomicDecrement32	CoreFoundation,Foundation	
+_OSAtomicIncrement32	CoreFoundation,Foundation	
+_OSMemoryBarrier	CoreFoundation	
+_OSSpinLockLock	CoreFoundation,Foundation	
+_OSSpinLockUnlock	CoreFoundation,Foundation	
+_PMCopyPageFormat	AppKit	
+_PMCreatePageFormat	AppKit	
+_PMCreatePageFormatWithPMPaper	AppKit	
+_PMCreatePrintSettings	AppKit	
+_PMCreateSession	AppKit	
+_PMGetCollate	AppKit	
+_PMGetCopies	AppKit	
+_PMGetFirstPage	AppKit	
+_PMGetLastPage	AppKit	
+_PMGetOrientation	AppKit	
+_PMGetPageFormatPaper	AppKit	
+_PMGetScale	AppKit	
+_PMGetUnadjustedPageRect	AppKit	
+_PMGetUnadjustedPaperRect	AppKit	
+_PMPaperCreateCustom	AppKit	
+_PMPaperCreateLocalizedName	AppKit	
+_PMPaperGetHeight	AppKit	
+_PMPaperGetWidth	AppKit	
+_PMPrintSettingsSetJobName	AppKit	
+_PMPrinterGetPaperList	AppKit	
+_PMRelease	AppKit	
+_PMSessionBeginCGDocumentNoDialog	AppKit	
+_PMSessionBeginPageNoDialog	AppKit	
+_PMSessionCopyDestinationLocation	AppKit	
+_PMSessionDefaultPageFormat	AppKit	
+_PMSessionDefaultPrintSettings	AppKit	
+_PMSessionEndDocumentNoDialog	AppKit	
+_PMSessionEndPageNoDialog	AppKit	
+_PMSessionGetCGGraphicsContext	AppKit	
+_PMSessionGetCurrentPrinter	AppKit	
+_PMSessionGetDestinationType	AppKit	
+_PMSessionSetDestination	AppKit	
+_PMSessionValidatePageFormat	AppKit	
+_PMSetCollate	AppKit	
+_PMSetCopies	AppKit	
+_PMSetFirstPage	AppKit	
+_PMSetLastPage	AppKit	
+_PMSetOrientation	AppKit	
+_PMSetScale	AppKit	
+_PostEventToQueue	AppKit	
+_ReleaseEvent	AppKit	
+_RetainEvent	AppKit	
+_SendEventToEventTarget	AppKit	
+_SetMouseCoalescingEnabled	AppKit	
+_UTTypeConformsTo	AppKit	
+_UTTypeCopyDescription	AppKit	
+_UTTypeCopyPreferredTagWithClass	AppKit	
+_UTTypeCreateAllIdentifiersForTag	AppKit	
+_UTTypeCreatePreferredIdentifierForTag	AppKit	
+__Block_copy	CoreFoundation,Foundation,QuartzCore,libdispatch.dylib,libobjc.A.dylib	
+__Block_has_signature	libobjc.A.dylib	
+__Block_isDeallocating	CoreFoundation	
+__Block_object_assign	AppKit,CoreData,CoreFoundation,CoreGraphics,Foundation,QuartzCore,UIFoundation,libdispatch.dylib,libobjc.A.dylib	
+__Block_object_dispose	AppKit,CoreData,CoreFoundation,CoreGraphics,Foundation,QuartzCore,UIFoundation,libdispatch.dylib,libobjc.A.dylib	
+__Block_release	CoreFoundation,Foundation,QuartzCore,libdispatch.dylib,libobjc.A.dylib	
+__Block_signature	AppKit,CoreFoundation,Foundation	
+__Block_tryRetain	CoreFoundation	
+__Block_use_RR2	libdispatch.dylib	
+__Block_use_stret	libobjc.A.dylib	
+__CFURLComponentsCopyFragment	Foundation	
+__CFURLComponentsCopyHost	Foundation	
+__CFURLComponentsCopyPassword	Foundation	
+__CFURLComponentsCopyPath	Foundation	
+__CFURLComponentsCopyPercentEncodedFragment	Foundation	
+__CFURLComponentsCopyPercentEncodedHost	Foundation	
+__CFURLComponentsCopyPercentEncodedPassword	Foundation	
+__CFURLComponentsCopyPercentEncodedPath	Foundation	
+__CFURLComponentsCopyPercentEncodedQuery	Foundation	
+__CFURLComponentsCopyPercentEncodedQueryItems	Foundation	
+__CFURLComponentsCopyPercentEncodedUser	Foundation	
+__CFURLComponentsCopyPort	Foundation	
+__CFURLComponentsCopyQuery	Foundation	
+__CFURLComponentsCopyQueryItems	Foundation	
+__CFURLComponentsCopyScheme	Foundation	
+__CFURLComponentsCopyString	Foundation	
+__CFURLComponentsCopyURL	Foundation	
+__CFURLComponentsCopyURLRelativeToURL	Foundation	
+__CFURLComponentsCopyUser	Foundation	
+__CFURLComponentsCreate	Foundation	
+__CFURLComponentsCreateCopy	Foundation	
+__CFURLComponentsCreateWithString	Foundation	
+__CFURLComponentsCreateWithURL	Foundation	
+__CFURLComponentsGetRangeOfFragment	Foundation	
+__CFURLComponentsGetRangeOfHost	Foundation	
+__CFURLComponentsGetRangeOfPassword	Foundation	
+__CFURLComponentsGetRangeOfPath	Foundation	
+__CFURLComponentsGetRangeOfPort	Foundation	
+__CFURLComponentsGetRangeOfQuery	Foundation	
+__CFURLComponentsGetRangeOfScheme	Foundation	
+__CFURLComponentsGetRangeOfUser	Foundation	
+__CFURLComponentsSetFragment	Foundation	
+__CFURLComponentsSetHost	Foundation	
+__CFURLComponentsSetPassword	Foundation	
+__CFURLComponentsSetPath	Foundation	
+__CFURLComponentsSetPercentEncodedFragment	Foundation	
+__CFURLComponentsSetPercentEncodedHost	Foundation	
+__CFURLComponentsSetPercentEncodedPassword	Foundation	
+__CFURLComponentsSetPercentEncodedPath	Foundation	
+__CFURLComponentsSetPercentEncodedQuery	Foundation	
+__CFURLComponentsSetPercentEncodedQueryItems	Foundation	
+__CFURLComponentsSetPercentEncodedUser	Foundation	
+__CFURLComponentsSetPort	Foundation	
+__CFURLComponentsSetQuery	Foundation	
+__CFURLComponentsSetQueryItems	Foundation	
+__CFURLComponentsSetScheme	Foundation	
+__CFURLComponentsSetUser	Foundation	
+__DefaultRuneLocale	AppKit,CoreFoundation,Foundation,Onyx2D,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	
+__Exit	libobjc.A.dylib	ja
+__HIBeginEventStreamReading	AppKit	
+__HIFlushEventsMatching	AppKit	
+__HIPostEventToQueueAtHead	AppKit	
+__HIReceiveNextEventMatchingWithOptions	AppKit	
+__HISetEventStreamFilter	AppKit	
+__LSOpenFileOnHost	AppKit	
+__LSOpenFromURLSpecWithParameters	AppKit	
+__NSConcreteAutoBlock	CoreFoundation	
+__NSConcreteFinalizingBlock	CoreFoundation	
+__NSConcreteGlobalBlock	AppKit,CoreFoundation,CoreGraphics,Foundation,UIFoundation,libdispatch.dylib,libobjc.A.dylib	
+__NSConcreteMallocBlock	CoreFoundation	
+__NSConcreteStackBlock	AppKit,CoreData,CoreFoundation,CoreGraphics,Foundation,QuartzCore,UIFoundation,libdispatch.dylib,libobjc.A.dylib	
+__NSConcreteWeakBlockVariable	CoreFoundation	
+__NSGetArgc	CoreFoundation	
+__NSGetArgv	CoreFoundation,Foundation	
+__NSGetEnviron	Foundation,libobjc.A.dylib	
+__NSGetExecutablePath	CoreFoundation	
+__NSGetMachExecuteHeader	CoreFoundation,libobjc.A.dylib	
+__ZNSt13exception_ptr31__from_native_exception_pointerEPv	libc++.1.dylib	
+__ZNSt13exception_ptrC1ERKS_	libc++.1.dylib	
+__ZNSt13exception_ptrD1Ev	libc++.1.dylib	
+__ZNSt13exception_ptraSERKS_	libc++.1.dylib	
+__ZSt17rethrow_exceptionSt13exception_ptr	libc++.1.dylib	
+__ZSt18uncaught_exceptionv	libc++.1.dylib	ja
+__ZdaPv	libc++.1.dylib,libicucore.A.dylib	ja
+__ZdaPvSt11align_val_t	libc++.1.dylib	ja
+__ZdlPv	libc++.1.dylib	ja
+__ZdlPvm	AppKit,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+__ZdlPvmSt11align_val_t	libc++.1.dylib	ja
+__Znam	libc++.1.dylib,libicucore.A.dylib	ja
+__ZnamSt11align_val_t	libc++.1.dylib	ja
+__Znwm	AppKit,libc++.1.dylib,libicucore.A.dylib	ja
+__ZnwmSt11align_val_t	libc++.1.dylib	ja
+____mb_cur_max_l	libc++.1.dylib	
+____tolower_l	libc++.1.dylib	
+____toupper_l	libc++.1.dylib	
+___bzero	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+___cxa_thread_atexit_impl	libc++.1.dylib	ja
+___darling_vchroot_expand	Onyx2D	
+___darwin_check_fd_set_overflow	CoreFoundation	
+___divti3	libc++.1.dylib	ja
+___error	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	
+___exp10	CoreFoundation,libicucore.A.dylib	
+___maskrune	AppKit,CoreFoundation,Foundation	
+___maskrune_l	libc++.1.dylib	
+___mb_cur_max	libicucore.A.dylib	
+___memcpy_chk	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D	ja
+___memmove_chk	CoreFoundation	ja
+___memset_chk	Onyx2D	ja
+___progname	libobjc.A.dylib	ja
+___sincos_stret	AppKit,CoreGraphics,Foundation,Onyx2D,QuartzCore,libicucore.A.dylib	
+___snprintf_chk	CoreGraphics	ja
+___sprintf_chk	CoreFoundation	ja
+___stderrp	AppKit,CoreData,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,libc++.1.dylib,libobjc.A.dylib	
+___stdinp	Foundation,libc++.1.dylib	
+___stdoutp	CoreFoundation,Foundation,UIFoundation,libc++.1.dylib,libicucore.A.dylib	
+___strcpy_chk	CoreFoundation,Onyx2D	ja
+___strlcat_chk	CoreFoundation	ja
+___strlcpy_chk	CoreFoundation,Foundation,libdispatch.dylib	ja
+___tolower	CoreFoundation,Foundation,Onyx2D,libc++.1.dylib	
+___toupper	AppKit,CoreFoundation,Foundation,libc++.1.dylib	
+___udivti3	CoreFoundation,libc++.1.dylib,libdispatch.dylib	ja
+___ulock_wait	libc++.1.dylib,libdispatch.dylib	
+___ulock_wake	libc++.1.dylib,libdispatch.dylib	
+__dispatch_source_type_mach_recv	CoreFoundation,QuartzCore	
+__dispatch_source_type_mach_send	CoreFoundation	
+__dyld_find_unwind_sections	libc++.1.dylib	
+__dyld_for_each_objc_class	libobjc.A.dylib	
+__dyld_for_each_objc_protocol	libobjc.A.dylib	
+__dyld_for_objc_header_opt_ro	libobjc.A.dylib	
+__dyld_for_objc_header_opt_rw	libobjc.A.dylib	
+__dyld_get_dlopen_image_header	libobjc.A.dylib	
+__dyld_get_image_header	AppKit,CoreFoundation	
+__dyld_get_image_name	AppKit,CoreFoundation,Foundation	
+__dyld_get_image_slide	libobjc.A.dylib	
+__dyld_get_image_uuid	libobjc.A.dylib	
+__dyld_get_image_vmaddr_slide	CoreFoundation	
+__dyld_get_objc_selector	libobjc.A.dylib	
+__dyld_get_prog_image_header	libobjc.A.dylib	
+__dyld_get_shared_cache_range	libobjc.A.dylib	
+__dyld_image_count	AppKit,CoreFoundation	
+__dyld_is_memory_immutable	libobjc.A.dylib	
+__dyld_lookup_section_info	libobjc.A.dylib	
+__dyld_objc_class_count	libobjc.A.dylib	
+__dyld_objc_register_callbacks	libobjc.A.dylib	
+__dyld_register_func_for_remove_image	libc++.1.dylib	
+__elfcalls	Onyx2D	
+__kCFURLComponentsNameKey	Foundation	
+__kCFURLComponentsValueKey	Foundation	
+__kLSOpenOptionBackgroundLaunchKey	AppKit	
+__os_log_impl	Foundation	
+__tlv_bootstrap	AppKit,CoreGraphics,Foundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	
+__xpc_error_connection_interrupted	CoreFoundation,Foundation	
+__xpc_error_connection_invalid	CoreFoundation,Foundation	
+__xpc_error_termination_imminent	Foundation	
+__xpc_type_array	CoreFoundation,Foundation	
+__xpc_type_bool	CoreFoundation	
+__xpc_type_connection	CoreFoundation,Foundation	
+__xpc_type_data	CoreFoundation	
+__xpc_type_date	CoreFoundation	
+__xpc_type_dictionary	CoreFoundation,Foundation	
+__xpc_type_double	CoreFoundation	
+__xpc_type_endpoint	Foundation	
+__xpc_type_error	Foundation	
+__xpc_type_int64	CoreFoundation	
+__xpc_type_null	CoreFoundation	
+__xpc_type_string	CoreFoundation	
+__xpc_type_uint64	CoreFoundation	
+__xpc_type_uuid	CoreFoundation	
+_abort	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_abort_with_reason	libobjc.A.dylib	
+_accept	CoreFoundation,Foundation	ja
+_access	CoreFoundation,Foundation	ja
+_acos	AppKit,Onyx2D	ja
+_aligned_alloc	libc++.1.dylib	ja
+_arc4random	CoreFoundation,CoreGraphics,Foundation,QuartzCore,libc++.1.dylib	ja
+_arc4random_buf	libobjc.A.dylib	ja
+_arc4random_uniform	libobjc.A.dylib	ja
+_asin	libicucore.A.dylib	ja
+_asprintf	AppKit,CoreFoundation,Foundation,libdispatch.dylib	ja
+_asprintf_l	libc++.1.dylib	
+_atan	libicucore.A.dylib	ja
+_atan2	AppKit,CoreGraphics,Onyx2D,QuartzCore,libicucore.A.dylib	ja
+_atexit	CoreFoundation,CoreGraphics	
+_atof	AppKit,CoreGraphics,Onyx2D	ja
+_atoi	AppKit,libdispatch.dylib,libicucore.A.dylib	ja
+_atol	CoreFoundation,libicucore.A.dylib	ja
+_backtrace	CoreFoundation,Foundation,libobjc.A.dylib	ja
+_backtrace_symbols	CoreFoundation,Foundation,libobjc.A.dylib	ja
+_backtrace_symbols_fd	libobjc.A.dylib	ja
+_bind	CoreFoundation	ja
+_bsearch	CoreFoundation,CoreGraphics,Onyx2D,libicucore.A.dylib	ja
+_btowc_l	libc++.1.dylib	
+_calloc	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_catclose	libc++.1.dylib	ja
+_catgets	libc++.1.dylib	ja
+_catopen	libc++.1.dylib	ja
+_ceil	AppKit,CoreFoundation,CoreGraphics,Foundation,Onyx2D,QuartzCore,libicucore.A.dylib	ja
+_ceilf	AppKit,UIFoundation	ja
+_chdir	Foundation,libc++.1.dylib	ja
+_chflags	AppKit	ja
+_chmod	CoreFoundation,Foundation	ja
+_chown	CoreFoundation	ja
+_clearerr	Foundation	ja
+_clock_gettime	CoreGraphics,libc++.1.dylib,libdispatch.dylib	ja
+_clock_gettime_nsec_np	CoreGraphics	
+_close	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_closedir	CoreFoundation,Foundation,libc++.1.dylib	ja
+_compression_decode_buffer	Foundation	
+_compression_encode_buffer	Foundation	
+_connect	CoreFoundation	ja
+_copyfile	Foundation	
+_copyfile_state_alloc	libc++.1.dylib	
+_copyfile_state_free	libc++.1.dylib	
+_cos	AppKit,Onyx2D	ja
+_div	libicucore.A.dylib	ja
+_dladdr	AppKit,CoreFoundation,CoreGraphics,Foundation,QuartzCore,libobjc.A.dylib	ja
+_dlclose	CoreFoundation,libicucore.A.dylib	ja
+_dlerror	CoreFoundation,Foundation,libobjc.A.dylib	ja
+_dlopen	CoreFoundation,CoreGraphics,Foundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_dlopen_preflight	CoreFoundation	
+_dlsym	AppKit,CoreFoundation,CoreGraphics,Foundation,QuartzCore,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_dprintf	libdispatch.dylib	ja
+_dup	Foundation	ja
+_dyld_get_active_platform	libobjc.A.dylib	
+_dyld_get_program_sdk_version	AppKit,CoreGraphics,CoreText,Foundation	
+_dyld_image_header_containing_address	libobjc.A.dylib	
+_dyld_image_path_containing_address	CoreFoundation,libobjc.A.dylib	
+_dyld_program_sdk_at_least	libobjc.A.dylib	
+_dyld_shared_cache_some_image_overridden	libobjc.A.dylib	
+_exit	AppKit,CoreFoundation,Foundation,Onyx2D	ja
+_exp	AppKit,Foundation,Onyx2D,QuartzCore	ja
+_expf	libicucore.A.dylib	ja
+_fchmod	CoreGraphics,libc++.1.dylib	ja
+_fchmodat	libc++.1.dylib	ja
+_fclose	CoreGraphics,Onyx2D,libc++.1.dylib,libicucore.A.dylib	ja
+_fcntl	CoreFoundation,CoreGraphics,CoreText,Onyx2D,libdispatch.dylib	ja
+_fcopyfile	libc++.1.dylib	
+_fdopen	Onyx2D	ja
+_fdopendir$INODE64	libc++.1.dylib	ja
+_feof	libicucore.A.dylib	ja
+_ferror	Foundation,Onyx2D	ja
+_fflush	AppKit,CoreFoundation,Foundation,Onyx2D,QuartzCore,libc++.1.dylib,libicucore.A.dylib	ja
+_fgets	libicucore.A.dylib	ja
+_fileno	Foundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_flock	CoreGraphics	ja
+_floor	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libicucore.A.dylib	ja
+_flsl	CoreFoundation,Foundation	
+_fmod	AppKit,CoreFoundation,CoreGraphics,Foundation,Onyx2D,libicucore.A.dylib	ja
+_fopen	AppKit,CoreGraphics,Onyx2D,libc++.1.dylib,libicucore.A.dylib	ja
+_fprintf	AppKit,CoreData,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation	ja
+_fprintf_l	CoreFoundation	
+_fputc	AppKit,CoreGraphics,Foundation,Onyx2D	ja
+_fputwc	libc++.1.dylib	ja
+_fread	CoreGraphics,Foundation,Onyx2D,libc++.1.dylib,libicucore.A.dylib	ja
+_free	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_freelocale	libc++.1.dylib	ja
+_frexp	Onyx2D	ja
+_fseek	libc++.1.dylib	ja
+_fseeko	libc++.1.dylib	ja
+_fstat$INODE64	CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_fsync	CoreFoundation,Foundation,libobjc.A.dylib	ja
+_ftello	libc++.1.dylib	ja
+_ftruncate	CoreGraphics,Foundation,libc++.1.dylib,libobjc.A.dylib	ja
+_fwrite	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,libc++.1.dylib,libicucore.A.dylib	ja
+_getattrlist	CoreFoundation	
+_getc	Foundation,libc++.1.dylib	ja
+_getcwd	CoreFoundation,Foundation,libc++.1.dylib	ja
+_getegid	CoreFoundation	ja
+_getenv	AppKit,CoreData,CoreFoundation,CoreGraphics,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_geteuid	CoreFoundation,QuartzCore,libobjc.A.dylib	ja
+_getfsstat$INODE64	CoreFoundation,Foundation	
+_getgid	CoreFoundation,CoreGraphics	ja
+_getgrgid	Foundation	ja
+_gethostbyaddr	Foundation	ja
+_gethostbyname	Foundation	ja
+_gethostname	CoreFoundation,Foundation	ja
+_gethostuuid	CoreFoundation	
+_getpeername	CoreFoundation	ja
+_getpid	AppKit,CoreFoundation,CoreGraphics,Foundation,libdispatch.dylib,libobjc.A.dylib	ja
+_getprogname	Foundation,libdispatch.dylib	
+_getpwnam	CoreFoundation	ja
+_getpwuid	CoreFoundation,Foundation	ja
+_getpwuid_r	CoreFoundation	ja
+_getrlimit	CoreFoundation	ja
+_getsectbynamefromheader_64	CoreFoundation	
+_getsectdatafromheader_64	libobjc.A.dylib	
+_getsegbyname	CoreFoundation	
+_getsegmentdata	libobjc.A.dylib	
+_getsockname	CoreFoundation	ja
+_getsockopt	CoreFoundation	ja
+_gettimeofday	CoreFoundation,Foundation,libdispatch.dylib,libicucore.A.dylib	ja
+_getuid	CoreFoundation,CoreGraphics,Foundation	ja
+_getwc	libc++.1.dylib	ja
+_getxattr	AppKit,CoreFoundation	ja
+_glActiveTexture	QuartzCore	
+_glAlphaFunc	QuartzCore	
+_glAttachShader	QuartzCore	
+_glBindBuffer	CoreGraphics,QuartzCore	
+_glBindFramebuffer	QuartzCore	
+_glBindRenderbuffer	QuartzCore	
+_glBindTexture	QuartzCore	
+_glBlendColor	QuartzCore	
+_glBlendFunc	QuartzCore	
+_glBlendFuncSeparate	QuartzCore	
+_glBufferData	CoreGraphics	
+_glCheckFramebufferStatus	QuartzCore	
+_glClear	QuartzCore	
+_glClearColor	QuartzCore	
+_glClipPlane	QuartzCore	
+_glColor4f	QuartzCore	
+_glColorMask	QuartzCore	
+_glCompileShader	QuartzCore	
+_glCreateProgram	QuartzCore	
+_glCreateShader	QuartzCore	
+_glDeleteBuffers	CoreGraphics	
+_glDeleteFramebuffers	QuartzCore	
+_glDeleteProgram	QuartzCore	
+_glDeleteRenderbuffers	QuartzCore	
+_glDeleteShader	QuartzCore	
+_glDeleteTextures	QuartzCore	
+_glDisable	QuartzCore	
+_glDisableClientState	QuartzCore	
+_glDrawArrays	QuartzCore	
+_glDrawBuffer	QuartzCore	
+_glEnable	QuartzCore	
+_glEnableClientState	QuartzCore	
+_glFinish	QuartzCore	
+_glFlush	QuartzCore	
+_glFramebufferRenderbuffer	QuartzCore	
+_glFramebufferTexture2D	QuartzCore	
+_glGenFramebuffers	QuartzCore	
+_glGenRenderbuffers	QuartzCore	
+_glGenTextures	QuartzCore	
+_glGetBooleanv	QuartzCore	
+_glGetDoublev	QuartzCore	
+_glGetError	CoreGraphics	
+_glGetFloatv	QuartzCore	
+_glGetIntegerv	QuartzCore	
+_glGetProgramiv	QuartzCore	
+_glGetShaderiv	QuartzCore	
+_glGetUniformLocation	QuartzCore	
+_glIsEnabled	QuartzCore	
+_glIsTexture	QuartzCore	
+_glLinkProgram	QuartzCore	
+_glLoadIdentity	QuartzCore	
+_glLoadMatrixd	QuartzCore	
+_glMapBuffer	CoreGraphics	
+_glMatrixMode	QuartzCore	
+_glMultMatrixf	QuartzCore	
+_glOrtho	QuartzCore	
+_glPixelStorei	QuartzCore	
+_glPopMatrix	QuartzCore	
+_glPushMatrix	QuartzCore	
+_glReadBuffer	QuartzCore	
+_glReadPixels	CoreGraphics	
+_glRenderbufferStorage	QuartzCore	
+_glScalef	QuartzCore	
+_glScissor	QuartzCore	
+_glShadeModel	QuartzCore	
+_glShaderSource	QuartzCore	
+_glTexCoordPointer	QuartzCore	
+_glTexEnvf	QuartzCore	
+_glTexEnvi	QuartzCore	
+_glTexImage2D	QuartzCore	
+_glTexParameteri	QuartzCore	
+_glTranslatef	QuartzCore	
+_glUniform1f	QuartzCore	
+_glUniform1i	QuartzCore	
+_glUniform2f	QuartzCore	
+_glUniform4f	QuartzCore	
+_glUnmapBuffer	CoreGraphics	
+_glUseProgram	QuartzCore	
+_glVertexPointer	QuartzCore	
+_glViewport	AppKit,QuartzCore	
+_gmtime	Onyx2D	ja
+_hypot	AppKit,CoreGraphics,Onyx2D,QuartzCore	ja
+_inet_addr	Foundation	ja
+_inet_ntoa	Foundation	ja
+_inet_ntop	Foundation	ja
+_inet_pton	Foundation	ja
+_ioctl	CoreFoundation	ja
+_isatty	Foundation,libc++.1.dylib	ja
+_issetugid	CoreFoundation,libobjc.A.dylib	
+_kCGImageDestinationLossyCompressionQuality	AppKit	
+_kCGImagePropertyDPIHeight	AppKit	
+_kCGImagePropertyDPIWidth	AppKit	
+_kColorSyncGenericGrayProfile	Onyx2D	
+_kColorSyncGenericRGBProfile	Onyx2D	
+_kDADiskDescriptionVolumeNameKey	AppKit	
+_kDADiskDescriptionVolumePathKey	AppKit	
+_kIOMasterPortDefault	CoreGraphics	
+_kIOSurfaceBytesPerElement	QuartzCore	
+_kIOSurfaceHeight	QuartzCore	
+_kIOSurfacePixelFormat	QuartzCore	
+_kIOSurfaceWidth	QuartzCore	
+_kUTTagClassFilenameExtension	AppKit	
+_kUTTypeApplication	AppKit	
+_kUTTypeArchive	AppKit	
+_kUTTypeAudio	AppKit	
+_kUTTypeDirectory	AppKit	
+_kUTTypeDiskImage	AppKit	
+_kUTTypeImage	AppKit	
+_kUTTypeMovie	AppKit	
+_kUTTypeText	AppKit	
+_kUTTypeVolume	AppKit	
+_kevent	libdispatch.dylib	
+_kill	AppKit,CoreFoundation,CoreGraphics,Foundation	ja
+_kqueue	libdispatch.dylib	
+_lb_dump_guest_stack	AppKit	
+_lbws_beep	AppKit	
+_lbws_compose	CoreGraphics	
+_lbws_cursor_image	AppKit	
+_lbws_cursor_named	AppKit	
+_lbws_cursor_set	AppKit	
+_lbws_double_click_interval	AppKit	
+_lbws_gpu_available	AppKit	
+_lbws_gpu_frame	AppKit	
+_lbws_gpu_texture_release	AppKit	
+_lbws_gpu_texture_update	AppKit	
+_lbws_init	CoreGraphics	
+_lbws_key_symbol	CoreGraphics	
+_lbws_keyboard_layout_name	CoreGraphics	
+_lbws_menu_append	AppKit	
+_lbws_menu_create	AppKit	
+_lbws_menu_popup	AppKit	
+_lbws_menu_ready	AppKit	
+_lbws_menu_reset	AppKit	
+_lbws_menu_tracking	AppKit	
+_lbws_mouse_buttons	CoreGraphics	
+_lbws_mouse_location	AppKit,CoreGraphics	
+_lbws_next_event	CoreGraphics	
+_lbws_screen_content_area	CoreGraphics	
+_lbws_screen_frame	CoreGraphics	
+_lbws_screen_refresh_rate	CoreGraphics	
+_lbws_screen_scale	CoreGraphics	
+_lbws_window_create	CoreGraphics	
+_lbws_window_destroy	CoreGraphics	
+_lbws_window_order	AppKit	
+_lbws_window_present	CoreGraphics	
+_lbws_window_set_chrome	CoreGraphics	
+_lbws_window_set_decorated	CoreGraphics	
+_lbws_window_set_frame	CoreGraphics	
+_lbws_window_set_menu	AppKit	
+_lbws_window_set_title	CoreGraphics	
+_lbws_window_show	CoreGraphics	
+_lbws_window_sizing	AppKit	
+_lbws_window_takes	AppKit	
+_lchflags	CoreFoundation	
+_ldexpf	Onyx2D	ja
+_link	Foundation,libc++.1.dylib	ja
+_listen	CoreFoundation	ja
+_llround	CoreGraphics,Foundation,Onyx2D,QuartzCore	ja
+_localeconv_l	libc++.1.dylib	
+_localtime	Foundation	ja
+_localtime_r	CoreFoundation,libicucore.A.dylib	ja
+_log	AppKit,Foundation,Onyx2D,QuartzCore,libicucore.A.dylib	ja
+_log10	Foundation	ja
+_log2	Onyx2D	ja
+_longjmp	CoreText,Onyx2D	ja
+_lround	AppKit,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore	ja
+_lroundf	AppKit,QuartzCore	ja
+_lseek	CoreFoundation,Foundation,Onyx2D,libdispatch.dylib	ja
+_lstat$INODE64	AppKit,CoreFoundation,Foundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_mach_absolute_time	AppKit,CoreFoundation,CoreGraphics,Foundation,QuartzCore,libdispatch.dylib	
+_mach_continuous_time	libdispatch.dylib	
+_mach_error_string	CoreFoundation,Foundation	
+_mach_make_memory_entry_64	CoreFoundation	
+_mach_msg	CoreFoundation,CoreGraphics,Foundation,QuartzCore,libdispatch.dylib	
+_mach_msg_destroy	CoreFoundation,QuartzCore	
+_mach_port_allocate	CoreFoundation,CoreGraphics,Foundation,QuartzCore,libdispatch.dylib	
+_mach_port_deallocate	CoreFoundation,Foundation,QuartzCore	
+_mach_port_destroy	CoreFoundation,CoreGraphics	
+_mach_port_extract_member	CoreFoundation	
+_mach_port_get_attributes	CoreFoundation	
+_mach_port_get_set_status	CoreFoundation	
+_mach_port_insert_member	CoreFoundation	
+_mach_port_insert_right	CoreFoundation,CoreGraphics,Foundation,QuartzCore,libdispatch.dylib	
+_mach_port_mod_refs	CoreFoundation,QuartzCore	
+_mach_port_set_attributes	CoreFoundation,CoreGraphics	
+_mach_port_space_info	CoreFoundation	
+_mach_port_type	CoreFoundation	
+_mach_task_self_	CoreFoundation,CoreGraphics,Foundation,QuartzCore,libdispatch.dylib,libobjc.A.dylib	
+_mach_thread_self	CoreFoundation	
+_mach_timebase_info	AppKit,CoreFoundation,Foundation,QuartzCore,libdispatch.dylib	
+_mach_vm_deallocate	CoreFoundation	
+_mach_vm_map	CoreFoundation	
+_mach_vm_region	CoreFoundation	
+_madvise	Foundation	ja
+_malloc	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_malloc_create_zone	Foundation	
+_malloc_default_zone	CoreFoundation,Foundation,libobjc.A.dylib	
+_malloc_destroy_zone	Foundation	
+_malloc_get_zone_name	Foundation	
+_malloc_good_size	CoreFoundation	
+_malloc_set_zone_name	Foundation	
+_malloc_size	CoreFoundation,libobjc.A.dylib	
+_malloc_zone_calloc	Foundation	
+_malloc_zone_free	CoreFoundation,Foundation	
+_malloc_zone_from_ptr	Foundation	
+_malloc_zone_malloc	CoreFoundation,Foundation	
+_malloc_zone_memalign	CoreFoundation,libobjc.A.dylib	
+_malloc_zone_realloc	CoreFoundation,Foundation	
+_mbrlen_l	libc++.1.dylib	
+_mbrtowc_l	libc++.1.dylib	
+_mbsnrtowcs_l	libc++.1.dylib	
+_mbsrtowcs_l	libc++.1.dylib	
+_mbstowcs	libicucore.A.dylib	ja
+_mbtowc_l	libc++.1.dylib	
+_memchr	AppKit,CoreData,CoreFoundation,CoreGraphics,Foundation,Onyx2D,libc++.1.dylib,libicucore.A.dylib	ja
+_memcmp	AppKit,CoreFoundation,CoreGraphics,Foundation,Onyx2D,UIFoundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_memcpy	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_memmem	AppKit	ja
+_memmove	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_memset	AppKit,CoreFoundation,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_memset_pattern16	Onyx2D,libicucore.A.dylib	
+_mk_timer_arm	CoreFoundation	
+_mk_timer_cancel	CoreFoundation	
+_mk_timer_create	CoreFoundation	
+_mk_timer_destroy	CoreFoundation	
+_mkdir	CoreFoundation,Foundation,libc++.1.dylib	ja
+_mkstemp	CoreFoundation,Foundation	ja
+_mmap	CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libicucore.A.dylib	ja
+_modf	CoreFoundation,Foundation,Onyx2D,libicucore.A.dylib	ja
+_mprotect	AppKit	ja
+_munmap	CoreFoundation,CoreText,Foundation,Onyx2D,libicucore.A.dylib	ja
+_nanosleep	CoreFoundation,Foundation,libc++.1.dylib,libobjc.A.dylib	ja
+_newlocale	libc++.1.dylib	ja
+_nftw$INODE64	Foundation	ja
+_nl_langinfo	libicucore.A.dylib	ja
+_notify_cancel	AppKit,CoreGraphics	
+_notify_get_state	CoreGraphics	
+_notify_post	CoreGraphics	
+_notify_register_check	CoreGraphics	
+_notify_register_dispatch	AppKit,CoreGraphics	
+_notify_set_state	CoreGraphics	
+_open	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_openat	libc++.1.dylib	ja
+_opendir$INODE64	CoreFoundation,Foundation,libc++.1.dylib	ja
+_os_fault_with_payload	libobjc.A.dylib	
+_os_log_create	Foundation	
+_os_log_type_enabled	Foundation	
+_os_unfair_lock_lock	Foundation	
+_os_unfair_lock_unlock	Foundation	
+_os_variant_allows_internal_security_policies	libobjc.A.dylib	
+_os_variant_has_internal_diagnostics	libobjc.A.dylib	
+_pipe	Foundation,libdispatch.dylib	ja
+_poll	CoreGraphics	ja
+_posix_memalign	libdispatch.dylib,libobjc.A.dylib	ja
+_posix_spawn	Foundation	ja
+_posix_spawn_file_actions_addchdir_np	Foundation	ja
+_posix_spawn_file_actions_addclose	Foundation	ja
+_posix_spawn_file_actions_adddup2	Foundation	ja
+_posix_spawn_file_actions_addinherit_np	Foundation	
+_posix_spawn_file_actions_destroy	Foundation	ja
+_posix_spawn_file_actions_init	Foundation	ja
+_posix_spawnattr_destroy	Foundation	ja
+_posix_spawnattr_init	Foundation	ja
+_posix_spawnattr_setflags	Foundation	ja
+_posix_spawnattr_setpgroup	Foundation	ja
+_posix_spawnattr_setsigdefault	Foundation	ja
+_posix_spawnattr_setsigmask	Foundation	ja
+_pow	AppKit,Foundation,Onyx2D,QuartzCore,libicucore.A.dylib	ja
+_powf	Onyx2D	ja
+_pread	CoreGraphics,libdispatch.dylib,libobjc.A.dylib	ja
+_printf	CoreFoundation,CoreGraphics,CoreText,libobjc.A.dylib	ja
+_proc_listallpids	AppKit	
+_proc_name	AppKit	
+_proc_pidinfo	AppKit	
+_proc_pidpath	AppKit	
+_pthread_atfork	CoreFoundation	ja
+_pthread_attr_destroy	CoreFoundation,Foundation,libdispatch.dylib	ja
+_pthread_attr_getschedparam	libdispatch.dylib	ja
+_pthread_attr_getschedpolicy	libdispatch.dylib	ja
+_pthread_attr_getstacksize	Foundation	ja
+_pthread_attr_init	CoreFoundation,Foundation,libdispatch.dylib	ja
+_pthread_attr_set_qos_class_np	CoreFoundation	
+_pthread_attr_setdetachstate	CoreFoundation,Foundation,libdispatch.dylib	ja
+_pthread_attr_setschedparam	libdispatch.dylib	ja
+_pthread_attr_setscope	CoreFoundation,Foundation	ja
+_pthread_attr_setstacksize	Foundation,libdispatch.dylib	ja
+_pthread_cond_broadcast	Foundation,libc++.1.dylib	ja
+_pthread_cond_destroy	Foundation,libc++.1.dylib	ja
+_pthread_cond_init	Foundation	ja
+_pthread_cond_signal	Foundation,libc++.1.dylib	ja
+_pthread_cond_timedwait	libc++.1.dylib	ja
+_pthread_cond_timedwait_relative_np	Foundation	
+_pthread_cond_wait	Foundation,libc++.1.dylib	ja
+_pthread_condattr_destroy	Foundation	ja
+_pthread_condattr_init	Foundation	ja
+_pthread_create	AppKit,CoreFoundation,Foundation,libdispatch.dylib,libobjc.A.dylib	ja
+_pthread_detach	AppKit,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_equal	CoreFoundation,Foundation	ja
+_pthread_exit	Foundation,libdispatch.dylib	ja
+_pthread_get_stackaddr_np	libdispatch.dylib	
+_pthread_getname_np	Foundation,libobjc.A.dylib	ja
+_pthread_getschedparam	Foundation	ja
+_pthread_getspecific	CoreData,CoreFoundation,Foundation,UIFoundation,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_getugid_np	CoreFoundation	
+_pthread_is_threaded_np	CoreFoundation	
+_pthread_join	libc++.1.dylib	ja
+_pthread_key_create	CoreData,CoreFoundation,Foundation,UIFoundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_pthread_mach_thread_np	CoreFoundation,libc++.1.dylib	
+_pthread_main_np	AppKit,CoreFoundation,CoreGraphics,QuartzCore,libdispatch.dylib	
+_pthread_main_thread_np	CoreFoundation	
+_pthread_mutex_destroy	AppKit,CoreFoundation,Foundation,Onyx2D,libc++.1.dylib	ja
+_pthread_mutex_init	AppKit,CoreFoundation,Foundation,Onyx2D,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_mutex_lock	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_mutex_trylock	Foundation,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_mutex_unlock	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_mutexattr_destroy	CoreFoundation,Foundation,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_mutexattr_init	CoreFoundation,Foundation,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_mutexattr_settype	CoreFoundation,Foundation,libc++.1.dylib,libobjc.A.dylib	ja
+_pthread_once	AppKit,CoreData,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation	ja
+_pthread_rwlock_rdlock	libc++.1.dylib	ja
+_pthread_rwlock_unlock	libc++.1.dylib	ja
+_pthread_rwlock_wrlock	libc++.1.dylib	ja
+_pthread_self	CoreFoundation,Foundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_pthread_setname_np	CoreFoundation,Foundation,libdispatch.dylib,libobjc.A.dylib	ja
+_pthread_setschedparam	Foundation,libdispatch.dylib	ja
+_pthread_setspecific	CoreData,CoreFoundation,Foundation,UIFoundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_pthread_sigmask	CoreGraphics,libdispatch.dylib	ja
+_pthread_threadid_np	CoreFoundation,libdispatch.dylib	
+_putchar	libobjc.A.dylib	ja
+_puts	CoreGraphics,UIFoundation	ja
+_pwrite	CoreFoundation,CoreGraphics,libdispatch.dylib	ja
+_qos_class_main	CoreFoundation	
+_qos_class_self	CoreFoundation	
+_qsort	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,libicucore.A.dylib	ja
+_qsort_r	AppKit	ja
+_rand	Foundation	ja
+_random	Foundation	ja
+_read	AppKit,CoreFoundation,CoreText,Foundation,Onyx2D,libdispatch.dylib	ja
+_readdir$INODE64	CoreFoundation,Foundation,libc++.1.dylib	ja
+_readdir_r$INODE64	CoreFoundation,Foundation	ja
+_readlink	CoreFoundation,Foundation,libc++.1.dylib	ja
+_realloc	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,UIFoundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_reallocf	Foundation,libobjc.A.dylib	
+_realpath$DARWIN_EXTSN	AppKit,CoreFoundation,Foundation,libc++.1.dylib	ja
+_recv	CoreFoundation	ja
+_recvfrom	CoreFoundation	ja
+_remove	Foundation,Onyx2D,libc++.1.dylib	ja
+_removexattr	AppKit	ja
+_rename	CoreFoundation,Foundation,libc++.1.dylib	ja
+_rewind	libicucore.A.dylib	ja
+_rmdir	CoreFoundation,Foundation	ja
+_round	AppKit,CoreGraphics,Onyx2D,QuartzCore,libicucore.A.dylib	ja
+_roundf	AppKit	ja
+_scalbn	CoreFoundation	ja
+_sched_get_priority_max	Foundation	ja
+_sched_get_priority_min	Foundation	ja
+_sched_yield	Foundation,libdispatch.dylib	ja
+_select$DARWIN_EXTSN	CoreFoundation	ja
+_sem_destroy	libdispatch.dylib	ja
+_sem_init	libdispatch.dylib	ja
+_sem_post	libdispatch.dylib	ja
+_sem_timedwait	libdispatch.dylib	ja
+_sem_wait	libdispatch.dylib	ja
+_send	CoreFoundation	ja
+_sendto	CoreFoundation	ja
+_setbuf	libc++.1.dylib	ja
+_setenv	CoreFoundation	ja
+_setjmp	Onyx2D	ja
+_setlocale	libc++.1.dylib,libicucore.A.dylib	ja
+_setrlimit	CoreFoundation	ja
+_setsockopt	CoreFoundation	ja
+_setxattr	AppKit,CoreFoundation	ja
+_sigsuspend	libdispatch.dylib	ja
+_sin	AppKit,Onyx2D,libicucore.A.dylib	ja
+_sleep	AppKit,libdispatch.dylib	ja
+_snprintf	AppKit,CoreFoundation,CoreGraphics,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_snprintf_l	CoreFoundation,libc++.1.dylib	
+_socket	CoreFoundation	ja
+_socketpair	CoreFoundation	ja
+_sprintf	AppKit,Foundation,libicucore.A.dylib	ja
+_sqlite3_bind_blob	CoreData	
+_sqlite3_bind_double	CoreData	
+_sqlite3_bind_int	CoreData	
+_sqlite3_bind_int64	CoreData	
+_sqlite3_bind_null	CoreData	
+_sqlite3_bind_text	CoreData	
+_sqlite3_busy_timeout	CoreData	
+_sqlite3_changes	CoreData	
+_sqlite3_clear_bindings	CoreData	
+_sqlite3_close	CoreData	
+_sqlite3_column_blob	CoreData	
+_sqlite3_column_bytes	CoreData	
+_sqlite3_column_double	CoreData	
+_sqlite3_column_int	CoreData	
+_sqlite3_column_int64	CoreData	
+_sqlite3_column_text	CoreData	
+_sqlite3_column_type	CoreData	
+_sqlite3_create_function	CoreData	
+_sqlite3_errmsg	CoreData	
+_sqlite3_exec	CoreData	
+_sqlite3_finalize	CoreData	
+_sqlite3_get_autocommit	CoreData	
+_sqlite3_open_v2	CoreData	
+_sqlite3_prepare_v2	CoreData	
+_sqlite3_reset	CoreData	
+_sqlite3_result_int	CoreData	
+_sqlite3_step	CoreData	
+_sqlite3_value_bytes	CoreData	
+_sqlite3_value_int	CoreData	
+_sqlite3_value_text	CoreData	
+_sqlite3_value_type	CoreData	
+_srandom	Foundation	ja
+_sscanf	AppKit,Foundation,Onyx2D,libc++.1.dylib	ja
+_sscanf_l	libc++.1.dylib	
+_stat$INODE64	CoreData,CoreFoundation,Foundation,Onyx2D,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib	ja
+_statfs$INODE64	CoreFoundation,Foundation	ja
+_statvfs	CoreFoundation,libc++.1.dylib	ja
+_strcasecmp	Foundation,libdispatch.dylib,libobjc.A.dylib	ja
+_strcat	CoreText,Onyx2D,libicucore.A.dylib,libobjc.A.dylib	ja
+_strchr	AppKit,CoreFoundation,CoreGraphics,Foundation,Onyx2D,libicucore.A.dylib,libobjc.A.dylib	ja
+_strcmp	AppKit,CoreFoundation,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_strcoll_l	libc++.1.dylib	ja
+_strcpy	CoreFoundation,Foundation,Onyx2D,libicucore.A.dylib	ja
+_strcspn	Foundation,Onyx2D,libobjc.A.dylib	ja
+_strdup	AppKit,CoreFoundation,Foundation,libdispatch.dylib,libobjc.A.dylib	ja
+_strerror	CoreFoundation,Foundation,Onyx2D,libdispatch.dylib,libobjc.A.dylib	ja
+_strerror_r	Onyx2D,libc++.1.dylib	ja
+_strftime	Foundation	ja
+_strftime_l	libc++.1.dylib	ja
+_strlcat	Foundation	ja
+_strlcpy	CoreFoundation,Foundation,libdispatch.dylib,libobjc.A.dylib	ja
+_strlen	AppKit,CoreFoundation,CoreText,Foundation,Onyx2D,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_strncasecmp	AppKit,CoreFoundation,CoreText	ja
+_strncasecmp_l	CoreFoundation	ja
+_strncat	libicucore.A.dylib	ja
+_strncmp	AppKit,CoreFoundation,Foundation,Onyx2D,UIFoundation,libicucore.A.dylib,libobjc.A.dylib	ja
+_strncpy	CoreFoundation,CoreText,Foundation,Onyx2D,libicucore.A.dylib,libobjc.A.dylib	ja
+_strndup	Foundation	ja
+_strnlen	AppKit,CoreFoundation,libicucore.A.dylib	ja
+_strrchr	AppKit,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,libicucore.A.dylib	ja
+_strstr	AppKit,CoreFoundation,CoreText,Onyx2D,QuartzCore,libicucore.A.dylib,libobjc.A.dylib	ja
+_strtod	AppKit,Foundation,libc++.1.dylib,libicucore.A.dylib	ja
+_strtod_l	CoreFoundation,Foundation,libc++.1.dylib	ja
+_strtof	Foundation,libc++.1.dylib	ja
+_strtof_l	libc++.1.dylib	ja
+_strtok_r	AppKit	ja
+_strtol	CoreFoundation,CoreText,Foundation,Onyx2D,UIFoundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_strtol_l	CoreFoundation	ja
+_strtold	libc++.1.dylib	ja
+_strtold_l	libc++.1.dylib	ja
+_strtoll	Foundation,libc++.1.dylib	ja
+_strtoll_l	CoreFoundation,Foundation,libc++.1.dylib	ja
+_strtoul	Foundation,libc++.1.dylib,libicucore.A.dylib,libobjc.A.dylib	ja
+_strtoul_l	CoreFoundation	ja
+_strtoull	CoreGraphics,libc++.1.dylib,libobjc.A.dylib	ja
+_strtoull_l	libc++.1.dylib	ja
+_strxfrm_l	libc++.1.dylib	ja
+_swift_release	libobjc.A.dylib	
+_swift_retain	libobjc.A.dylib	
+_swprintf	libc++.1.dylib	ja
+_symlink	Foundation,libc++.1.dylib	ja
+_sysconf	libc++.1.dylib	ja
+_sysctl	CoreFoundation,libdispatch.dylib	ja
+_sysctlbyname	Foundation,libdispatch.dylib	
+_syslog$DARWIN_EXTSN	libdispatch.dylib	ja
+_tan	Onyx2D,libicucore.A.dylib	ja
+_tanhf	libicucore.A.dylib	ja
+_task_get_special_port	CoreFoundation	
+_task_info	Foundation	
+_task_threads	CoreFoundation	
+_thread_resume	CoreFoundation	
+_thread_suspend	CoreFoundation	
+_time	CoreFoundation,CoreGraphics,Foundation,Onyx2D	ja
+_timezone	libicucore.A.dylib	ja
+_trunc	CoreGraphics,Foundation	ja
+_truncate	libc++.1.dylib	ja
+_tzname	libicucore.A.dylib	ja
+_tzset	libicucore.A.dylib	ja
+_umask	Foundation	ja
+_uname	Foundation	ja
+_ungetc	libc++.1.dylib	ja
+_ungetwc	libc++.1.dylib	ja
+_unlink	AppKit,CoreFoundation,Foundation	ja
+_unlinkat	libc++.1.dylib	ja
+_usleep	AppKit,Foundation,libdispatch.dylib	ja
+_utimensat	libc++.1.dylib	ja
+_utimes	Foundation	ja
+_uuid_clear	CoreFoundation	
+_uuid_compare	Foundation	
+_uuid_copy	CoreFoundation	
+_uuid_generate_random	CoreFoundation	
+_uuid_generate_time	CoreFoundation	
+_uuid_is_null	CoreFoundation	
+_uuid_unparse_upper	CoreFoundation	
+_vfprintf	AppKit,Foundation,Onyx2D,libc++.1.dylib,libobjc.A.dylib	ja
+_vm_allocate	CoreFoundation,Foundation,libobjc.A.dylib	
+_vm_copy	Foundation	
+_vm_deallocate	CoreFoundation,Foundation,libdispatch.dylib	
+_vm_page_size	CoreFoundation,Foundation,libdispatch.dylib	
+_vm_purgable_control	CoreFoundation	
+_vm_remap	libobjc.A.dylib	
+_voucher_mach_msg_adopt	CoreFoundation	
+_voucher_mach_msg_revert	CoreFoundation	
+_vsnprintf	CoreFoundation,libc++.1.dylib,libdispatch.dylib,libobjc.A.dylib	ja
+_vsyslog	libdispatch.dylib	ja
+_waitpid	Foundation	ja
+_wcrtomb_l	libc++.1.dylib	
+_wcscoll_l	libc++.1.dylib	ja
+_wcslen	libc++.1.dylib	ja
+_wcsnrtombs_l	libc++.1.dylib	
+_wcstod	libc++.1.dylib	ja
+_wcstof	libc++.1.dylib	ja
+_wcstol	libc++.1.dylib	ja
+_wcstold	libc++.1.dylib	ja
+_wcstoll	libc++.1.dylib	ja
+_wcstombs	libicucore.A.dylib	ja
+_wcstoul	libc++.1.dylib	ja
+_wcstoull	libc++.1.dylib	ja
+_wcsxfrm_l	libc++.1.dylib	ja
+_wctob_l	libc++.1.dylib	
+_wmemchr	libc++.1.dylib	ja
+_wmemcmp	libc++.1.dylib	ja
+_write	CoreFoundation,CoreGraphics,Foundation,Onyx2D,libdispatch.dylib,libobjc.A.dylib	ja
+_writev	CoreFoundation	ja
+_xmlBufferContent	Foundation	
+_xmlBufferCreate	Foundation	
+_xmlBufferFree	Foundation	
+_xmlCopyDoc	Foundation	
+_xmlCopyNamespace	Foundation	
+_xmlCopyProp	Foundation	
+_xmlCtxtReadMemory	Foundation	
+_xmlDocCopyNode	Foundation	
+_xmlDocGetRootElement	Foundation	
+_xmlFree	Foundation	
+_xmlFreeDoc	Foundation	
+_xmlFreeNode	Foundation	
+_xmlFreeNodeList	Foundation	
+_xmlFreeNs	Foundation	
+_xmlFreeParserCtxt	Foundation	
+_xmlFreeProp	Foundation	
+_xmlGetDocEntity	Foundation	
+_xmlInitParser	Foundation	
+_xmlNewComment	Foundation	
+_xmlNewDoc	Foundation	
+_xmlNewDocText	Foundation	
+_xmlNewNode	Foundation	
+_xmlNewNs	Foundation	
+_xmlNewPI	Foundation	
+_xmlNewParserCtxt	Foundation	
+_xmlNewProp	Foundation	
+_xmlNewText	Foundation	
+_xmlNodeAddContent	Foundation	
+_xmlNodeDump	Foundation	
+_xmlNodeGetContent	Foundation	
+_xmlNodeSetContent	Foundation	
+_xmlNodeSetName	Foundation	
+_xmlReplaceNode	Foundation	
+_xmlSetNs	Foundation	
+_xmlSetTreeDoc	Foundation	
+_xmlStrEqual	Foundation	
+_xmlStrchr	Foundation	
+_xmlStrdup	Foundation	
+_xmlStringGetNodeList	Foundation	
+_xmlUnlinkNode	Foundation	
+_xmlXPathEvalExpression	Foundation	
+_xmlXPathFreeContext	Foundation	
+_xmlXPathFreeObject	Foundation	
+_xmlXPathNewContext	Foundation	
+_xpc_array_append_value	Foundation	
+_xpc_array_apply	CoreFoundation,Foundation	
+_xpc_array_create	CoreFoundation,Foundation	
+_xpc_array_get_count	CoreFoundation,Foundation	
+_xpc_array_get_int64	CoreFoundation	
+_xpc_array_get_string	CoreFoundation	
+_xpc_array_get_value	Foundation	
+_xpc_array_set_string	CoreFoundation,Foundation	
+_xpc_bool_create	CoreFoundation	
+_xpc_bool_get_value	CoreFoundation	
+_xpc_connection_activate	Foundation	
+_xpc_connection_cancel	CoreFoundation,Foundation	
+_xpc_connection_create	CoreFoundation,Foundation	
+_xpc_connection_create_from_endpoint	CoreFoundation,Foundation	
+_xpc_connection_create_mach_service	CoreFoundation,Foundation	
+_xpc_connection_get_asid	Foundation	
+_xpc_connection_get_audit_token	Foundation	
+_xpc_connection_get_egid	Foundation	
+_xpc_connection_get_euid	Foundation	
+_xpc_connection_get_pid	Foundation	
+_xpc_connection_resume	CoreFoundation,Foundation	
+_xpc_connection_send_barrier	Foundation	
+_xpc_connection_send_message	CoreFoundation,Foundation	
+_xpc_connection_send_message_with_reply	CoreFoundation,Foundation	
+_xpc_connection_send_message_with_reply_sync	CoreFoundation,Foundation	
+_xpc_connection_set_event_handler	CoreFoundation,Foundation	
+_xpc_connection_set_target_queue	CoreFoundation	
+_xpc_connection_suspend	Foundation	
+_xpc_copy_description	Foundation	
+_xpc_data_create	CoreFoundation	
+_xpc_data_create_with_dispatch_data	Foundation	
+_xpc_data_get_bytes_ptr	CoreFoundation	
+_xpc_data_get_length	CoreFoundation	
+_xpc_date_create	CoreFoundation	
+_xpc_date_get_value	CoreFoundation	
+_xpc_dictionary_apply	CoreFoundation	
+_xpc_dictionary_create	CoreFoundation,Foundation	
+_xpc_dictionary_create_reply	CoreFoundation,Foundation	
+_xpc_dictionary_get_bool	CoreFoundation	
+_xpc_dictionary_get_count	CoreFoundation	
+_xpc_dictionary_get_data	CoreFoundation,Foundation	
+_xpc_dictionary_get_int64	CoreFoundation	
+_xpc_dictionary_get_remote_connection	CoreFoundation	
+_xpc_dictionary_get_string	CoreFoundation,Foundation	
+_xpc_dictionary_get_uint64	CoreFoundation,Foundation	
+_xpc_dictionary_get_value	CoreFoundation,Foundation	
+_xpc_dictionary_set_bool	CoreFoundation,Foundation	
+_xpc_dictionary_set_data	CoreFoundation	
+_xpc_dictionary_set_double	Foundation	
+_xpc_dictionary_set_int64	CoreFoundation,Foundation	
+_xpc_dictionary_set_string	CoreFoundation,Foundation	
+_xpc_dictionary_set_uint64	CoreFoundation,Foundation	
+_xpc_dictionary_set_value	CoreFoundation,Foundation	
+_xpc_double_create	CoreFoundation	
+_xpc_double_get_value	CoreFoundation	
+_xpc_endpoint_create	CoreFoundation,Foundation	
+_xpc_get_type	CoreFoundation,Foundation	
+_xpc_int64_create	CoreFoundation	
+_xpc_int64_get_value	CoreFoundation	
+_xpc_main	Foundation	
+_xpc_null_create	CoreFoundation,Foundation	
+_xpc_release	CoreFoundation,Foundation	
+_xpc_retain	CoreFoundation,Foundation	
+_xpc_string_create	CoreFoundation,Foundation	
+_xpc_string_get_length	CoreFoundation	
+_xpc_string_get_string_ptr	CoreFoundation	
+_xpc_transaction_begin	Foundation	
+_xpc_transaction_end	Foundation	
+_xpc_uint64_get_value	CoreFoundation	
+_xpc_uuid_create	CoreFoundation	
+_xpc_uuid_get_bytes	CoreFoundation	
+dyld_stub_binder	AppKit,CollectionViewCore,CoreAutoLayout,CoreData,CoreFoundation,CoreGraphics,CoreText,Foundation,Onyx2D,QuartzCore,UIFoundation,libc++.1.dylib,libdispatch.dylib,libicucore.A.dylib,libobjc.A.dylib	

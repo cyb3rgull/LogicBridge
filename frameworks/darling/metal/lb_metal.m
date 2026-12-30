@@ -449,11 +449,12 @@ static NSString *LBMtlSHA1(NSData *data);
     NSDictionary *_info;
     id _device;
     uint64_t _shader;
+    NSMutableDictionary *_variants;   // definitions put before the text -> shader
 }
 @end
 @implementation LBMTLFunction
 - (NSString *) name { return _name; }
-- (NSUInteger) functionType { return [[_info objectForKey: @"stage"] isEqualToString: @"vertex"] ? 1 : 2; }
+- (NSUInteger) functionType { NSString *s = [_info objectForKey: @"stage"]; return [s isEqualToString: @"vertex"] ? 1 : [s isEqualToString: @"kernel"] ? 3 : 2; }
 - (id) device { return _device; }
 - (NSDictionary *) functionConstantsDictionary { return @{}; }
 - (NSArray *) vertexAttributes { return @[]; }
@@ -463,7 +464,19 @@ static NSString *LBMtlSHA1(NSData *data);
         _shader = lbws_mtl_shader_create([self functionType] == 1 ? 0 : 1, [_hlsl UTF8String], [_name UTF8String]);
     return _shader;
 }
-- (void) dealloc { [_name release]; [_hlsl release]; [_info release]; [super dealloc]; }
+// R562: the text for one case that Direct3D has to know beforehand: points drawn as squares, the size of a kernel's groups and what its texels are.
+- (uint64_t) _lbShaderWith: (NSString *) definitions {
+    @synchronized (self) {
+        NSNumber *made = [_variants objectForKey: definitions];
+        if (made == nil && lbws_mtl_shader_create != NULL) {
+            made = [NSNumber numberWithUnsignedLongLong: lbws_mtl_shader_create((uint32_t) [self functionType] - 1, [[definitions stringByAppendingString: _hlsl] UTF8String], [_name UTF8String])];
+            if (_variants == nil) _variants = [NSMutableDictionary new];
+            [_variants setObject: made forKey: definitions];
+        }
+        return [made unsignedLongLongValue];
+    }
+}
+- (void) dealloc { [_name release]; [_hlsl release]; [_info release]; [_variants release]; [super dealloc]; }
 @end
 
 @interface LBMTLLibrary : LBMtlObject {
@@ -522,7 +535,7 @@ static NSString *LBMtlSHA1(NSData *data);
 // ------------------------------------------------------------------------------------------------ pipelines
 @interface LBMTLRenderPipelineState : LBMtlObject {
 @public
-    uint64_t _handle;
+    uint64_t _handle, _points;   // _points: for points of more than one pixel, which are drawn as two triangles each
     id _device;
 }
 @end
@@ -530,6 +543,23 @@ static NSString *LBMtlSHA1(NSData *data);
 - (id) device { return _device; }
 - (NSUInteger) maxTotalThreadsPerThreadgroup { return 0; }
 - (BOOL) supportIndirectCommandBuffers { return NO; }
+@end
+
+@interface LBMTLComputePipelineState : LBMtlObject {
+@public
+    LBMTLFunction *_function;
+    id _device;
+    uint32_t _constCount, _constRegister[4];   // samplers written in the shader itself
+    uint64_t _const[4];
+}
+@end
+@implementation LBMTLComputePipelineState
+- (id) device { return _device; }
+- (NSUInteger) threadExecutionWidth { return 32; }
+- (NSUInteger) maxTotalThreadsPerThreadgroup { return 1024; }
+- (NSUInteger) staticThreadgroupMemoryLength { return 0; }
+- (BOOL) supportIndirectCommandBuffers { return NO; }
+- (void) dealloc { [_function release]; [super dealloc]; }
 @end
 
 @interface LBMTLDepthStencilState : LBMtlObject {
@@ -542,7 +572,8 @@ static NSString *LBMtlSHA1(NSData *data);
 
 // ------------------------------------------------------------------------------------------------ command encoding
 enum { kOpBeginPass = 1, kOpEndPass = 2, kOpPipeline = 3, kOpViewport = 4, kOpBuffer = 5, kOpTexture = 6, kOpSampler = 7, kOpDraw = 8, kOpScissor = 9,
-       kOpBeginPass2 = 10, kOpDepthState = 11, kOpRaster = 12, kOpDrawIndexed = 13, kOpMipmaps = 14, kOpCopy = 15, kOpBlur = 16, kOpBlendColor = 17 };
+       kOpBeginPass2 = 10, kOpDepthState = 11, kOpRaster = 12, kOpDrawIndexed = 13, kOpMipmaps = 14, kOpCopy = 15, kOpBlur = 16, kOpBlendColor = 17,
+       kOpComputePipeline = 18, kOpStorage = 19, kOpDispatch = 20 };
 
 @interface LBMTLCommandBuffer : LBMtlObject {
 @public
@@ -561,16 +592,20 @@ typedef struct { const void *bytes; NSUInteger length; id buffer; NSUInteger off
     LBMTLCommandBuffer *_buffer;   // not retained (the command buffer outlives its encoders' use)
     BOOL _ended;
     LBMTLBuffer *_bound[2][16];    // for a new offset alone (the command buffer retains them)
+    LBMTLRenderPipelineState *_state;   // (retained by the command buffer)
+    float _viewport[2];
 }
 @end
 @implementation LBMTLRenderCommandEncoder
 - (id) device { return [_buffer->_queue device]; }
 - (void) setRenderPipelineState: (LBMTLRenderPipelineState *) state {
-    uint64_t h = [state isKindOfClass: [LBMTLRenderPipelineState class]] ? state->_handle : 0;
+    _state = [state isKindOfClass: [LBMTLRenderPipelineState class]] ? state : nil;
+    if (_state != nil) [_buffer->_retained addObject: _state];
+    uint64_t h = _state != nil ? _state->_handle : 0;
     [_buffer _append: kOpPipeline bytes: &h length: 8];
 }
-- (void) setViewport: (struct { double x, y, w, h, znear, zfar; }) v { [_buffer _append: kOpViewport bytes: &v length: sizeof v]; }
-- (void) setViewports: (const void *) v count: (NSUInteger) n { if (n > 0) [_buffer _append: kOpViewport bytes: v length: 48]; }
+- (void) setViewport: (struct { double x, y, w, h, znear, zfar; }) v { _viewport[0] = v.w; _viewport[1] = v.h; [_buffer _append: kOpViewport bytes: &v length: sizeof v]; }
+- (void) setViewports: (const void *) v count: (NSUInteger) n { if (n > 0) { _viewport[0] = ((const double *) v)[2]; _viewport[1] = ((const double *) v)[3]; [_buffer _append: kOpViewport bytes: v length: 48]; } }
 - (void) setScissorRect: (struct { NSUInteger x, y, w, h; }) r { uint32_t v[4] = {(uint32_t) r.x, (uint32_t) r.y, (uint32_t) r.w, (uint32_t) r.h}; [_buffer _append: kOpScissor bytes: v length: 16]; }
 - (void) _bytes: (const void *) bytes length: (NSUInteger) length index: (NSUInteger) index stage: (uint32_t) stage {
     if (bytes == NULL || index > 15)
@@ -625,11 +660,25 @@ typedef struct { const void *bytes; NSUInteger length; id buffer; NSUInteger off
     for (NSUInteger k = 0; k < count; k++) v[4 + k] = at(k);
     [_buffer _append: kOpDrawIndexed bytes: v length: (uint32_t) [rec length]];
 }
+// Points with a size of their own: six corners each (two triangles); the shader takes the point from the number and moves the corner by the size in pixels.
+- (BOOL) _points: (NSUInteger) type count: (NSUInteger) count instances: (NSUInteger) n index: (uint32_t (^)(NSUInteger)) at {
+    if (type != 0 || _state == nil || _state->_points == 0) return NO;
+    if (count == 0 || n == 0 || !(_viewport[0] > 0) || !(_viewport[1] > 0)) return YES;
+    [self _bytes: _viewport length: 8 index: 15 stage: 0];
+    [_buffer _append: kOpPipeline bytes: &_state->_points length: 8];
+    if (at == nil) {
+        struct { uint32_t prim, start, count, instances; } r = {3, 0, (uint32_t) count * 6, (uint32_t) n};
+        [_buffer _append: kOpDraw bytes: &r length: sizeof r];
+    } else [self _indexed: 3 count: count * 6 instances: n index: ^(NSUInteger k) { return at(k / 6) * 6 + (uint32_t) (k % 6); }];
+    [_buffer _append: kOpPipeline bytes: &_state->_handle length: 8];
+    return YES;
+}
 - (void) drawIndexedPrimitives: (NSUInteger) type indexCount: (NSUInteger) count indexType: (NSUInteger) wide indexBuffer: (LBMTLBuffer *) buf
              indexBufferOffset: (NSUInteger) o instanceCount: (NSUInteger) n baseVertex: (NSInteger) base baseInstance: (NSUInteger) first {
     if (![buf isKindOfClass: [LBMTLBuffer class]] || count == 0 || n == 0 || o + count * (wide ? 4 : 2) > buf->_length) return;
     if (first != 0) { static BOOL said; if (!said) { said = YES; fprintf(stderr, "LB_METAL a base instance other than 0 is not implemented yet\n"); } }
     const void *p = (const char *) buf->_bytes + o;
+    if ([self _points: type count: count instances: n index: ^(NSUInteger k) { return (uint32_t) ((wide ? ((const uint32_t *) p)[k] : ((const uint16_t *) p)[k]) + base); }]) return;
     if (base == 0) {
         NSMutableData *rec = [NSMutableData dataWithLength: 16];
         uint32_t *v = [rec mutableBytes]; v[0] = (uint32_t) type; v[1] = (uint32_t) count; v[2] = wide ? 4 : 2; v[3] = (uint32_t) n;
@@ -646,6 +695,7 @@ typedef struct { const void *bytes; NSUInteger length; id buffer; NSUInteger off
     [self drawIndexedPrimitives: type indexCount: count indexType: wide indexBuffer: buf indexBufferOffset: o instanceCount: 1 baseVertex: 0 baseInstance: 0];
 }
 - (void) drawPrimitives: (NSUInteger) type vertexStart: (NSUInteger) start vertexCount: (NSUInteger) count instanceCount: (NSUInteger) n {
+    if ([self _points: type count: count instances: n index: start == 0 ? nil : ^(NSUInteger k) { return (uint32_t) (start + k); }]) return;
     if (start != 0 && count != 0) { [self _indexed: type count: count instances: n index: ^(NSUInteger k) { return (uint32_t) (start + k); }]; return; }
     struct { uint32_t prim, start, count, instances; } r = {(uint32_t) type, (uint32_t) start, (uint32_t) count, (uint32_t) n};
     [_buffer _append: kOpDraw bytes: &r length: sizeof r];
@@ -709,6 +759,99 @@ typedef struct { NSUInteger w, h, d; } LBMTLSize;
 - (void) optimizeContentsForCPUAccess: (id) t {}
 @end
 
+// R562: kernels. What is bound is written down at the dispatch: only then is it known which textures the kernel writes and in how large groups it runs.
+@interface LBMTLComputeCommandEncoder : LBMtlObject {
+@public
+    LBMTLCommandBuffer *_buffer;   // not retained
+    LBMTLComputePipelineState *_state;
+    LBMTLTexture *_textures[16];
+    LBMTLSamplerState *_samplers[12];
+    LBMTLBuffer *_buffers[16];
+    NSUInteger _offsets[16];
+    NSData *_bytes[16];
+}
+@end
+@implementation LBMTLComputeCommandEncoder
+- (id) device { return [_buffer->_queue device]; }
+- (void) endEncoding {}
+- (void) pushDebugGroup: (NSString *) s {}
+- (void) popDebugGroup {}
+- (void) insertDebugSignpost: (NSString *) s {}
+- (void) setComputePipelineState: (LBMTLComputePipelineState *) s { _state = [s isKindOfClass: [LBMTLComputePipelineState class]] ? s : nil; if (_state) [_buffer->_retained addObject: _state]; }
+- (void) setTexture: (LBMTLTexture *) t atIndex: (NSUInteger) i {
+    if (i > 15) return;
+    _textures[i] = [t isKindOfClass: [LBMTLTexture class]] ? t : nil;
+    if (_textures[i]) [_buffer->_retained addObject: t];
+}
+- (void) setTextures: (const id *) t withRange: (NSRange) r { for (NSUInteger k = 0; k < r.length; k++) [self setTexture: t[k] atIndex: r.location + k]; }
+- (void) setSamplerState: (LBMTLSamplerState *) s atIndex: (NSUInteger) i {
+    if (i > 11) return;
+    _samplers[i] = [s isKindOfClass: [LBMTLSamplerState class]] ? s : nil;
+    if (_samplers[i]) [_buffer->_retained addObject: s];
+}
+- (void) setBuffer: (LBMTLBuffer *) b offset: (NSUInteger) o atIndex: (NSUInteger) i {
+    if (i > 15) return;
+    [_bytes[i] release]; _bytes[i] = nil;
+    _buffers[i] = [b isKindOfClass: [LBMTLBuffer class]] ? b : nil; _offsets[i] = o;
+    if (_buffers[i]) [_buffer->_retained addObject: b];
+}
+- (void) setBuffers: (const id *) b offsets: (const NSUInteger *) o withRange: (NSRange) r { for (NSUInteger k = 0; k < r.length; k++) [self setBuffer: b[k] offset: o[k] atIndex: r.location + k]; }
+- (void) setBufferOffset: (NSUInteger) o atIndex: (NSUInteger) i { if (i < 16) _offsets[i] = o; }
+- (void) setBytes: (const void *) p length: (NSUInteger) length atIndex: (NSUInteger) i {
+    if (i > 15) return;
+    _buffers[i] = nil; [_bytes[i] release]; _bytes[i] = p != NULL ? [[NSData alloc] initWithBytes: p length: length] : nil;
+}
+- (void) dispatchThreadgroups: (LBMTLSize) groups threadsPerThreadgroup: (LBMTLSize) size {
+    if (_state == nil || groups.w * groups.h * groups.d == 0 || size.w * size.h * size.d == 0) return;
+    LBMTLFunction *f = _state->_function;
+    NSMutableString *defs = [NSMutableString stringWithFormat: @"#define LB_GROUP %lu, %lu, %lu\n", (unsigned long) size.w, (unsigned long) size.h, (unsigned long) size.d];
+    NSDictionary *bindings = [f->_info objectForKey: @"bindings"];
+    uint32_t written = 0;
+    for (NSDictionary *t in [bindings objectForKey: @"textures"]) {
+        NSUInteger i = [[t objectForKey: @"index"] unsignedIntegerValue];
+        if (i > 15 || ![[t objectForKey: @"access"] isEqualToString: @"write"]) continue;
+        written |= 1u << i;
+        NSUInteger format = _textures[i] != nil ? _textures[i]->_pixelFormat : 0;
+        if (!(format == 25 || format == 55 || format == 65 || format == 115 || format == 125)) [defs appendFormat: @"#define LB_TEXEL_%lu unorm float4\n", (unsigned long) i];
+    }
+    uint64_t shader = [f _lbShaderWith: defs];
+    if (shader == 0) return; // (the host has said why)
+    [_buffer _append: kOpComputePipeline bytes: &shader length: 8];
+    for (uint32_t i = 0; i < 16; i++) {
+        if (_textures[i] != nil) {
+            struct { uint32_t stage, index; uint64_t tex; } r = {2, i, [_textures[i] _lbGpuTextureId]};
+            [_buffer _append: written & 1u << i ? kOpStorage : kOpTexture bytes: &r length: sizeof r];
+        }
+        const void *p = _bytes[i] != nil ? [_bytes[i] bytes] : _buffers[i] != nil && _offsets[i] < _buffers[i]->_length ? (const char *) _buffers[i]->_bytes + _offsets[i] : NULL;
+        if (p != NULL) {
+            uint32_t length = (uint32_t) (_bytes[i] != nil ? [_bytes[i] length] : _buffers[i]->_length - _offsets[i]), h[4] = {2, i, length, 0};
+            NSMutableData *rec = [NSMutableData dataWithBytes: h length: 16];
+            [rec appendBytes: p length: length];
+            [_buffer _append: kOpBuffer bytes: [rec bytes] length: (uint32_t) [rec length]];
+        }
+        if (i < 12 && _samplers[i] != nil) {
+            struct { uint32_t stage, index; uint64_t h; } r = {2, i, _samplers[i]->_handle};
+            [_buffer _append: kOpSampler bytes: &r length: sizeof r];
+        }
+    }
+    for (uint32_t i = 0; i < _state->_constCount; i++) {
+        struct { uint32_t stage, index; uint64_t h; } r = {2, _state->_constRegister[i], _state->_const[i]};
+        [_buffer _append: kOpSampler bytes: &r length: sizeof r];
+    }
+    uint32_t n[4] = {(uint32_t) groups.w, (uint32_t) groups.h, (uint32_t) groups.d, 0};
+    [_buffer _append: kOpDispatch bytes: n length: 16];
+}
+// As many threads as said, also where the groups do not divide them: then in groups of one.
+- (void) dispatchThreads: (LBMTLSize) n threadsPerThreadgroup: (LBMTLSize) size {
+    if (size.w * size.h * size.d == 0) return;
+    if (n.w % size.w) size.w = 1;
+    if (n.h % size.h) size.h = 1;
+    if (n.d % size.d) size.d = 1;
+    [self dispatchThreadgroups: (LBMTLSize) {n.w / size.w, n.h / size.h, n.d / size.d} threadsPerThreadgroup: size];
+}
+- (void) dealloc { for (int i = 0; i < 16; i++) [_bytes[i] release]; [super dealloc]; }
+@end
+
 @interface LBMTLCommandQueue : LBMtlObject {
 @public
     id _device;
@@ -755,6 +898,8 @@ typedef struct { NSUInteger w, h, d; } LBMTLSize;
     }
     LBMTLRenderCommandEncoder *e = [[LBMTLRenderCommandEncoder new] autorelease];
     e->_buffer = self;
+    LBMTLTexture *into = t != nil ? t : d;
+    e->_viewport[0] = [into width]; e->_viewport[1] = [into height];
     return e;
 }
 - (id) blitCommandEncoder { LBMTLBlitCommandEncoder *e = [[LBMTLBlitCommandEncoder new] autorelease]; e->_buffer = self; return e; }
@@ -765,7 +910,9 @@ typedef struct { NSUInteger w, h, d; } LBMTLSize;
     struct { uint64_t t[2]; float sigma, pad; } r = {{ID_OF(a), ID_OF(b)}, sigma, 0};
     [self _append: kOpBlur bytes: &r length: sizeof r];
 }
-- (id) computeCommandEncoder { LBMtlMissing(self, _cmd); return nil; }
+- (id) computeCommandEncoder { LBMTLComputeCommandEncoder *e = [[LBMTLComputeCommandEncoder new] autorelease]; e->_buffer = self; return e; }
+- (id) computeCommandEncoderWithDescriptor: (id) d { return [self computeCommandEncoder]; }
+- (id) computeCommandEncoderWithDispatchType: (NSUInteger) type { return [self computeCommandEncoder]; }
 - (void) presentDrawable: (id) drawable { if (drawable) [_drawables addObject: drawable]; }
 - (void) presentDrawable: (id) drawable atTime: (double) t { [self presentDrawable: drawable]; }
 - (void) addCompletedHandler: (void (^)(id)) h { [_completed addObject: [[h copy] autorelease]]; }
@@ -928,7 +1075,12 @@ static void LBMtlConstSamplers(NSDictionary *info, uint32_t *count, uint32_t *re
     LBMTLFunction *vf = d.vertexFunction, *ff = d.fragmentFunction;
     LBMtlPipelineDesc p;
     memset(&p, 0, sizeof p);
-    p.vs = [vf isKindOfClass: [LBMTLFunction class]] ? [vf _lbShader] : 0;
+    if (![vf isKindOfClass: [LBMTLFunction class]]) vf = nil;
+    if (![ff isKindOfClass: [LBMTLFunction class]]) ff = nil;
+    // A fragment function that asks where in the point it is goes with points alone; a vertex function with a point's size may draw lines too.
+    BOOL sized = [[vf->_info objectForKey: @"pointSize"] boolValue], pointsOnly = sized && ff != nil && [[ff->_info objectForKey: @"pointCoord"] boolValue];
+    NSString *asSquares = @"#define LB_POINTS 1\n";
+    p.vs = vf == nil ? 0 : pointsOnly ? [vf _lbShaderWith: asSquares] : [vf _lbShader];
     p.ps = [ff isKindOfClass: [LBMTLFunction class]] ? [ff _lbShader] : 0;
     MTLRenderPipelineColorAttachmentDescriptor *c = [d.colorAttachments objectAtIndexedSubscript: 0];
     p.blending = (c.blendingEnabled ? 1 : 0) | (d.alphaToCoverageEnabled && lbws_mtl_texture_create2 != NULL ? 2 : 0); p.rgbOp = (uint32_t) c.rgbBlendOperation; p.alphaOp = (uint32_t) c.alphaBlendOperation;
@@ -946,10 +1098,31 @@ static void LBMtlConstSamplers(NSDictionary *info, uint32_t *count, uint32_t *re
     LBMTLRenderPipelineState *s = [LBMTLRenderPipelineState new];
     s->_handle = h; s->_device = self;
     s->_label = [d.label copy];
+    if (pointsOnly) s->_points = h;
+    else if (sized && (p.vs = [vf _lbShaderWith: asSquares]) != 0) s->_points = lbws_mtl_pipeline_create(&p);
     if (LBMtlTrace())
         fprintf(stderr, "LB_METAL render pipeline %s ready: format %lu blending %u rgb %u*src %u*dst op %u, alpha %u*src %u*dst op %u, mask %u\n",
                 [d.label UTF8String] ?: "-", (unsigned long) c.pixelFormat, p.blending, p.srcRGB, p.dstRGB, p.rgbOp, p.srcAlpha, p.dstAlpha, p.alphaOp, p.writeMask);
     return s;
+}
+- (id) newComputePipelineStateWithFunction: (LBMTLFunction *) f error: (NSError **) error {
+    if (![f isKindOfClass: [LBMTLFunction class]] || [f functionType] != 3) {
+        fprintf(stderr, "LB_METAL compute pipeline (%s) could not be made\n", [f isKindOfClass: [LBMTLFunction class]] ? [f->_name UTF8String] : "no function");
+        if (error) *error = [NSError errorWithDomain: @"MTLLibraryErrorDomain" code: 1 userInfo: @{NSLocalizedDescriptionKey: @"pipeline not available"}];
+        return nil;
+    }
+    LBMTLComputePipelineState *s = [LBMTLComputePipelineState new];
+    s->_function = [f retain]; s->_device = self;
+    LBMtlSamplerDesc made[4];
+    LBMtlConstSamplers(f->_info, &s->_constCount, s->_constRegister, made);
+    for (uint32_t i = 0; i < s->_constCount; i++) s->_const[i] = lbws_mtl_sampler_create != NULL ? lbws_mtl_sampler_create(&made[i]) : 0;
+    return s;
+}
+- (void) newComputePipelineStateWithFunction: (id) f completionHandler: (void (^)(id, NSError *)) handler {
+    NSError *error = nil;
+    id s = [self newComputePipelineStateWithFunction: f error: &error];
+    handler(s, error);
+    [s release];
 }
 - (void) newRenderPipelineStateWithDescriptor: (id) d completionHandler: (void (^)(id, NSError *)) handler {
     NSError *error = nil;

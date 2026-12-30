@@ -184,6 +184,7 @@ Whether you may run your copy on a computer that is not made by Apple depends on
 | --- | --- |
 | [`host/`](host) | The Windows program: Mach-O loader, system library, windows, input, graphics, sound, plug-ins, network, security. Based on Wintosh. |
 | [`runtime/`](runtime) | Patches and build scripts for the open source system libraries: Objective-C runtime, libdispatch, CoreFoundation, C++ runtime. |
+| [`guest-build/`](guest-build) | Fetches the upstream sources and builds the system libraries, from the C++ runtime to AppKit, from an empty folder. |
 | [`frameworks/`](frameworks) | AppKit (based on Darling's Cocotron), SwiftUI, Charts, CoreData, AudioToolbox, AVFoundation, CoreMIDI, CoreML, JavaScriptCore, Metal and others. |
 | [`swift/`](swift) | What the Swift runtime and its overlays need. |
 | [`companion/`](companion) | Corrections and faster paths that are loaded beside the program. |

@@ -1,0 +1,64 @@
+diff --git a/src/URL/NSURLRequest.m b/src/URL/NSURLRequest.m
+index edc84e1..da234bc 100644
+--- a/src/URL/NSURLRequest.m
++++ b/src/URL/NSURLRequest.m
+@@ -402,7 +402,9 @@ static const struct {
+ - (id)copyWithZone:(NSZone *)zone
+ {
+     CFURLRequestRef req = CFURLRequestCreateCopy(kCFAllocatorDefault, _internal->request);
+-    NSURLRequest *copy = [[NSURLRequest alloc] _initWithCFURLRequest:req];
++    // LogicBridge: a copy keeps the receiver's class (as on macOS: -[NSMutableURLRequest copy] is mutable; the Swift
++    // overlay's URLRequest casts the copy of its NSMutableURLRequest back to NSMutableURLRequest).
++    NSURLRequest *copy = [[[self class] alloc] _initWithCFURLRequest:req];
+     CFRelease(req);
+     return copy;
+ }
+diff --git a/src/URL/NSURLSession.m b/src/URL/NSURLSession.m
+index 760c307..464fdde 100644
+--- a/src/URL/NSURLSession.m
++++ b/src/URL/NSURLSession.m
+@@ -257,6 +257,10 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
+ @implementation NSURLSessionUploadTask
+ @end
+ 
++@interface __NSCFURLSessionConfiguration (LogicBridgeBackground)
++- (void)_lbSetIdentifier:(NSString *)identifier;
++@end
++
+ @implementation NSURLSessionConfiguration
+ 
+ @dynamic identifier, requestCachePolicy, timeoutIntervalForRequest, timeoutIntervalForResource;
+@@ -278,6 +282,20 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
+     return [configuration autorelease];
+ }
+ 
++// LogicBridge: a background session runs in this process (there is no nsurlsessiond): its transfers continue
++// while the application runs and end with it, and the identifier is kept for the application to read back.
+++ (NSURLSessionConfiguration *)backgroundSessionConfigurationWithIdentifier:(NSString *)identifier
++{
++    NSURLSessionConfiguration *configuration = [self defaultSessionConfiguration];
++    [(__NSCFURLSessionConfiguration *)configuration _lbSetIdentifier:identifier];
++    return configuration;
++}
++
+++ (NSURLSessionConfiguration *)backgroundSessionConfiguration:(NSString *)identifier
++{
++    return [self backgroundSessionConfigurationWithIdentifier:identifier];
++}
++
+ // No persistent cookie, credential or cache store. Sessions do not use these
+ // stores yet, so the in-memory ones Apple provides are left out as well.
+ + (NSURLSessionConfiguration *)ephemeralSessionConfiguration
+@@ -303,6 +321,12 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
+ @implementation __NSCFURLSessionConfiguration
+ 
+ @synthesize identifier = _identifier;
++
++- (void)_lbSetIdentifier:(NSString *)identifier
++{
++    [_identifier release];
++    _identifier = [identifier copy];
++}
+ @synthesize requestCachePolicy = _requestCachePolicy;
+ @synthesize timeoutIntervalForRequest = _timeoutIntervalForRequest;
+ @synthesize timeoutIntervalForResource = _timeoutIntervalForResource;

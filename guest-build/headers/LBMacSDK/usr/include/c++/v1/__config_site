@@ -1,0 +1,12 @@
+// LogicBridge LBMacSDK: libc++ (LLVM 19, from the zig distribution) configuration for x86_64 Darwin.
+// Matches the guest /usr/lib/libc++.1.dylib build (corefoundation/cxx/cxxfull.sh).
+#ifndef _LIBCPP___CONFIG_SITE
+#define _LIBCPP___CONFIG_SITE
+#define _LIBCPP_ABI_VERSION 1
+#define _LIBCPP_ABI_NAMESPACE __1
+#define _LIBCPP_HAS_NO_TIME_ZONE_DATABASE
+#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS
+#define _LIBCPP_DISABLE_AVAILABILITY
+#define _LIBCPP_PSTL_BACKEND_SERIAL
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+#endif

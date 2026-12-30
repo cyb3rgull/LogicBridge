@@ -1,0 +1,1158 @@
+diff --git a/include/Foundation/NSTextCheckingResult.h b/include/Foundation/NSTextCheckingResult.h
+index edcd734..d4a6bd7 100644
+--- a/include/Foundation/NSTextCheckingResult.h
++++ b/include/Foundation/NSTextCheckingResult.h
+@@ -61,6 +61,7 @@ typedef NS_OPTIONS(uint64_t, NSTextCheckingTypes) {
+ @property (readonly) NSUInteger numberOfRanges;
+ 
+ - (NSRange)rangeAtIndex:(NSUInteger)idx;
++- (NSRange)rangeWithName:(NSString *)name;
+ - (NSTextCheckingResult *)resultByAdjustingRangesWithOffset:(NSInteger)offset;
+ 
+ @end
+diff --git a/src/LBStringBuild.h b/src/LBStringBuild.h
+new file mode 100644
+index 0000000..5a18c0f
+--- /dev/null
++++ b/src/LBStringBuild.h
+@@ -0,0 +1,19 @@
++// Declarations for the SDK subset used by the archived Foundation.
++// The implementations are supplied by libdispatch and libicucore.
++#pragma once
++#import <dispatch/dispatch.h>
++typedef dispatch_once_t __CFOnceToken;
++#define CF_ONCE_BEGIN(once) dispatch_once(&(once), ^{
++#define CF_ONCE_END(once) })
++#define CF_PRIVATE __attribute__((visibility("hidden")))
++
++typedef struct UCharsetDetector UCharsetDetector;
++typedef struct UCharsetMatch UCharsetMatch;
++typedef int UErrorCode;
++#define U_ZERO_ERROR 0
++UCharsetDetector *ucsdet_open(UErrorCode *);
++void ucsdet_close(UCharsetDetector *);
++void ucsdet_setText(UCharsetDetector *, const char *, int32_t, UErrorCode *);
++const UCharsetMatch *ucsdet_detect(UCharsetDetector *, UErrorCode *);
++const char *ucsdet_getName(const UCharsetMatch *, UErrorCode *);
++int8_t ucsdet_enableInputFilter(UCharsetDetector *, int8_t);
+diff --git a/src/NSArray.m b/src/NSArray.m
+index 8f11abc..b3a9210 100644
+--- a/src/NSArray.m
++++ b/src/NSArray.m
+@@ -213,6 +213,13 @@ OBJC_PROTOCOL_IMPL_POP
+ 
+ - (id)valueForKey:(id)key
+ {
++    // LogicBridge: a key beginning with "@" is not sent to the elements: the "@" is removed and the key is looked up
++    // on the array itself, as documented for -[NSArray valueForKey:] ("@count" gives the count; seen with
++    // SUBQUERY(...).@count in Logic's sound library filter).
++    if ([key isKindOfClass:[NSString class]] && [key hasPrefix:@"@"])
++    {
++        return [super valueForKey:[key substringFromIndex:1]];
++    }
+     NSMutableArray *resultArray = [NSMutableArray array];
+     NSEnumerator *enumerator = [self objectEnumerator];
+     id anObj = nil;
+diff --git a/src/NSBundle.m b/src/NSBundle.m
+index 7405d74..2c70dd7 100644
+--- a/src/NSBundle.m
++++ b/src/NSBundle.m
+@@ -237,7 +237,27 @@ static NSString* frameworkPathForPath(NSString *filePath) {
+         return [self mainBundle];
+     }
+ 
++    // LogicBridge: a class of the main program belongs to the main bundle. On macOS that follows from the paths (the
++    // executable lies inside the application bundle); here the main program image carries the path of the host loader,
++    // which is not inside the application, so the main image is recognised directly.
++    {
++        extern const char *_dyld_get_image_name(uint32_t image_index);
++        const char *mainImage = _dyld_get_image_name(0);
++        if (getenv("LB_TRACE_BUNDLE") != NULL)
++            fprintf(stderr, "LB_BUNDLE bundleForClass %s image=%s main=%s\n", class_getName(aClass), fileName, mainImage ? mainImage : "(null)");
++        if (mainImage != NULL && strcmp(fileName, mainImage) == 0)
++            return [self mainBundle];
++    }
++
+     NSString *filePath = [NSString stringWithUTF8String: fileName];
++    // LogicBridge: some images are registered under their Windows path ("C:\\Users\\...\\Logic.framework\\Versions\\A\\Logic",
++    // seen for Swift classes of Logic.framework); the guest sees drive C: as /Volumes/C. Without this the framework
++    // path was not recognised and the class landed in a bundle for the loader's own directory, so Logic did not find
++    // the colours of its framework's asset catalog.
++    if ([filePath length] > 2 && [filePath characterAtIndex: 1] == ':' && [filePath rangeOfString: @"\\"].location != NSNotFound) {
++        NSString *rest = [[filePath substringFromIndex: 2] stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
++        filePath = [NSString stringWithFormat: @"/Volumes/%@%@", [[filePath substringToIndex: 1] uppercaseString], rest];
++    }
+     
+     NSString *frameworkPath = _NSFrameworkPathFromLibraryPath(filePath);
+     if (frameworkPath)
+@@ -693,14 +713,18 @@ static void __NSBundleMainBundleDealloc()
+     }
+ }
+ 
++// On macOS the Mac App Store receipt of an application is Contents/_MASReceipt/receipt inside its bundle (a bundle
++// without a Contents folder keeps it in _MASReceipt/receipt). The StoreKit/receipt location is the iOS one.
+ - (NSURL *)appStoreReceiptURL
+ {
+     NSURL *url = [self bundleURL];
+-    if (url != nil)
+-    {
+-        url = [[url URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"StoreKit" isDirectory:YES];
+-    }
+-    return [url URLByAppendingPathComponent:@"receipt" isDirectory:NO];
++    if (url == nil)
++        return nil;
++    NSURL *contents = [url URLByAppendingPathComponent:@"Contents" isDirectory:YES];
++    BOOL isDirectory = NO;
++    if ([[NSFileManager defaultManager] fileExistsAtPath:[contents path] isDirectory:&isDirectory] && isDirectory)
++        url = contents;
++    return [[url URLByAppendingPathComponent:@"_MASReceipt" isDirectory:YES] URLByAppendingPathComponent:@"receipt" isDirectory:NO];
+ }
+ 
+ 
+diff --git a/src/NSDirectoryEnumerator.h b/src/NSDirectoryEnumerator.h
+index 0f097f7..d6c71bc 100644
+--- a/src/NSDirectoryEnumerator.h
++++ b/src/NSDirectoryEnumerator.h
+@@ -39,6 +39,8 @@ CF_PRIVATE
+     BOOL shouldContinue;
+     NSURL *_pendingErrorURL;
+     NSError *_pendingError;
++    NSUInteger _rootDepth;
++    NSURL *_currentURL;
+ }
+ 
+ @property (copy) BOOL (^errorHandler)(NSURL *url, NSError *error);
+diff --git a/src/NSDirectoryEnumerator.m b/src/NSDirectoryEnumerator.m
+index bc79aa2..fbbc035 100644
+--- a/src/NSDirectoryEnumerator.m
++++ b/src/NSDirectoryEnumerator.m
+@@ -252,7 +252,9 @@ static NSError *NSURLDirectoryEnumeratorErrorFromCFError(NSURL *url, CFErrorRef
+             @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"URL is nil" userInfo:nil];
+         }
+ 
+-        _enumerator = CFURLEnumeratorCreateForDirectoryURL(kCFAllocatorDefault, (CFURLRef)[url standardizedURL], CFURLEnumeratorOptionsFromNSDirectoryEnumeration(options), (CFArrayRef)properties);
++        NSURL *root = [url standardizedURL];
++        _rootDepth = [[[root absoluteURL] path] pathComponents].count;
++        _enumerator = CFURLEnumeratorCreateForDirectoryURL(kCFAllocatorDefault, (CFURLRef)root, CFURLEnumeratorOptionsFromNSDirectoryEnumeration(options), (CFArrayRef)properties);
+         self.errorHandler = handler;
+         shouldContinue = YES;
+         if (_enumerator == NULL)
+@@ -292,6 +294,7 @@ static NSError *NSURLDirectoryEnumeratorErrorFromCFError(NSURL *url, CFErrorRef
+ self.errorHandler = nil;
+ #endif /* __BLOCKS__ */
+ 
++    [_currentURL release];
+     [_pendingErrorURL release];
+     [_pendingError release];
+     [super dealloc];
+@@ -309,7 +312,12 @@ self.errorHandler = nil;
+ 
+ - (NSUInteger)level
+ {
+-    return (NSUInteger)CFURLEnumeratorGetDescendentLevel(_enumerator);
++    // A recursive CF enumerator pushes a directory before returning its URL.
++    // The traversal stack thus describes the next item, not the current one.
++    // Use the returned URL only when a caller asks for its level.
++    if (!_currentURL) return 0;
++    NSUInteger depth = [[[_currentURL absoluteURL] path] pathComponents].count;
++    return depth > _rootDepth ? depth - _rootDepth : 0;
+ }
+ 
+ - (void)skipDescendants
+@@ -338,6 +346,8 @@ if (self.errorHandler != NULL)
+ 
+ - (id)nextObject
+ {
++    [_currentURL release];
++    _currentURL = nil;
+     while (shouldContinue)
+     {
+         if (_pendingError != nil)
+@@ -361,7 +371,8 @@ if (self.errorHandler != NULL)
+         CFURLEnumeratorResult result = CFURLEnumeratorGetNextURL(_enumerator, &url, &error);
+         if (result == kCFURLEnumeratorSuccess || result == kCFURLEnumeratorDirectoryPostOrderSuccess)
+         {
+-            return [[(NSURL *)url retain] autorelease];
++            _currentURL = [(NSURL *)url retain];
++            return [[_currentURL retain] autorelease];
+         }
+         if (result == kCFURLEnumeratorError)
+         {
+@@ -377,7 +388,8 @@ if (self.errorHandler != NULL)
+                 // error is reported on the next call, as macOS does.
+                 _pendingErrorURL = [errorURL retain];
+                 _pendingError = [nsError retain];
+-                return [[errorURL retain] autorelease];
++                _currentURL = [errorURL retain];
++                return [[_currentURL retain] autorelease];
+             }
+             [self _reportError:nsError forURL:nil];
+             continue;
+diff --git a/src/NSExpressionInternal.h b/src/NSExpressionInternal.h
+index c3b75bf..78c0c1e 100644
+--- a/src/NSExpressionInternal.h
++++ b/src/NSExpressionInternal.h
+@@ -69,6 +69,8 @@ CF_PRIVATE
+ 
+ @interface NSKeyPathExpression : NSFunctionExpression
+ - (id)initWithKeyPath:(NSExpression *)keyPath;
++- (id)initWithOperand:(id)operand andKeyPath:(id)keyPath;
++- (NSExpression *)pathExpression;
+ @end
+ 
+ @interface NSKeyPathSpecifierExpression : NSExpression
+diff --git a/src/NSGeometry.m b/src/NSGeometry.m
+index 4056283..68a6a95 100644
+--- a/src/NSGeometry.m
++++ b/src/NSGeometry.m
+@@ -314,7 +314,8 @@ void NSDivideRect(NSRect aRect, NSRect *slice, NSRect *remainder, CGFloat amount
+ 	if (!remainder)
+ 		remainder = &rRect;
+ 	
+-	if (NSIsEmptyRect(aRect))
++	// LogicBridge: as CGRectDivide: a rectangle without height still has a width that is divided.
++	if (aRect.size.width < 0 || aRect.size.height < 0)
+     {
+ 		*slice = NSMakeRect(0,0,0,0);
+ 		*remainder = NSMakeRect(0,0,0,0);
+@@ -448,6 +449,34 @@ NSString* NSStringFromSize(NSSize aSize)
+ 	//			@"{width = %g; height = %g}", aSize.width, aSize.height];
+ }
+ 
++// macOS reads these strings leniently: the numbers are taken in order and
++// everything between them is skipped; missing numbers are 0 (documented for
++// NSPointFromString / NSSizeFromString / NSRectFromString).  Logic relies on
++// it: its asset plists spell colours as "{36, 38, 46, 100}" and read them
++// with NSRectFromString.
++static int LBScanNumbers(NSString *string, CGFloat *values, int capacity)
++{
++	int count = 0;
++	for (int i = 0; i < capacity; i++) values[i] = 0;
++	const char *cursor = [string UTF8String];
++	if (cursor == NULL) return 0;
++	while (*cursor != 0 && count < capacity)
++	{
++		char c = *cursor;
++		BOOL starts = (c >= '0' && c <= '9')
++			|| ((c == '-' || c == '+' || c == '.')
++				&& ((cursor[1] >= '0' && cursor[1] <= '9')
++					|| (cursor[1] == '.' && cursor[2] >= '0' && cursor[2] <= '9')));
++		if (!starts) { cursor++; continue; }
++		char *end = NULL;
++		double value = strtod(cursor, &end);
++		if (end == cursor) { cursor++; continue; }
++		values[count++] = value;
++		cursor = end;
++	}
++	return count;
++}
++
+ NSPoint NSPointFromString(NSString* string)
+ {
+ 	NSScanner	*scanner;
+@@ -480,7 +509,7 @@ NSPoint NSPointFromString(NSString* string)
+ 		}
+ 	}
+ 	
+-	return NSMakePoint(0, 0);
++	{ CGFloat v[2]; LBScanNumbers(string, v, 2); return NSMakePoint(v[0], v[1]); }
+ }
+ 
+ 
+@@ -516,7 +545,7 @@ NSSize NSSizeFromString(NSString* string)
+ 		}
+ 	}		
+ 	
+-	return NSMakeSize(0, 0);
++	{ CGFloat v[2]; LBScanNumbers(string, v, 2); return NSMakeSize(v[0], v[1]); }
+ }
+ 
+ NSRect NSRectFromString(NSString* string)
+@@ -573,6 +602,6 @@ NSRect NSRectFromString(NSString* string)
+ 		}
+ 	}
+ 	
+-	return NSMakeRect(0, 0, 0, 0);
++	{ CGFloat v[4]; LBScanNumbers(string, v, 4); return NSMakeRect(v[0], v[1], v[2], v[3]); }
+ }
+ 
+diff --git a/src/NSKeyedUnarchiver.m b/src/NSKeyedUnarchiver.m
+index a54d37d..d38c055 100644
+--- a/src/NSKeyedUnarchiver.m
++++ b/src/NSKeyedUnarchiver.m
+@@ -605,6 +605,19 @@ static id _strictScalarAllowed(NSKeyedUnarchiver *unarchiver, id value, NSString
+     return nil;
+ }
+ 
++// LogicBridge diagnostic (LB_TRACE_UNARCHIVE): why an archived object could not be read, with the object itself.
++static void _lbUnarchiveFailure(NSKeyedUnarchiver *unarchiver, const char *stage, uint64_t offset)
++{
++    if (getenv("LB_TRACE_UNARCHIVE") == NULL) return;
++    CFPropertyListRef object = NULL;
++    NSString *text = nil;
++    if (__CFBinaryPlistCreateObject((const uint8_t *)unarchiver->_bytes, unarchiver->_len, offset, &unarchiver->_offsetData->trailer, NULL, 0, unarchiver->_reservedDictionary, &object) && object != NULL)
++        text = [(id)object description];
++    if ([text length] > 400) text = [text substringToIndex:400];
++    fprintf(stderr, "LB_UNARCHIVE failed at %s: %s\n", stage, text ? [[text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String] : "(unreadable)");
++    if (object != NULL) CFRelease(object);
++}
++
+ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NSString *key) NS_RETURNS_RETAINED
+ {
+     uint64_t voffset = unarchiver->_offsetData->valueOffset;
+@@ -673,26 +686,31 @@ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NS
+         else if (markerTag != kCFBinaryPlistMarkerDict)
+         {
+             RELEASE_LOG("Unimplemented marker 0x%x", markerTag);  // TODO https://code.google.com/p/apportable/issues/detail?id=153 
++            _lbUnarchiveFailure(unarchiver, "marker", nestOffset);
+             return nil;
+         }
+         uint64_t doffset;
+         if (!_getOffsetForNestedValueWrap(unarchiver, @"$class", nestOffset, &doffset))
+         {
++            _lbUnarchiveFailure(unarchiver, "no $class", nestOffset);
+             return nil;
+         }
+         NSUInteger uid2;
+         if (!_getUIDFromData((uint8_t *)(unarchiver->_bytes + doffset), &uid2))
+         {
++            _lbUnarchiveFailure(unarchiver, "$class is not a UID", nestOffset);
+             return nil;
+         }
+         uint64_t classOffset;
+         if (!__CFBinaryPlistGetOffsetForValueFromArray2((const uint8_t *)unarchiver->_bytes, unarchiver->_len, voffset, &unarchiver->_offsetData->trailer, uid2, &classOffset, unarchiver->_reservedDictionary))
+         {
++            _lbUnarchiveFailure(unarchiver, "class object", nestOffset);
+             return nil;
+         }
+         uint64_t voffset2;
+         if (!_getOffsetForNestedValueWrap(unarchiver, @"$classname", classOffset, &voffset2))
+         {
++            _lbUnarchiveFailure(unarchiver, "no $classname", classOffset);
+             return nil;
+         }
+ 
+@@ -706,10 +724,11 @@ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NS
+         {
+             #warning TODO Unimplemented $classhints https://code.google.com/p/apportable/issues/detail?id=153
+         }
+-        if (!_getOffsetForNestedValueWrap(unarchiver, @"$classes", classOffset, &unused))
+-        {
+-            return nil;
+-        }
++        // LogicBridge: a class record without "$classes" (the superclass chain, used only to find a substitute when the
++        // named class is missing) is not an error: archives written by other tools than NSKeyedArchiver carry only
++        // "$classname" (seen: WsPluginIdentity in Logic Pro 12's channel-strip patches), and the class is looked up by
++        // that name alone below. INFERRED from such archives loading on macOS; not verified by a black-box test.
++        (void)_getOffsetForNestedValueWrap(unarchiver, @"$classes", classOffset, &unused);
+         Class class = [unarchiver classForClassName:className];
+         if (class == nil)
+         {
+@@ -722,6 +741,7 @@ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NS
+         if (class == nil)
+         {
+             NSLog(@"Failed to decode an instance of class %@: class not found", className);
++            fprintf(stderr, "LB_UNARCHIVE class not found: %s\n", [[(id)className description] UTF8String]);
+             return nil;
+         }
+ #warning TODO implement classNameAllowed https://code.google.com/p/apportable/issues/detail?id=153
+@@ -770,7 +790,9 @@ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NS
+ 
+             NSCAssert(instance != nil, @"object was replaced as nil from awakeAfterUsingCoder:");
+ 
+-            id delegateRes = [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance];
++            // The delegate methods are optional (NSKeyedUnarchiverDelegate): only a delegate that implements it is asked.
++            id delegateRes = [unarchiver->_delegate respondsToSelector: @selector(unarchiver:didDecodeObject:)] ?
++                [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance] : nil;
+             if (delegateRes != nil)
+             {
+                 instance = delegateRes;
+@@ -781,6 +803,9 @@ static id _decodeObjectBinary(NSKeyedUnarchiver *unarchiver, NSUInteger uid1, NS
+             CFDictionarySetValue(unarchiver->_refObjMap, (const void *)uid1, instance);
+         }
+ 
++        // LogicBridge diagnostic: a class whose -initWithCoder: answered nil
++        if (instance == nil && getenv("LB_TRACE_UNARCHIVE") != NULL)
++            fprintf(stderr, "LB_UNARCHIVE -[%s initWithCoder:] answered nil\n", class_getName(class));
+         unarchiver->_offsetData->offset = pushOldOffset; // pop it back to handle multiple nested objects
+ 
+         CFDictionaryRemoveValue(unarchiver->_tmpRefObjMap, (const void *)uid1);
+@@ -939,7 +964,9 @@ static id _decodeObjectXML(NSKeyedUnarchiver *unarchiver, NSString *key)
+         //     }
+         // }
+ 
+-        id delegateRes = [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance];
++        // The delegate methods are optional (NSKeyedUnarchiverDelegate): only a delegate that implements it is asked.
++            id delegateRes = [unarchiver->_delegate respondsToSelector: @selector(unarchiver:didDecodeObject:)] ?
++                [unarchiver->_delegate unarchiver: unarchiver didDecodeObject: instance] : nil;
+         if (delegateRes != nil)
+         {
+             instance = delegateRes;
+@@ -1387,9 +1414,12 @@ static CFDictionaryValueCallBacks sNSCFDictionaryValueCallBacks = {
+ 
+ - (NSInteger)versionForClassName:(NSString *)className
+ {
+-#warning TODO implement versionForClassName: // TODO https://code.google.com/p/apportable/issues/detail?id=153 
+-    DEBUG_BREAK();
+-    return 0;
++    // A keyed archive records no class versions (NSCoder documentation), so the version is the one in effect for
++    // the class of that name, as this unarchiver maps names to classes; NSNotFound when there is no such class.
++    Class cls = className != nil ? [self classForClassName:className] : Nil;
++    if (cls == Nil && className != nil) cls = [NSKeyedUnarchiver classForClassName:className];
++    if (cls == Nil && className != nil) cls = NSClassFromString(className);
++    return cls != Nil ? [cls version] : NSNotFound;
+ }
+ 
+ - (void)decodeArrayOfObjCType:(const char *)type count:(NSUInteger)count at:(void *)array
+@@ -1992,6 +2022,16 @@ static CFDictionaryValueCallBacks sNSCFDictionaryValueCallBacks = {
+         }
+         if (error)
+         {
++            // LogicBridge diagnostic: what the element that could not be decoded is in the archive
++            if (getenv("LB_TRACE_UNARCHIVE") != NULL)
++            {
++                uint8_t refMarker = offset2 < _len ? ((const uint8_t *)_bytes)[offset2] : 0xff;
++                uint64_t target = 0; uint8_t targetMarker = 0xff;
++                if (__CFBinaryPlistGetOffsetForValueFromArray2((const uint8_t *)_bytes, _len, _offsetData->valueOffset, &_offsetData->trailer, uid1, &target, _reservedDictionary) && target < _len)
++                    targetMarker = ((const uint8_t *)_bytes)[target];
++                fprintf(stderr, "LB_UNARCHIVE key %s element %d of %d: reference marker 0x%02x uid %lu target marker 0x%02x\n", [[key description] UTF8String], i, elementCount,
++                        refMarker, (unsigned long)uid1, targetMarker);
++            }
+             errorIndex = i;
+             len = i;
+             break;
+@@ -2158,7 +2198,8 @@ static CFDictionaryValueCallBacks sNSCFDictionaryValueCallBacks = {
+ 
+ - (void)replaceObject:(id)obj withObject:(id)replacement
+ {
+-    [_delegate unarchiver: self willReplaceObject: obj withObject: replacement];
++    if ([_delegate respondsToSelector:@selector(unarchiver:willReplaceObject:withObject:)])
++        [_delegate unarchiver: self willReplaceObject: obj withObject: replacement];
+     if (obj != replacement)
+     {
+         void *uid = CFDictionaryGetValue(_objRefMap, obj);
+diff --git a/src/NSNotificationCenter.m b/src/NSNotificationCenter.m
+index b4bd32c..fd59402 100644
+--- a/src/NSNotificationCenter.m
++++ b/src/NSNotificationCenter.m
+@@ -258,8 +258,15 @@ static BOOL _NSNotificationDeliveryRunsAfterRemoval(void)
+         // addObserverForName was used
+         return notifObserver == observer || [notifObserver matchesObserver:observer];
+     }];
+-    [[_observers objectsAtIndexes:indicies] makeObjectsPerformSelector:@selector(markRemoved)];
++    // LogicBridge: the removed observers (and the blocks they hold, with everything those capture) are released after
++    // the center's lock is given up, never inside it: releasing a block can run arbitrary deinitialisers (a Combine
++    // subscription cancelling itself), which may call back into the center.
++    NSArray *removed = [[_observers objectsAtIndexes:indicies] retain];
++    [removed makeObjectsPerformSelector:@selector(markRemoved)];
+     [_observers removeObjectsAtIndexes:indicies];
++    pthread_mutex_unlock(&_observersLock);
++    [removed release];
++    return;
+ #else
+     for (NSUInteger idx = [_observers count]; idx > 0; idx--)
+     {
+@@ -286,8 +293,15 @@ static BOOL _NSNotificationDeliveryRunsAfterRemoval(void)
+         }
+         return [notifObserver matchesObserver:observer] && matchesObject && [notifObserver.name isEqualToString:aName];
+     }];
+-    [[_observers objectsAtIndexes:indicies] makeObjectsPerformSelector:@selector(markRemoved)];
++    // LogicBridge: the removed observers (and the blocks they hold, with everything those capture) are released after
++    // the center's lock is given up, never inside it: releasing a block can run arbitrary deinitialisers (a Combine
++    // subscription cancelling itself), which may call back into the center.
++    NSArray *removed = [[_observers objectsAtIndexes:indicies] retain];
++    [removed makeObjectsPerformSelector:@selector(markRemoved)];
+     [_observers removeObjectsAtIndexes:indicies];
++    pthread_mutex_unlock(&_observersLock);
++    [removed release];
++    return;
+ #else
+     for (NSUInteger idx = [_observers count]; idx > 0; idx--)
+     {
+diff --git a/src/NSPredicateLexer.lm b/src/NSPredicateLexer.lm
+index 8a0f35f..a6633da 100644
+--- a/src/NSPredicateLexer.lm
++++ b/src/NSPredicateLexer.lm
+@@ -90,6 +90,7 @@ FALSE              |
+ NO                 { return FALSE_TOK; }
+ SELF               { return SELF; }
+ 
++SUBQUERY           { return SUBQUERY; }
+ FIRST              { return FIRST; }
+ LAST               { return LAST; }
+ SIZE               { return SIZE; }
+diff --git a/src/NSPredicateParser.ym b/src/NSPredicateParser.ym
+index 3ca7aa1..9c8174e 100644
+--- a/src/NSPredicateParser.ym
++++ b/src/NSPredicateParser.ym
+@@ -180,6 +180,8 @@
+ 
+ %token <string> IDENTIFIER
+ 
++%token SUBQUERY
++
+ %%
+ 
+ Start:
+@@ -237,6 +239,9 @@ Expression:
+ | KeypathExpression                       { $$ = $1; }
+ | ValueExpression                         { $$ = $1; }
+ | LPAREN Expression RPAREN                { $$ = $2; }
++| SUBQUERY LPAREN Expression COMMA Variable COMMA Predicate RPAREN
++                                          { /* LogicBridge: SUBQUERY(collection, $variable, predicate), as on macOS */
++                                            $$ = [[[NSSubqueryExpression alloc] initWithExpression:$3 usingIteratorVariable:$5 predicate:$7] autorelease]; }
+ 
+ BinaryExpression:
+   Expression POWER Expression      { $$ = binaryFunc(raise_toPower_, $1, $3); }
+@@ -298,6 +303,27 @@ static NSExpression *concatKeypathExpressions(NSExpression *lhs, NSExpression *r
+     {
+         keyPath = [rhs keyPath];
+     }
++    else if (![lhs isKindOfClass:[NSKeyPathExpression class]] && [rhs isKindOfClass:[NSKeyPathExpression class]])
++    {
++        // LogicBridge: a key path applied to another kind of expression ("$pack.identifier", "FUNCTION(...).name",
++        // "{...}.name") is a key path expression whose operand is that expression, as on macOS; asking the variable
++        // or function for its own key path raised "NSVariableExpression keyPath requires a subclass implementation"
++        // (Logic's sound library filter, MAUCPackageFilterProvider).
++        NSExpression *path = [NSExpression _newKeyPathExpressionForString:[rhs keyPath]];
++        NSExpression *result = [[[NSKeyPathExpression alloc] initWithOperand:lhs andKeyPath:path] autorelease];
++        [path release];
++        return result;
++    }
++    else if ([lhs isKindOfClass:[NSKeyPathExpression class]] && ![[lhs operand] isKindOfClass:[NSSelfExpression class]] &&
++             [rhs isKindOfClass:[NSKeyPathExpression class]])
++    {
++        // "$pack.a.b": the operand stays, the key paths are joined.
++        NSString *joined = [NSString stringWithFormat:@"%@.%@", [[(NSKeyPathExpression *)lhs pathExpression] keyPath], [rhs keyPath]];
++        NSExpression *path = [NSExpression _newKeyPathExpressionForString:joined];
++        NSExpression *result = [[[NSKeyPathExpression alloc] initWithOperand:[lhs operand] andKeyPath:path] autorelease];
++        [path release];
++        return result;
++    }
+     else
+     {
+         keyPath = [NSString stringWithFormat:@"%@.%@", [lhs keyPath], [rhs keyPath]];
+@@ -334,8 +360,14 @@ void predicate_error(yyscan_t scanner, argBlock args, NSPredicate **predicate, c
+     _parsePredicateError(error);
+ }
+ 
++// LogicBridge: the format being parsed, for the error message (macOS names it: 'Unable to parse the format string
++// "..."').
++static __thread NSString *currentPredicateFormat;
++
+ void _parsePredicateError(const char *error)
+ {
++    if (currentPredicateFormat != nil)
++        [NSException raise:NSInvalidArgumentException format:@"Unable to parse the format string \"%@\" (%s)", currentPredicateFormat, error];
+     [NSException raise:NSInvalidArgumentException format:@"Error parsing predicate format: %s", error];
+ }
+ 
+@@ -372,9 +404,14 @@ static NSPredicate *parsePredicate(NSString *format, argBlock args)
+     _predicate_lexer_create(formatBytes, &lexer, &state);
+ 
+     NSPredicate *predicate = nil;
+-    predicate_parse(lexer, args, &predicate);
+-
+-    _predicate_lexer_destroy(lexer, state);
++    NSString *previousFormat = currentPredicateFormat;
++    currentPredicateFormat = format;
++    @try {
++        predicate_parse(lexer, args, &predicate);
++    } @finally {
++        currentPredicateFormat = previousFormat;
++        _predicate_lexer_destroy(lexer, state);
++    }
+ 
+     return predicate;
+ }
+@@ -412,6 +449,13 @@ static NSExpression *coerceObjectToExpression(argBlock args, NSString *formatTyp
+     if ([formatType isEqualToString:@"@"] ||
+         [formatType isEqualToString:@"d"] ||
+         [formatType isEqualToString:@"f"] ||
++        [formatType isEqualToString:@"i"] ||
++        [formatType isEqualToString:@"u"] ||
++        [formatType isEqualToString:@"ld"] ||
++        [formatType isEqualToString:@"li"] ||
++        [formatType isEqualToString:@"lld"] ||
++        [formatType isEqualToString:@"lli"] ||
++        [formatType isEqualToString:@"llu"] ||
+         [formatType isEqualToString:@"lu"])
+     {
+         return [[[NSConstantValueExpression alloc] initWithObject:object] autorelease];
+@@ -465,6 +509,34 @@ NSPredicate *_parsePredicateVarArgs(NSString *format, va_list originalArgs)
+         {
+             object = [NSNumber numberWithDouble:va_arg(args.va_list, double)];
+         }
++        else if ([formatType isEqualToString:@"i"])
++        {
++            object = [NSNumber numberWithInt:va_arg(args.va_list, int)];
++        }
++        else if ([formatType isEqualToString:@"u"])
++        {
++            object = [NSNumber numberWithUnsignedInt:va_arg(args.va_list, unsigned int)];
++        }
++        else if ([formatType isEqualToString:@"ld"])
++        {
++            object = [NSNumber numberWithLong:va_arg(args.va_list, long)];
++        }
++        else if ([formatType isEqualToString:@"li"])
++        {
++            object = [NSNumber numberWithLong:va_arg(args.va_list, long)];
++        }
++        else if ([formatType isEqualToString:@"lld"])
++        {
++            object = [NSNumber numberWithLongLong:va_arg(args.va_list, long long)];
++        }
++        else if ([formatType isEqualToString:@"lli"])
++        {
++            object = [NSNumber numberWithLongLong:va_arg(args.va_list, long long)];
++        }
++        else if ([formatType isEqualToString:@"llu"])
++        {
++            object = [NSNumber numberWithUnsignedLongLong:va_arg(args.va_list, unsigned long long)];
++        }
+         else if ([formatType isEqualToString:@"lu"])
+         {
+             object = [NSNumber numberWithUnsignedLong:va_arg(args.va_list, unsigned long)];
+@@ -518,6 +590,34 @@ static id nextVarArgument(void *context, NSString *formatType)
+     {
+         object = [NSNumber numberWithDouble:va_arg(args->va_list, double)];
+     }
++    else if ([formatType isEqualToString:@"i"])
++    {
++        object = [NSNumber numberWithInt:va_arg(args->va_list, int)];
++    }
++    else if ([formatType isEqualToString:@"u"])
++    {
++        object = [NSNumber numberWithUnsignedInt:va_arg(args->va_list, unsigned int)];
++    }
++    else if ([formatType isEqualToString:@"ld"])
++    {
++        object = [NSNumber numberWithLong:va_arg(args->va_list, long)];
++    }
++    else if ([formatType isEqualToString:@"li"])
++    {
++        object = [NSNumber numberWithLong:va_arg(args->va_list, long)];
++    }
++    else if ([formatType isEqualToString:@"lld"])
++    {
++        object = [NSNumber numberWithLongLong:va_arg(args->va_list, long long)];
++    }
++    else if ([formatType isEqualToString:@"lli"])
++    {
++        object = [NSNumber numberWithLongLong:va_arg(args->va_list, long long)];
++    }
++    else if ([formatType isEqualToString:@"llu"])
++    {
++        object = [NSNumber numberWithUnsignedLongLong:va_arg(args->va_list, unsigned long long)];
++    }
+     else if ([formatType isEqualToString:@"lu"])
+     {
+         object = [NSNumber numberWithUnsignedLong:va_arg(args->va_list, unsigned long)];
+diff --git a/src/NSRegularExpression.m b/src/NSRegularExpression.m
+index db5aeee..ed746f3 100644
+--- a/src/NSRegularExpression.m
++++ b/src/NSRegularExpression.m
+@@ -206,6 +206,23 @@
+     return count;
+ }
+ 
++// LogicBridge: the number of a named capture group ((?<name>...)), or NSNotFound; used by
++// -[NSTextCheckingResult rangeWithName:].
++- (NSUInteger)_groupNumberForName:(NSString *)name
++{
++    URegularExpression *regexp = (URegularExpression *)_internal;
++    NSUInteger length = [name length];
++    if (regexp == NULL || length == 0 || length > 256)
++    {
++        return NSNotFound;
++    }
++    UChar buffer[256];
++    [name getCharacters:(unichar *)buffer range:NSMakeRange(0, length)];
++    UErrorCode status = 0;
++    int32_t number = uregex_groupNumberFromName(regexp, buffer, (int32_t)length, &status);
++    return U_SUCCESS(status) && number >= 0 ? (NSUInteger)number : NSNotFound;
++}
++
+ @end
+ 
+ @implementation NSRegularExpression (NSMatching)
+diff --git a/src/NSSet.m b/src/NSSet.m
+index 821ba43..1093819 100644
+--- a/src/NSSet.m
++++ b/src/NSSet.m
+@@ -236,6 +236,11 @@ OBJC_PROTOCOL_IMPL_POP
+ 
+ - (id)valueForKey:(id)key
+ {
++    // LogicBridge: "@count" and other "@" keys are looked up on the set itself, as for NSArray.
++    if ([key isKindOfClass:[NSString class]] && [key hasPrefix:@"@"])
++    {
++        return [super valueForKey:[key substringFromIndex:1]];
++    }
+     NSMutableSet *resultSet = [NSMutableSet set];
+     NSEnumerator *enumerator = [self objectEnumerator];
+     id anObj = nil;
+diff --git a/src/NSString.m b/src/NSString.m
+index dbb11f9..90dc32a 100644
+--- a/src/NSString.m
++++ b/src/NSString.m
+@@ -6,7 +6,7 @@
+ //
+ 
+ #import <Foundation/NSString.h>
+-#include "CFOnce.h"
++#import "LBStringBuild.h"
+ 
+ #import <Foundation/NSArray.h>
+ #import <Foundation/NSCache.h>
+@@ -35,8 +35,6 @@
+ #if !DARLING_NO_LIBDISPATCH
+ #import <dispatch/dispatch.h>
+ #endif
+-#import <unicode/uchar.h>
+-#import <unicode/ucsdet.h>
+ 
+ NSString* const NSStringEncodingDetectionAllowLossyKey = @"NSStringEncodingDetectionAllowLossyKey";
+ NSString* const NSStringEncodingDetectionDisallowedEncodingsKey = @"NSStringEncodingDetectionDisallowedEncodingsKey";
+@@ -2121,10 +2119,10 @@ static BOOL _NSScanStringValue(NSString *self, NSNumericValueType type, NSNumeri
+     SInt32 numChars = 0;
+     SInt32 capacity = STACK_BUFFER_SIZE;
+     unichar ch;
+-    if (invertedWhitespaceSet == nil)
+-    {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
+         invertedWhitespaceSet = [[[NSCharacterSet whitespaceCharacterSet] invertedSet] retain];
+-    }
++    });
+ 
+     NSRange found = [self rangeOfCharacterFromSet:invertedWhitespaceSet];
+     if (found.location == NSNotFound)
+@@ -2133,9 +2131,9 @@ static BOOL _NSScanStringValue(NSString *self, NSNumericValueType type, NSNumeri
+         return NO;
+     }
+     NSUInteger index = found.location;
+-
+-    ch = [self characterAtIndex:index];
+-    while ((ch < 127 && __NSNumberSet[ch >> 3] & (1 << (ch & 7))))
++    const NSUInteger length = [self length];
++    while (index < length && (ch = [self characterAtIndex:index]) < 127 &&
++           (__NSNumberSet[ch >> 3] & (1 << (ch & 7))))
+     {
+         if (numChars >= capacity - 1)
+         {
+@@ -2152,7 +2150,6 @@ static BOOL _NSScanStringValue(NSString *self, NSNumericValueType type, NSNumeri
+         }
+         charPtr[numChars++] = (char)ch;
+         index++;
+-        ch = [self characterAtIndex:index];
+     }
+     charPtr[numChars++] = 0;
+     if (type == NSNumericLongValue)
+diff --git a/src/NSSubqueryExpression.m b/src/NSSubqueryExpression.m
+index 8fc2e5b..4181696 100644
+--- a/src/NSSubqueryExpression.m
++++ b/src/NSSubqueryExpression.m
+@@ -248,6 +248,12 @@ static NSString * const NSVariableKey = @"NSVariable";
+     }
+ 
+     NSString *variable = [self variable];
++    // LogicBridge: a predicate evaluated without substitution variables has no context; the iterator variable still
++    // needs somewhere to be bound ("Cannot evaluate unbound variable" for every SUBQUERY otherwise).
++    if (context == nil)
++    {
++        context = [NSMutableDictionary dictionary];
++    }
+     id originalContextBinding = [context valueForKey:variable];
+     NSMutableArray *selectedValues = [NSMutableArray array];
+ 
+diff --git a/src/NSTextCheckingResult.m b/src/NSTextCheckingResult.m
+index db83b4d..be4d624 100644
+--- a/src/NSTextCheckingResult.m
++++ b/src/NSTextCheckingResult.m
+@@ -28,6 +28,8 @@ NSString * const NSTextCheckingPhoneKey = @"Phone";
+ NSString * const NSTextCheckingAirlineKey = @"Airline";
+ NSString * const NSTextCheckingFlightKey = @"Flight";
+ 
++#import <objc/message.h>
++
+ @implementation NSTextCheckingResult
+ 
+ + (BOOL)supportsSecureCoding
+@@ -126,6 +128,23 @@ NSString * const NSTextCheckingFlightKey = @"Flight";
+     return [self retain];
+ }
+ 
++// LogicBridge: the range of a named capture group of a regular expression match (macOS 10.13);
++// {NSNotFound, 0} when there is no group of that name.
++- (NSRange)rangeWithName:(NSString *)name
++{
++    NSRegularExpression *expression = [self regularExpression];
++    NSUInteger number = NSNotFound;
++    if ([expression respondsToSelector:@selector(_groupNumberForName:)])
++    {
++        number = ((NSUInteger (*)(id, SEL, NSString *))objc_msgSend)(expression, @selector(_groupNumberForName:), name);
++    }
++    if (number == NSNotFound || number >= [self numberOfRanges])
++    {
++        return NSMakeRange(NSNotFound, 0);
++    }
++    return [self rangeAtIndex:number];
++}
++
+ 
+ @end
+ 
+diff --git a/src/NSXMLParser.m b/src/NSXMLParser.m
+index 3e0b468..0addcd0 100644
+--- a/src/NSXMLParser.m
++++ b/src/NSXMLParser.m
+@@ -23,6 +23,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+ #import <Foundation/NSMutableDictionary.h>
+ #import <Foundation/NSRaise.h>
+ #import <Foundation/NSXMLParser.h>
++#import <objc/runtime.h>
+ #import <Foundation/NSError.h>
+ #import <string.h>
+ 
+@@ -181,19 +182,62 @@ enum {
+     [_elementNameStack addObject: sTag];
+ }
+ 
++// LogicBridge: namespace processing as Apple's parser does it. With shouldProcessNamespaces the delegate gets the
++// local name, the namespace URI ("" for none) and the qualified name, and the xmlns declarations are reported as
++// prefix mappings (shouldReportNamespacePrefixes) instead of attributes; without it the full name and nil, nil.
++// The declarations in scope are kept beside the parser (an associated stack) so the class layout stays as it is.
++static char kLBNamespaceScopes;
++
++- (NSMutableArray *) _lbNamespaceScopes {
++    NSMutableArray *scopes = objc_getAssociatedObject(self, &kLBNamespaceScopes);
++    if (scopes == nil) {
++        scopes = [NSMutableArray array];
++        objc_setAssociatedObject(self, &kLBNamespaceScopes, scopes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    return scopes;
++}
++
++- (NSString *) _lbURIForPrefix: (NSString *) prefix {
++    for (NSDictionary *scope in [[self _lbNamespaceScopes] reverseObjectEnumerator]) {
++        NSString *uri = [scope objectForKey: prefix];
++        if (uri != nil) return uri;
++    }
++    return nil;
++}
++
++static void LBSplitQName(NSString *name, NSString **prefix, NSString **local) {
++    NSRange colon = [name rangeOfString: @":"];
++    if (colon.location == NSNotFound) { *prefix = @""; *local = name; }
++    else { *prefix = [name substringToIndex: colon.location]; *local = [name substringFromIndex: colon.location + 1]; }
++}
++
+ - (void) didStartElement {
+     if (_parserError != nil) return;
+     NSString *elementName = [_elementNameStack lastObject];
+-
+-    if ([_delegate respondsToSelector: @selector
+-                   (parser:
+-                           didStartElement:namespaceURI:qualifiedName:attributes
+-                                          :)])
+-        [_delegate parser: self
+-                didStartElement: elementName
+-                   namespaceURI: nil
+-                  qualifiedName: nil
+-                     attributes: _currentAttributes];
++    NSMutableDictionary *declared = [NSMutableDictionary dictionary];
++    NSMutableDictionary *attributes = [NSMutableDictionary dictionary];
++    for (NSString *key in _currentAttributes) {
++        NSString *value = [_currentAttributes objectForKey: key];
++        if ([key isEqualToString: @"xmlns"]) [declared setObject: value forKey: @""];
++        else if ([key hasPrefix: @"xmlns:"]) [declared setObject: value forKey: [key substringFromIndex: 6]];
++        else [attributes setObject: value forKey: key];
++    }
++    [[self _lbNamespaceScopes] addObject: declared];
++
++    if (_shouldProcessNamespaces) {
++        if (_shouldReportNamespacePrefixes && [_delegate respondsToSelector: @selector(parser:didStartMappingPrefix:toURI:)])
++            for (NSString *prefix in declared)
++                [_delegate parser: self didStartMappingPrefix: prefix toURI: [declared objectForKey: prefix]];
++        NSString *prefix, *local;
++        LBSplitQName(elementName, &prefix, &local);
++        NSString *uri = [self _lbURIForPrefix: prefix] ?: @"";
++        if ([_delegate respondsToSelector: @selector(parser:didStartElement:namespaceURI:qualifiedName:attributes:)])
++            [_delegate parser: self didStartElement: local namespaceURI: uri qualifiedName: elementName attributes: attributes];
++    } else {
++        if ([_delegate respondsToSelector: @selector(parser:didStartElement:namespaceURI:qualifiedName:attributes:)])
++            [_delegate parser: self didStartElement: elementName namespaceURI: nil qualifiedName: nil
++                   attributes: _currentAttributes ?: [NSDictionary dictionary]];
++    }
+ 
+     [_currentAttributes release];
+     _currentAttributes = nil;
+@@ -202,11 +246,21 @@ enum {
+ - (void) didEndElement {
+     if (_parserError != nil) return;
+     NSString *elementName = [_elementNameStack lastObject];
+-    if ([_delegate respondsToSelector:@selector(parser:didEndElement:namespaceURI:qualifiedName:)])
+-        [_delegate parser: self
+-            didEndElement: elementName
+-             namespaceURI: nil
+-            qualifiedName: nil];
++    NSMutableArray *scopes = [self _lbNamespaceScopes];
++    if (_shouldProcessNamespaces) {
++        NSString *prefix, *local;
++        LBSplitQName(elementName, &prefix, &local);
++        NSString *uri = [self _lbURIForPrefix: prefix] ?: @"";
++        if ([_delegate respondsToSelector: @selector(parser:didEndElement:namespaceURI:qualifiedName:)])
++            [_delegate parser: self didEndElement: local namespaceURI: uri qualifiedName: elementName];
++        NSDictionary *declared = [scopes lastObject];
++        if (_shouldReportNamespacePrefixes && [_delegate respondsToSelector: @selector(parser:didEndMappingPrefix:)])
++            for (NSString *declaredPrefix in declared)
++                [_delegate parser: self didEndMappingPrefix: declaredPrefix];
++    } else if ([_delegate respondsToSelector: @selector(parser:didEndElement:namespaceURI:qualifiedName:)]) {
++        [_delegate parser: self didEndElement: elementName namespaceURI: nil qualifiedName: nil];
++    }
++    if ([scopes count]) [scopes removeLastObject];
+     [_elementNameStack removeLastObject];
+ }
+ 
+@@ -343,11 +397,11 @@ static inline BOOL codeIsNameContinue(uint8_t code) {
+         case STATE_CharRef:
+             if (code == 'x') {
+                 _state = STATE_CharRef_hex;
+-                rangeAction = advanceLocationToCurrent;
++                rangeAction = advanceLocationToNext; // LogicBridge: the "x" is no digit
+             } else if (code >= '0' && code <= '9') {
+                 _charRef = code - '0';
+                 _state = STATE_CharRef_decimal;
+-                rangeAction = advanceLocationToCurrent;
++                rangeAction = advanceLocationToNext; // LogicBridge: the first digit counts once
+             } else {
+                 [self unexpectedIn: @"CharRef"];
+                 return NO;
+diff --git a/src/_NSFileErrors.m b/src/_NSFileErrors.m
+index 82a7d26..6824ef1 100644
+--- a/src/_NSFileErrors.m
++++ b/src/_NSFileErrors.m
+@@ -94,6 +94,12 @@ static NSString *_NSFileResolvedPath(NSString *path)
+ 
+ NSError *_NSFileDirectoryListingError(int err, NSString *path, NSURL *url)
+ {
++    // LogicBridge: a nil path names nothing. Foundation on macOS reports NSFileReadInvalidFileNameError for it; the
++    // branches below would put the nil path into the error's user info, which raises instead of reporting.
++    if (path == nil)
++    {
++        return [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadInvalidFileNameError userInfo:nil];
++    }
+     BOOL permission = err == EACCES || err == EPERM;
+     NSDictionary *folder = [NSDictionary dictionaryWithObjects:(id[]){ [NSArray arrayWithObjects:(id[]){ @"Folder" } count:1] } forKeys:(id[]){ @"NSUserStringVariant" } count:1];
+     if (permission)
+diff --git a/src/lb_foundation_extra.m b/src/lb_foundation_extra.m
+new file mode 100644
+index 0000000..9c9b063
+--- /dev/null
++++ b/src/lb_foundation_extra.m
+@@ -0,0 +1,178 @@
++// LogicBridge: Foundation API Logic uses that darling-foundation lacks; linked into Foundation.framework.
++#import <Foundation/Foundation.h>
++
++#ifndef NSURLRelationshipContains
++typedef NS_ENUM(NSInteger, NSURLRelationship) { NSURLRelationshipContains, NSURLRelationshipSame, NSURLRelationshipOther };
++#endif
++
++@implementation NSFileManager (LBRelationship)
++// macOS 10.10: is `url` the directory itself, inside it, or elsewhere? (Path comparison after resolving symlinks.)
++- (BOOL)getRelationship:(NSURLRelationship *)outRelationship ofDirectoryAtURL:(NSURL *)directoryURL
++            toItemAtURL:(NSURL *)otherURL error:(NSError **)error
++{
++    if (outRelationship == NULL || directoryURL == nil || otherURL == nil) {
++        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError userInfo:nil];
++        return NO;
++    }
++    NSString *dir = [[[directoryURL URLByResolvingSymlinksInPath] path] stringByStandardizingPath];
++    NSString *item = [[[otherURL URLByResolvingSymlinksInPath] path] stringByStandardizingPath];
++    if ([item isEqualToString:dir]) *outRelationship = NSURLRelationshipSame;
++    else if ([item hasPrefix:[dir hasSuffix:@"/"] ? dir : [dir stringByAppendingString:@"/"]]) *outRelationship = NSURLRelationshipContains;
++    else *outRelationship = NSURLRelationshipOther;
++    return YES;
++}
++
++- (BOOL)getRelationship:(NSURLRelationship *)outRelationship ofDirectory:(NSSearchPathDirectory)directory
++               inDomain:(NSSearchPathDomainMask)domainMask toItemAtURL:(NSURL *)url error:(NSError **)error
++{
++    NSArray *dirs = [self URLsForDirectory:directory inDomains:domainMask ? domainMask : NSUserDomainMask];
++    if ([dirs count] == 0) {
++        if (outRelationship) *outRelationship = NSURLRelationshipOther;
++        return YES;
++    }
++    for (NSURL *d in dirs) {
++        NSURLRelationship r = NSURLRelationshipOther;
++        if ([self getRelationship:&r ofDirectoryAtURL:d toItemAtURL:url error:error] && r != NSURLRelationshipOther) {
++            if (outRelationship) *outRelationship = r;
++            return YES;
++        }
++    }
++    if (outRelationship) *outRelationship = NSURLRelationshipOther;
++    return YES;
++}
++@end
++
++// ---- NSMeasurementFormatter formatting (LogicBridge) ----
++// darling-foundation has the class and its properties but no formatting. This formats the number with the formatter's
++// NSNumberFormatter (default: decimal style, at most two fraction digits) followed by the unit's symbol.
++// Not done (macOS does): conversion to the locale's preferred unit (the provided unit is always used, as with
++// NSMeasurementFormatterUnitOptionsProvidedUnit) and spelled-out unit names for the long style (the symbol is used).
++@interface NSMeasurementFormatter (LBFormatting)
++@end
++@implementation NSMeasurementFormatter (LBFormatting)
++- (NSString *)stringFromUnit:(NSUnit *)unit { return unit != nil ? [unit symbol] : @""; }
++- (NSString *)stringFromMeasurement:(NSMeasurement *)measurement
++{
++    if (measurement == nil) return @"";
++    NSNumberFormatter *numbers = [self numberFormatter];
++    NSString *number = nil;
++    if (numbers != nil) number = [numbers stringFromNumber:[NSNumber numberWithDouble:[measurement doubleValue]]];
++    if (number == nil) {
++        NSNumberFormatter *plain = [[[NSNumberFormatter alloc] init] autorelease];
++        [plain setNumberStyle:NSNumberFormatterDecimalStyle];
++        [plain setMaximumFractionDigits:2];
++        if ([self locale] != nil) [plain setLocale:[self locale]];
++        number = [plain stringFromNumber:[NSNumber numberWithDouble:[measurement doubleValue]]] ?: [NSString stringWithFormat:@"%g", [measurement doubleValue]];
++    }
++    NSString *symbol = [[measurement unit] symbol] ?: @"";
++    if ([symbol length] == 0) return number;
++    BOOL attached = [self unitStyle] == NSFormattingUnitStyleShort || [symbol isEqualToString:@"%"] || [symbol hasPrefix:@"°"];
++    return [NSString stringWithFormat:(attached ? @"%@%@" : @"%@ %@"), number, symbol];
++}
++- (NSString *)stringForObjectValue:(id)obj
++{
++    return [obj isKindOfClass:[NSMeasurement class]] ? [self stringFromMeasurement:obj] : nil;
++}
++@end
++
++// LogicBridge diagnostic (LB_ZOMBIE=1): objects are not freed when deallocated; they become zombies of a class named
++// after the original one, and any later retain, release, autorelease or other message to them is logged with the
++// original class and the caller, then traps. Finds over-released objects. Memory is never given back in this mode.
++#import <objc/runtime.h>
++#import <objc/message.h>
++#include <dlfcn.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++extern void *objc_destructInstance(id obj);
++static void LBZombieReport(id self, SEL _cmd, void *caller) {
++    const char *name = class_getName(object_getClass(self)) + strlen("LBZombie_");
++    Dl_info info;
++    const char *image = "?"; unsigned long offset = 0;
++    if (dladdr(caller, &info) && info.dli_fname) {
++        const char *slash = strrchr(info.dli_fname, '/'), *back = strrchr(info.dli_fname, '\\');
++        image = back > slash ? back + 1 : slash ? slash + 1 : info.dli_fname;
++        offset = (unsigned long)((char *)caller - (char *)info.dli_fbase);
++    }
++    fprintf(stderr, "LB_ZOMBIE -[%s %s] sent to deallocated instance %p, from %s+0x%lx\n", name, sel_getName(_cmd), self, image, offset);
++    void *frames[3] = { __builtin_return_address(1), __builtin_return_address(2), __builtin_return_address(3) };
++    for (int i = 0; i < 3; i++)
++        if (dladdr(frames[i], &info) && info.dli_fname) {
++            const char *slash = strrchr(info.dli_fname, '/'), *back = strrchr(info.dli_fname, '\\');
++            fprintf(stderr, "LB_ZOMBIE   %s+0x%lx %s\n", back > slash ? back + 1 : slash ? slash + 1 : info.dli_fname,
++                    (unsigned long)((char *)frames[i] - (char *)info.dli_fbase), info.dli_sname ?: "");
++        }
++    Class zc = object_getClass(self);
++    size_t count = 12;
++    void **slots = (void **)self + 1;
++    fprintf(stderr, "LB_ZOMBIE deallocated by:\n");
++    for (size_t i = 0; i < count; i++) {
++        if (slots[i] == NULL) continue;
++        if (dladdr(slots[i], &info) && info.dli_fname) {
++            const char *slash = strrchr(info.dli_fname, '/'), *back = strrchr(info.dli_fname, 92);
++            fprintf(stderr, "LB_ZOMBIE   dealloc %s+0x%lx %s\n", back > slash ? back + 1 : slash ? slash + 1 : info.dli_fname,
++                    (unsigned long)((char *)slots[i] - (char *)info.dli_fbase), info.dli_sname ?: "");
++        } else break;
++    }
++    (void)zc;
++    fflush(stderr);
++    __builtin_trap();
++}
++static void LBZombieInitialize(id self, SEL _cmd) { }
++static id LBZombieRetain(id self, SEL _cmd) { LBZombieReport(self, _cmd, __builtin_return_address(0)); return self; }
++static void LBZombieRelease(id self, SEL _cmd) { LBZombieReport(self, _cmd, __builtin_return_address(0)); }
++static id LBZombieForward(id self, SEL _cmd, SEL sel) { LBZombieReport(self, sel, __builtin_return_address(0)); return nil; }
++static Class LBZombieClassFor(Class original) {
++    char name[512];
++    snprintf(name, sizeof name, "LBZombie_%s", class_getName(original));
++    Class zombie = objc_getClass(name);
++    if (zombie != Nil) return zombie;
++    zombie = objc_allocateClassPair(Nil, name, 0);
++    if (zombie == Nil) return objc_getClass(name);
++    class_addMethod(zombie, @selector(retain), (IMP)LBZombieRetain, "@@:");
++    class_addMethod(zombie, @selector(release), (IMP)LBZombieRelease, "v@:");
++    class_addMethod(zombie, @selector(autorelease), (IMP)LBZombieRetain, "@@:");
++    class_addMethod(zombie, @selector(forwardingTargetForSelector:), (IMP)LBZombieForward, "@@::");
++    class_addMethod(object_getClass(zombie), @selector(initialize), (IMP)LBZombieInitialize, "v@:");
++    objc_registerClassPair(zombie);
++    return zombie;
++}
++static void LBZombieDealloc(id self, SEL _cmd) {
++    Class original = object_getClass(self);
++    size_t size = class_getInstanceSize(original);
++    objc_destructInstance(self);
++    object_setClass(self, LBZombieClassFor(original));
++    // The frames that led to the deallocation are kept in the zombie's own bytes (after isa), as many as fit.
++    void **slots = (void **)self + 1;
++    size_t count = size > 8 ? (size - 8) / 8 : 0;
++    if (count > 12) count = 12;
++    void **frame = (void **)__builtin_frame_address(0);
++    for (size_t i = 0; i < count; i++) {
++        if (frame == NULL || ((uintptr_t)frame & 7) != 0) { slots[i] = NULL; continue; }
++        slots[i] = frame[1];
++        void **next = (void **)frame[0];
++        frame = next > frame ? next : NULL;
++    }
++}
++__attribute__((constructor)) static void LBInstallZombies(void) {
++    if (getenv("LB_ZOMBIE") == NULL) return;
++    Method dealloc = class_getInstanceMethod([NSObject class], @selector(dealloc));
++    if (dealloc != NULL) {
++        method_setImplementation(dealloc, (IMP)LBZombieDealloc);
++        fprintf(stderr, "LB_ZOMBIE enabled: deallocated objects are kept as zombies\n");
++    }
++}
++
++// LogicBridge diagnostic (LB_TRACE_SQLITE=1): SQLite's own error log (every failing statement, open or I/O call with
++// its message), registered before SQLite initializes.
++static void LBSQLiteLog(void *unused, int code, const char *message) {
++    fprintf(stderr, "LB_SQLITE %d: %s\n", code, message ? message : "");
++    fflush(stderr);
++}
++__attribute__((constructor)) static void LBInstallSQLiteLog(void) {
++    if (getenv("LB_TRACE_SQLITE") == NULL) return;
++    void *library = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
++    int (*config)(int, ...) = library ? (int (*)(int, ...))dlsym(library, "sqlite3_config") : NULL;
++    int result = config ? config(16 /* SQLITE_CONFIG_LOG */, LBSQLiteLog, NULL) : -1;
++    fprintf(stderr, "LB_SQLITE log %s (%d)\n", result == 0 ? "enabled" : "not available", result);
++}
+diff --git a/src/lb_oslog_compat.h b/src/lb_oslog_compat.h
+new file mode 100644
+index 0000000..6be3ad7
+--- /dev/null
++++ b/src/lb_oslog_compat.h
+@@ -0,0 +1,19 @@
++/* LogicBridge: the os_log C macros (os_log, os_log_info/debug/error/fault, os_log_with_type) for building
++ * darling-foundation against the project SDK, whose <os/log.h> only declares what the Swift os module needs.
++ * Same expansion as Apple's header: format the arguments with the compiler builtin, hand them to _os_log_impl. */
++#include <os/log.h>
++#ifndef os_log_with_type
++extern void *__dso_handle;
++#define os_log_with_type(log, type, format, ...) __extension__({ \
++    os_log_t _lb_log = (log); os_log_type_t _lb_type = (type); \
++    if (os_log_type_enabled(_lb_log, _lb_type)) { \
++        __attribute__((uninitialized, aligned(16))) uint8_t _lb_buf[__builtin_os_log_format_buffer_size(format, ##__VA_ARGS__)]; \
++        _os_log_impl(&__dso_handle, _lb_log, _lb_type, format, (uint8_t *) __builtin_os_log_format(_lb_buf, format, ##__VA_ARGS__), \
++                     (uint32_t) sizeof(_lb_buf)); \
++    } })
++#define os_log(log, format, ...)       os_log_with_type(log, OS_LOG_TYPE_DEFAULT, format, ##__VA_ARGS__)
++#define os_log_info(log, format, ...)  os_log_with_type(log, OS_LOG_TYPE_INFO, format, ##__VA_ARGS__)
++#define os_log_debug(log, format, ...) os_log_with_type(log, OS_LOG_TYPE_DEBUG, format, ##__VA_ARGS__)
++#define os_log_error(log, format, ...) os_log_with_type(log, OS_LOG_TYPE_ERROR, format, ##__VA_ARGS__)
++#define os_log_fault(log, format, ...) os_log_with_type(log, OS_LOG_TYPE_FAULT, format, ##__VA_ARGS__)
++#endif

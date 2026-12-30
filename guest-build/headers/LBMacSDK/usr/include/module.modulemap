@@ -1,0 +1,149 @@
+// LogicBridge: Clang modules for the open LBMacSDK (headers from zig's macOS set,
+// Apple open-source projects and our guest libraries). Module and type names follow
+// Apple's SDK so Swift code mangles identically.
+// Headers that Clang's own builtin headers reach with #include_next live in their
+// own modules (as in Apple's SDK), otherwise Darwin -> _Builtin_* -> Darwin cycles.
+module _DarwinLimits [system] [extern_c] {
+  header "limits.h"
+  export *
+}
+module _DarwinInt [system] [extern_c] {
+  header "stdint.h"
+  export *
+}
+module _DarwinInttypes [system] [extern_c] {
+  header "inttypes.h"
+  export *
+}
+
+module Darwin [system] [extern_c] {
+  header "stdio.h"
+  header "stdlib.h"
+  header "string.h"
+  header "strings.h"
+  header "math.h"
+  header "errno.h"
+  header "unistd.h"
+  header "pthread.h"
+  header "time.h"
+  header "fcntl.h"
+  header "sys/stat.h"
+  header "sys/types.h"
+  header "signal.h"
+  header "dirent.h"
+  header "dlfcn.h"
+  header "locale.h"
+  header "wchar.h"
+  header "wctype.h"
+  header "ctype.h"
+  header "sys/time.h"
+  header "sys/mman.h"
+  header "sys/socket.h"
+  header "netinet/in.h"
+  header "arpa/inet.h"
+  header "netdb.h"
+  header "mach/mach.h"
+  header "mach/mach_time.h"
+  header "setjmp.h"
+  header "termios.h"
+  header "sys/ioctl.h"
+  header "sys/sysctl.h"
+  header "sys/event.h"
+  header "poll.h"
+  header "sys/select.h"
+  header "sys/wait.h"
+  header "glob.h"
+  header "fnmatch.h"
+  header "libgen.h"
+  header "malloc/malloc.h"
+  header "copyfile.h"
+  header "spawn.h"
+  header "sys/utsname.h"
+  header "pwd.h"
+  header "grp.h"
+  header "syslog.h"
+  header "sched.h"
+  header "semaphore.h"
+  header "sys/resource.h"
+  header "sys/param.h"
+  header "sys/mount.h"
+  header "sys/attr.h"
+  header "fenv.h"
+  header "complex.h"
+  header "execinfo.h"
+  header "libproc.h"
+  header "mach-o/dyld.h"
+  header "mach-o/loader.h"
+  header "sys/un.h"
+  header "net/if.h"
+  header "ifaddrs.h"
+  header "regex.h"
+  header "iconv.h"
+  header "langinfo.h"
+  header "uuid/uuid.h"
+  header "sys/uio.h"
+  header "sys/file.h"
+  header "utime.h"
+  header "fts.h"
+  header "ftw.h"
+  header "crt_externs.h"
+  header "sys/sem.h"
+  header "sys/shm.h"
+  header "sys/ipc.h"
+  header "err.h"
+  header "getopt.h"
+  header "xlocale.h"
+  header "sys/acl.h"
+  header "os/base.h"
+  header "os/availability.h"
+  header "Block.h"
+  export *
+  // Swift maps Boolean to Bool only for the type of Darwin.MacTypes.
+  explicit module uuid {
+    header "uuid/uuid.h"
+    export *
+  }
+  module MacTypes {
+    header "MacTypes.h"
+    export *
+  }
+  // As in Apple's SDK: os_unfair_lock is Darwin.os.lock (Observation imports it under that name).
+  module os {
+    module lock {
+      header "os/lock.h"
+      export *
+    }
+  }
+}
+
+module ObjectiveC [system] [extern_c] {
+  header "objc/objc.h"
+  header "objc/objc-api.h"
+  header "objc/runtime.h"
+  header "objc/message.h"
+  header "objc/NSObjCRuntime.h"
+  header "objc/NSObject.h"
+  header "objc/objc-exception.h"
+  link "objc"
+  export *
+}
+
+module os_object [system] [extern_c] {
+  header "os/object.h"
+  export *
+}
+
+module Dispatch [system] [extern_c] {
+  header "dispatch/dispatch.h"
+  link "dispatch"
+  export *
+}
+
+module os [system] [extern_c] {
+  header "os/log.h"
+  header "os/signpost.h"
+  header "os/clock.h"
+  header "os/workgroup.h"
+  export Darwin.os.lock
+  export *
+}

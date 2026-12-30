@@ -21,3 +21,4 @@
 *.7z
 build/
 __pycache__/
+!guest-build/headers/LBMacSDK/System/Library/Frameworks/*.framework/

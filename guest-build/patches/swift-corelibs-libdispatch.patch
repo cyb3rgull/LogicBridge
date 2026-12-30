@@ -1,0 +1,888 @@
+diff --git a/os/voucher_activity_private.h b/os/voucher_activity_private.h
+index 706ae75..84f5daf 100644
+--- a/os/voucher_activity_private.h
++++ b/os/voucher_activity_private.h
+@@ -22,7 +22,7 @@
+ #define __OS_VOUCHER_ACTIVITY_PRIVATE__
+ 
+ #if OS_VOUCHER_ACTIVITY_SPI
+-#if __has_include(<mach/mach_time.h>)
++#if __has_include(<mach/mach_time.h>) && !defined(LOGICBRIDGE) /* no firehose */
+ #include <mach/mach_time.h>
+ #include <firehose/tracepoint_private.h>
+ #endif
+diff --git a/private/private.h b/private/private.h
+index 94f9511..dc2e3e7 100644
+--- a/private/private.h
++++ b/private/private.h
+@@ -187,11 +187,11 @@ void _dispatch_prohibit_transition_to_multithreaded(bool prohibit);
+ 
+ #define DISPATCH_CF_SPI_VERSION 20160712
+ 
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !defined(LOGICBRIDGE)
+ typedef mach_port_t dispatch_runloop_handle_t;
+ #elif defined(__linux__) || defined(__FreeBSD__)
+ typedef int dispatch_runloop_handle_t;
+-#elif defined(__unix__)
++#elif defined(__unix__) || defined(LOGICBRIDGE) /* packed pipe pair, as CF's BSD run loop expects */
+ typedef uint64_t dispatch_runloop_handle_t;
+ #elif defined(_WIN32)
+ typedef void *dispatch_runloop_handle_t;
+diff --git a/src/allocator_internal.h b/src/allocator_internal.h
+index 9409048..d0b6393 100644
+--- a/src/allocator_internal.h
++++ b/src/allocator_internal.h
+@@ -28,20 +28,20 @@
+ #define __DISPATCH_ALLOCATOR_INTERNAL__
+ 
+ #ifndef DISPATCH_ALLOCATOR
+-#if TARGET_OS_MAC && (defined(__LP64__) || TARGET_OS_IPHONE)
++#if DISPATCH_LB_TARGET_MAC && (defined(__LP64__) || TARGET_OS_IPHONE)
+ #define DISPATCH_ALLOCATOR 1
+ #endif
+ #endif
+ 
+ #ifndef DISPATCH_USE_NANOZONE
+-#if TARGET_OS_MAC && defined(__LP64__)
++#if DISPATCH_LB_TARGET_MAC && defined(__LP64__)
+ #define DISPATCH_USE_NANOZONE 1
+ #endif
+ #endif
+ 
+ #ifndef DISPATCH_USE_MALLOCZONE
+-#if (TARGET_OS_MAC && !DISPATCH_USE_NANOZONE) || \
+-		(!TARGET_OS_MAC && HAVE_MALLOC_CREATE_ZONE)
++#if (DISPATCH_LB_TARGET_MAC && !DISPATCH_USE_NANOZONE) || \
++		(!DISPATCH_LB_TARGET_MAC && HAVE_MALLOC_CREATE_ZONE)
+ #define DISPATCH_USE_MALLOCZONE 1
+ #endif
+ #endif
+diff --git a/src/data.c b/src/data.c
+index b284fa9..41295af 100644
+--- a/src/data.c
++++ b/src/data.c
+@@ -142,6 +142,9 @@ _dispatch_data_destroy_buffer(const void* buffer, size_t size,
+ 		mach_vm_size_t vm_size = size;
+ 		mach_vm_address_t vm_addr = (uintptr_t)buffer;
+ 		mach_vm_deallocate(mach_task_self(), vm_addr, vm_size);
++#elif defined(LOGICBRIDGE)
++	} else if (destructor == DISPATCH_DATA_DESTRUCTOR_VM_DEALLOCATE) {
++		vm_deallocate(mach_task_self(), (vm_address_t)buffer, (vm_size_t)size);
+ #else
+ 		(void)size;
+ #endif
+diff --git a/src/event/event.c b/src/event/event.c
+index 33df9f1..1933516 100644
+--- a/src/event/event.c
++++ b/src/event/event.c
+@@ -76,7 +76,7 @@ dispatch_unote_t
+ _dispatch_unote_create_with_fd(dispatch_source_type_t dst,
+ 		uintptr_t handle, uintptr_t mask)
+ {
+-#if !TARGET_OS_MAC // <rdar://problem/27756657>
++#if !DISPATCH_LB_TARGET_MAC // <rdar://problem/27756657>
+ 	if (handle > INT_MAX) {
+ 		return DISPATCH_UNOTE_NULL;
+ 	}
+diff --git a/src/event/event_config.h b/src/event/event_config.h
+index fac8012..90cdba7 100644
+--- a/src/event/event_config.h
++++ b/src/event/event_config.h
+@@ -96,7 +96,7 @@
+ #		define KEVENT_FLAG_ERROR_EVENTS 0x002
+ #	endif
+ 
+-#	ifdef NOTE_LEEWAY
++#	if defined(NOTE_LEEWAY) && !defined(LOGICBRIDGE) /* plain struct kevent has no ext[] */
+ #		define DISPATCH_HAVE_TIMER_COALESCING 1
+ #   else
+ #		define NOTE_LEEWAY 0
+diff --git a/src/init.c b/src/init.c
+index cbe4bd3..e8a0d7a 100644
+--- a/src/init.c
++++ b/src/init.c
+@@ -216,7 +216,7 @@ const struct dispatch_queue_offsets_s dispatch_queue_offsets = {
+ 	.dqo_priority_size = 0,
+ };
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ const struct dispatch_allocator_layout_s dispatch_allocator_layout = {
+ 	.dal_version = 1,
+ #if DISPATCH_ALLOCATOR
+@@ -432,6 +432,15 @@ struct dispatch_queue_attr_s _dispatch_queue_attr_concurrent = {
+ extern struct dispatch_queue_attr_s _dispatch_queue_attr_concurrent
+ 	__attribute__((__alias__("_dispatch_queue_attrs")));
+ #endif
++#if defined(LOGICBRIDGE) && defined(__APPLE__)
++// LogicBridge: a Mach-O build without -alias_list; DISPATCH_QUEUE_CONCURRENT of Darwin clients is
++// &_dispatch_queue_attr_concurrent, which is _dispatch_queue_attrs[0].
++__asm__(".globl __dispatch_queue_attr_concurrent\n.set __dispatch_queue_attr_concurrent, __dispatch_queue_attrs");
++__asm__(".globl _dispatch_assert_queue\n.set _dispatch_assert_queue, _dispatch_assert_queue$V2");
++__asm__(".globl _dispatch_assert_queue_not\n.set _dispatch_assert_queue_not, _dispatch_assert_queue_not$V2");
++__asm__(".globl _dispatch_queue_create_with_target\n.set _dispatch_queue_create_with_target, _dispatch_queue_create_with_target$V2");
++__asm__(".globl __dispatch_source_set_runloop_timer_4CF\n.set __dispatch_source_set_runloop_timer_4CF, _dispatch_source_set_timer");
++#endif
+ 
+ dispatch_queue_attr_info_t
+ _dispatch_queue_attr_to_info(dispatch_queue_attr_t dqa)
+@@ -791,15 +800,72 @@ DISPATCH_VTABLE_INSTANCE(mach,
+ );
+ #endif // HAVE_MACH
+ 
++
++#if defined(LOGICBRIDGE) && OS_OBJECT_HAVE_OBJC2
++struct _dispatch_lb_vt_entry _dispatch_lb_vt_table[64];
++int _dispatch_lb_vt_ready;
++static void
++_dispatch_lb_vt_add(const void *cls, const void *extra)
++{
++	uintptr_t h = ((uintptr_t)cls >> 3) & 63;
++	while (_dispatch_lb_vt_table[h].cls != NULL && _dispatch_lb_vt_table[h].cls != cls)
++		h = (h + 1) & 63;
++	_dispatch_lb_vt_table[h].cls = cls;
++	// dx_vtable() reads ->_os_obj_vtable, which sits after the 5-word class header.
++	_dispatch_lb_vt_table[h].vt = (const char *)extra -
++			offsetof(struct dispatch_semaphore_vtable_s, _os_obj_vtable);
++}
++void
++_dispatch_lb_vt_init(void)
++{
++	if (_dispatch_lb_vt_ready) return; // idempotent; identical writes if raced
++#define LB_VT(name) _dispatch_lb_vt_add(DISPATCH_VTABLE(name), \
++		&OS_OBJECT_EXTRA_VTABLE_SYMBOL(dispatch_##name))
++	LB_VT(semaphore);
++	LB_VT(group);
++#if !DISPATCH_DATA_IS_BRIDGED_TO_NSDATA
++	LB_VT(data);
++#endif
++	LB_VT(queue_attr);
++#if HAVE_MACH
++	LB_VT(mach_msg);
++	LB_VT(mach);
++#endif
++	LB_VT(io);
++	LB_VT(operation);
++	LB_VT(disk);
++	LB_VT(queue);
++	LB_VT(workloop);
++	LB_VT(queue_serial);
++	LB_VT(queue_concurrent);
++	LB_VT(queue_global);
++#if DISPATCH_USE_PTHREAD_ROOT_QUEUES
++	LB_VT(queue_pthread_root);
++#endif
++	LB_VT(queue_mgr);
++	LB_VT(queue_main);
++#if DISPATCH_COCOA_COMPAT
++	LB_VT(queue_runloop);
++#endif
++	LB_VT(source);
++#undef LB_VT
++	__atomic_store_n(&_dispatch_lb_vt_ready, 1, __ATOMIC_RELEASE);
++}
++#endif // LOGICBRIDGE
++
+ void
+ _dispatch_vtable_init(void)
+ {
+ #if OS_OBJECT_HAVE_OBJC2
+ 	// ObjC classes and dispatch vtables are co-located via linker order and
+ 	// alias files, verify correct layout during initialization rdar://10640168
++#if defined(LOGICBRIDGE)
++	_dispatch_lb_vt_init();
++#else
+ 	dispatch_assert((char*)&DISPATCH_CONCAT(_,DISPATCH_CLASS(semaphore_vtable))
+ 			- (char*)DISPATCH_VTABLE(semaphore) ==
+ 			offsetof(struct dispatch_semaphore_vtable_s, _os_obj_vtable));
++#endif
+ #endif // USE_OBJC
+ }
+ 
+@@ -818,6 +884,12 @@ const dispatch_block_t _dispatch_data_destructor_none = ^{
+ const dispatch_block_t _dispatch_data_destructor_munmap = ^{
+ 	DISPATCH_INTERNAL_CRASH(0, "munmap destructor called");
+ };
++#if defined(LOGICBRIDGE)
++/* Darwin exports both; guests reference DISPATCH_DATA_DESTRUCTOR_VM_DEALLOCATE. */
++const dispatch_block_t _dispatch_data_destructor_vm_deallocate = ^{
++	DISPATCH_INTERNAL_CRASH(0, "vmdeallocate destructor called");
++};
++#endif
+ #else
+ // _dispatch_data_destructor_munmap is a linker alias to the following
+ const dispatch_block_t _dispatch_data_destructor_vm_deallocate = ^{
+diff --git a/src/internal.h b/src/internal.h
+index a67a771..d6adfb9 100644
+--- a/src/internal.h
++++ b/src/internal.h
+@@ -43,22 +43,22 @@
+ #endif // __APPLE__
+ 
+ 
+-#if !defined(DISPATCH_MACH_SPI) && TARGET_OS_MAC
++#if !defined(DISPATCH_MACH_SPI) && DISPATCH_LB_TARGET_MAC
+ #define DISPATCH_MACH_SPI 1
+ #endif
+-#if !defined(OS_VOUCHER_CREATION_SPI) && TARGET_OS_MAC
++#if !defined(OS_VOUCHER_CREATION_SPI) && DISPATCH_LB_TARGET_MAC
+ #define OS_VOUCHER_CREATION_SPI 1
+ #endif
+-#if !defined(OS_VOUCHER_ACTIVITY_SPI) && TARGET_OS_MAC
++#if !defined(OS_VOUCHER_ACTIVITY_SPI) && DISPATCH_LB_TARGET_MAC
+ #define OS_VOUCHER_ACTIVITY_SPI 1
+ #endif
+ #if !defined(OS_VOUCHER_ACTIVITY_GENERATE_SWAPS)
+ #define OS_VOUCHER_ACTIVITY_GENERATE_SWAPS 0
+ #endif
+-#if !defined(OS_FIREHOSE_SPI) && TARGET_OS_MAC
++#if !defined(OS_FIREHOSE_SPI) && DISPATCH_LB_TARGET_MAC
+ #define OS_FIREHOSE_SPI 1
+ #endif
+-#if !defined(DISPATCH_LAYOUT_SPI) && TARGET_OS_MAC
++#if !defined(DISPATCH_LAYOUT_SPI) && DISPATCH_LB_TARGET_MAC
+ #define DISPATCH_LAYOUT_SPI 1
+ #endif
+ 
+@@ -103,7 +103,7 @@
+ 
+ 
+ #ifndef DISPATCH_HIDE_SYMBOL
+-#if TARGET_OS_MAC && !TARGET_OS_IPHONE
++#if DISPATCH_LB_TARGET_MAC && !TARGET_OS_IPHONE
+ #define DISPATCH_HIDE_SYMBOL(sym, osx, ios, tvos, watchos) \
+ 		__DISPATCH_HIDE_SYMBOL(sym, osx)
+ #else
+diff --git a/src/mach.c b/src/mach.c
+index 726368b..02479c5 100644
+--- a/src/mach.c
++++ b/src/mach.c
+@@ -691,7 +691,7 @@ DISPATCH_ALWAYS_INLINE
+ static void
+ _dispatch_mach_stack_probe(void *addr, size_t size)
+ {
+-#if TARGET_OS_MAC && DISPATCH_MIN_REQUIRED_OSX_AT_LEAST(101400) && \
++#if DISPATCH_LB_TARGET_MAC && DISPATCH_MIN_REQUIRED_OSX_AT_LEAST(101400) && \
+ 		(defined(__x86_64__) || defined(__arm64__))
+ 	// <rdar://problem/40708879> there should be a __has_feature() macro test
+ 	// for this, for now we approximate it, for when the compiler
+diff --git a/src/object.m b/src/object.m
+index 925fccc..d11c772 100644
+--- a/src/object.m
++++ b/src/object.m
+@@ -345,6 +345,7 @@ DISPATCH_UNAVAILABLE_INIT()
+ 
+ @end
+ 
++#if HAVE_MACH /* LogicBridge: no Mach channels */
+ @implementation DISPATCH_CLASS(mach)
+ DISPATCH_OBJC_LOAD()
+ DISPATCH_UNAVAILABLE_INIT()
+@@ -356,6 +357,7 @@ DISPATCH_UNAVAILABLE_INIT()
+ }
+ 
+ @end
++#endif
+ 
+ @implementation DISPATCH_CLASS(queue_runloop)
+ DISPATCH_OBJC_LOAD()
+@@ -390,11 +392,14 @@ DISPATCH_CLASS_IMPL(queue_pthread_root)
+ #endif
+ DISPATCH_CLASS_IMPL(queue_mgr)
+ DISPATCH_CLASS_IMPL(queue_attr)
++#if HAVE_MACH
+ DISPATCH_CLASS_IMPL(mach_msg)
++#endif
+ DISPATCH_CLASS_IMPL(io)
+ DISPATCH_CLASS_IMPL(operation)
+ DISPATCH_CLASS_IMPL(disk)
+ 
++#if VOUCHER_USE_MACH_VOUCHER /* LogicBridge: vouchers are stubs without Mach */
+ @implementation OS_OBJECT_CLASS(voucher)
+ DISPATCH_UNAVAILABLE_INIT()
+ DISPATCH_OBJC_LOAD()
+@@ -426,6 +431,7 @@ DISPATCH_OBJC_LOAD()
+ }
+ 
+ @end
++#endif
+ 
+ #if VOUCHER_ENABLE_RECIPE_OBJECTS
+ @implementation OS_OBJECT_CLASS(voucher_recipe)
+diff --git a/src/object_internal.h b/src/object_internal.h
+index 6985dec..f2e0cd1 100644
+--- a/src/object_internal.h
++++ b/src/object_internal.h
+@@ -205,7 +205,39 @@
+ 	void (*const dq_push)(dispatch_queue_class_t, dispatch_object_t, \
+ 			dispatch_qos_t)
+ 
++#if defined(LOGICBRIDGE) && OS_OBJECT_HAVE_OBJC2
++// LogicBridge: Apple co-locates each ObjC class with its dispatch vtable via a
++// linker order file (class + 40 bytes == vtable). Our linker cannot order
++// atoms, so the vtable is found through a small class-keyed table instead.
++struct _dispatch_lb_vt_entry { const void *cls; const void *vt; };
++extern struct _dispatch_lb_vt_entry _dispatch_lb_vt_table[64];
++extern int _dispatch_lb_vt_ready;
++void _dispatch_lb_vt_init(void);
++DISPATCH_ALWAYS_INLINE
++static inline const void *
++_dispatch_lb_vt_find(const void *cls, int *found)
++{
++	if (unlikely(!_dispatch_lb_vt_ready)) _dispatch_lb_vt_init();
++	uintptr_t h = ((uintptr_t)cls >> 3) & 63;
++	while (_dispatch_lb_vt_table[h].cls != cls) {
++		if (_dispatch_lb_vt_table[h].cls == NULL) { *found = 0; return cls; }
++		h = (h + 1) & 63;
++	}
++	*found = 1;
++	return _dispatch_lb_vt_table[h].vt;
++}
++DISPATCH_ALWAYS_INLINE
++static inline const void *
++_dispatch_lb_vtable_lookup(const void *cls)
++{
++	int found;
++	return _dispatch_lb_vt_find(cls, &found);
++}
++#define dx_vtable(x) (&((__typeof__((x)->do_vtable)) \
++		_dispatch_lb_vtable_lookup((x)->do_vtable))->_os_obj_vtable)
++#else
+ #define dx_vtable(x) (&(x)->do_vtable->_os_obj_vtable)
++#endif
+ #define dx_type(x) dx_vtable(x)->do_type
+ #define dx_metatype(x) (dx_vtable(x)->do_type & _DISPATCH_META_TYPE_MASK)
+ #define dx_cluster(x) (dx_vtable(x)->do_type & _DISPATCH_TYPE_CLUSTER_MASK)
+@@ -527,6 +559,22 @@ OS_OBJECT_OBJC_CLASS_DECL(object);
+ //
+ // This is required by the dispatch_data_t/NSData bridging, which is not
+ // supported on the old runtime.
++#if defined(LOGICBRIDGE)
++// LogicBridge: no address-range check (classes are not linker-ordered).
++#define DISPATCH_OBJECT_TFB(f, o, ...) \
++	if (unlikely(((uintptr_t)((o)._os_obj->os_obj_isa) & 1) || \
++			!_dispatch_lb_is_dispatch_class((o)._os_obj->os_obj_isa))) { \
++		return f((o), ##__VA_ARGS__); \
++	}
++DISPATCH_ALWAYS_INLINE
++static inline int
++_dispatch_lb_is_dispatch_class(const void *cls)
++{
++	int found;
++	(void)_dispatch_lb_vt_find(cls, &found);
++	return found;
++}
++#else
+ #define DISPATCH_OBJECT_TFB(f, o, ...) \
+ 	if (unlikely(((uintptr_t)((o)._os_obj->os_obj_isa) & 1) || \
+ 			(Class)((o)._os_obj->os_obj_isa) < \
+@@ -535,6 +583,7 @@ OS_OBJECT_OBJC_CLASS_DECL(object);
+ 					(Class)OS_OBJECT_VTABLE(object))) { \
+ 		return f((o), ##__VA_ARGS__); \
+ 	}
++#endif
+ 
+ id _dispatch_objc_alloc(Class cls, size_t size);
+ void _dispatch_objc_retain(dispatch_object_t dou);
+diff --git a/src/queue.c b/src/queue.c
+index 9254fbc..1186c78 100644
+--- a/src/queue.c
++++ b/src/queue.c
+@@ -19,6 +19,10 @@
+  */
+ 
+ #include "internal.h"
++#if defined(LOGICBRIDGE) && !defined(__unix__)
++/* LogicBridge: use the generic Unix (pipe) runloop handle paths. */
++#define __unix__ 1
++#endif
+ 
+ // WORKAROUND swiftlang/swift#91648
+ #if defined(_WIN32) && defined(dispatch_STATIC)
+@@ -3963,7 +3967,7 @@ _dispatch_workloop_attributes_dispose(dispatch_workloop_t dwl)
+ 	}
+ }
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ DISPATCH_ALWAYS_INLINE
+ static bool
+ _dispatch_workloop_has_kernel_attributes(dispatch_workloop_t dwl)
+@@ -3996,7 +4000,7 @@ dispatch_workloop_set_scheduler_priority(dispatch_workloop_t dwl, int priority,
+ 		dwl->dwl_attr->dwla_flags &= ~DISPATCH_WORKLOOP_ATTR_HAS_POLICY;
+ 	}
+ }
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 
+ void
+ dispatch_workloop_set_qos_class_floor(dispatch_workloop_t dwl,
+@@ -4015,16 +4019,16 @@ dispatch_workloop_set_qos_class_floor(dispatch_workloop_t dwl,
+ 		dwl->dwl_attr->dwla_flags &= ~DISPATCH_WORKLOOP_ATTR_HAS_QOS_CLASS;
+ 	}
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	if (flags & DISPATCH_WORKLOOP_FIXED_PRIORITY) {
+ 		dwl->dwl_attr->dwla_policy = POLICY_RR;
+ 		dwl->dwl_attr->dwla_flags |= DISPATCH_WORKLOOP_ATTR_HAS_POLICY;
+ 	} else {
+ 		dwl->dwl_attr->dwla_flags &= ~DISPATCH_WORKLOOP_ATTR_HAS_POLICY;
+ 	}
+-#else // TARGET_OS_MAC
++#else // DISPATCH_LB_TARGET_MAC
+ 	(void)flags;
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ }
+ 
+ void
+@@ -4052,7 +4056,7 @@ dispatch_workloop_set_cpupercent(dispatch_workloop_t dwl, uint8_t percent,
+ 	dwl->dwl_attr->dwla_flags |= DISPATCH_WORKLOOP_ATTR_HAS_CPUPERCENT;
+ }
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ static void
+ _dispatch_workloop_activate_simulator_fallback(dispatch_workloop_t dwl,
+ 		pthread_attr_t *attr)
+@@ -4084,7 +4088,7 @@ static const struct dispatch_queue_global_s _dispatch_custom_workloop_root_queue
+ 	.dq_serialnum = DISPATCH_QUEUE_SERIAL_NUMBER_WLF,
+ 	.dgq_thread_pool_size = 1,
+ };
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 
+ static void
+ _dispatch_workloop_activate_attributes(dispatch_workloop_t dwl)
+@@ -4097,7 +4101,7 @@ _dispatch_workloop_activate_attributes(dispatch_workloop_t dwl)
+ 	if (dwla->dwla_flags & DISPATCH_WORKLOOP_ATTR_HAS_QOS_CLASS) {
+ 		dwl->dq_priority |= dwla->dwla_pri | DISPATCH_PRIORITY_FLAG_FLOOR;
+ 	}
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	if (dwla->dwla_flags & DISPATCH_WORKLOOP_ATTR_HAS_SCHED) {
+ 		pthread_attr_setschedparam(&attr, &dwla->dwla_sched);
+ 		// _dispatch_async_and_wait_should_always_async detects when a queue
+@@ -4110,14 +4114,14 @@ _dispatch_workloop_activate_attributes(dispatch_workloop_t dwl)
+ 	if (dwla->dwla_flags & DISPATCH_WORKLOOP_ATTR_HAS_POLICY) {
+ 		pthread_attr_setschedpolicy(&attr, dwla->dwla_policy);
+ 	}
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ #if HAVE_PTHREAD_ATTR_SETCPUPERCENT_NP
+ 	if (dwla->dwla_flags & DISPATCH_WORKLOOP_ATTR_HAS_CPUPERCENT) {
+ 		pthread_attr_setcpupercent_np(&attr, dwla->dwla_cpupercent.percent,
+ 				(unsigned long)dwla->dwla_cpupercent.refillms);
+ 	}
+ #endif // HAVE_PTHREAD_ATTR_SETCPUPERCENT_NP
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	if (_dispatch_workloop_has_kernel_attributes(dwl)) {
+ 		int rv = _pthread_workloop_create((uint64_t)dwl, 0, &attr);
+ 		switch (rv) {
+@@ -4132,7 +4136,7 @@ _dispatch_workloop_activate_attributes(dispatch_workloop_t dwl)
+ 			dispatch_assert_zero(rv);
+ 		}
+ 	}
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 	pthread_attr_destroy(&attr);
+ #endif // defined(_POSIX_THREADS)
+ }
+@@ -4178,12 +4182,12 @@ _dispatch_workloop_dispose(dispatch_workloop_t dwl, bool *allow_free)
+ 		dwl->dwl_timer_heap = NULL;
+ 	}
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	if (dwl->dwl_attr && (dwl->dwl_attr->dwla_flags &
+ 			DISPATCH_WORKLOOP_ATTR_NEEDS_DESTROY)) {
+ 		(void)dispatch_assume_zero(_pthread_workloop_destroy((uint64_t)dwl));
+ 	}
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 	_dispatch_workloop_attributes_dispose(dwl);
+ 	_dispatch_queue_dispose(dwl, allow_free);
+ }
+@@ -6264,7 +6268,9 @@ _dispatch_worker_thread(void *context)
+ 	dispatch_priority_t pri = dq->dq_priority;
+ 	pthread_priority_t pp = _dispatch_get_priority();
+ 
+-	#if HAVE_PTHREAD_SETNAME_NP
++	#if HAVE_PTHREAD_SETNAME_NP && defined(__APPLE__)
++	pthread_setname_np("DispatchWorker");
++	#elif HAVE_PTHREAD_SETNAME_NP
+ 	pthread_setname_np(pthread_self(), "DispatchWorker");
+ 	#elif HAVE_PTHREAD_SET_NAME_NP
+ 	pthread_set_name_np(pthread_self(), "DispatchWorker");
+@@ -6570,12 +6576,16 @@ DISPATCH_STATIC_GLOBAL(bool _dispatch_program_is_probably_callback_driven);
+ 
+ #if DISPATCH_COCOA_COMPAT
+ DISPATCH_STATIC_GLOBAL(dispatch_once_t _dispatch_main_q_handle_pred);
++#if defined(LOGICBRIDGE)
++#include <mach/mach.h>
++static mach_port_t _lb_main_q_mach_port;
++#endif
+ 
+ DISPATCH_ALWAYS_INLINE
+ static inline bool
+ _dispatch_runloop_handle_is_valid(dispatch_runloop_handle_t handle)
+ {
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	return MACH_PORT_VALID(handle);
+ #elif defined(__linux__) || defined(__unix__)
+ 	return handle >= 0;
+@@ -6590,7 +6600,7 @@ DISPATCH_ALWAYS_INLINE
+ static inline dispatch_runloop_handle_t
+ _dispatch_runloop_queue_get_handle(dispatch_lane_t dq)
+ {
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	return ((dispatch_runloop_handle_t)(uintptr_t)dq->do_ctxt);
+ #elif defined(__linux__) || defined(__FreeBSD__)
+ 	// decode: 0 is a valid fd, so offset by 1 to distinguish from NULL
+@@ -6609,7 +6619,7 @@ static inline void
+ _dispatch_runloop_queue_set_handle(dispatch_lane_t dq,
+ 		dispatch_runloop_handle_t handle)
+ {
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	dq->do_ctxt = (void *)(uintptr_t)handle;
+ #elif defined(__linux__) || defined(__FreeBSD__)
+ 	// encode: 0 is a valid fd, so offset by 1 to distinguish from NULL
+@@ -6637,7 +6647,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
+ 
+ 	_dispatch_fork_becomes_unsafe();
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	mach_port_options_t opts = {
+ 		.flags = MPO_CONTEXT_AS_GUARD | MPO_STRICT | MPO_INSERT_SEND_RIGHT,
+ 	};
+@@ -6681,7 +6691,17 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
+ #elif defined(__unix__) && !defined(__linux__)
+ 	// swift-corelib-foundation PR #3004 implemented a pipe based queue handle
+ 	int fds[2];
++#if defined(LOGICBRIDGE)
++	int r = pipe(fds);
++	if (r == 0) {
++		for (int i = 0; i < 2; i++) {
++			fcntl(fds[i], F_SETFD, FD_CLOEXEC);
++			fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
++		}
++	}
++#else
+ 	int r = pipe2(fds, O_CLOEXEC | O_NONBLOCK);
++#endif
+ 	if (r == -1) {
+ 		DISPATCH_CLIENT_CRASH(errno, "pipe2 failure");
+ 	}
+@@ -6713,7 +6733,7 @@ _dispatch_runloop_queue_handle_dispose(dispatch_lane_t dq)
+ 		return;
+ 	}
+ 	dq->do_ctxt = NULL;
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	mach_port_t mp = (mach_port_t)handle;
+ 	mach_port_context_t guard = (uintptr_t)dq;
+ 	kern_return_t kr;
+@@ -6765,6 +6785,20 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
+ 	} while (result == -1 && errno == EINTR);
+ 	(void)dispatch_assume_zero(result);
+ #elif defined(__unix__) && !defined(__linux__)
++#if defined(LOGICBRIDGE)
++	// A Darwin CoreFoundation waits for the main queue on a Mach port
++	// (_dispatch_get_main_queue_port_4CF); once it asked for one, wake it there.
++	if (dq == _dispatch_main_q._as_dl && _lb_main_q_mach_port != 0) {
++		mach_msg_header_t msg = {
++			.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
++			.msgh_size = sizeof(mach_msg_header_t),
++			.msgh_remote_port = _lb_main_q_mach_port,
++		};
++		(void)mach_msg(&msg, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(msg), 0,
++				MACH_PORT_NULL, 0, MACH_PORT_NULL);
++		return;
++	}
++#endif
+ 	int wfd = DISPATCH_RUNLOOP_HANDLE_WFD(handle);
+ 	ssize_t result;
+ 	do {
+@@ -7071,7 +7105,7 @@ _dispatch_runloop_root_queue_wakeup_4CF(dispatch_queue_t dq)
+ 	_dispatch_runloop_queue_wakeup(upcast(dq)._dl, 0, false);
+ }
+ 
+-#if TARGET_OS_MAC || defined(_WIN32) || defined(__OpenBSD__) || defined(__FreeBSD__)
++#if DISPATCH_LB_TARGET_MAC || defined(_WIN32) || defined(__OpenBSD__) || defined(__FreeBSD__)
+ dispatch_runloop_handle_t
+ _dispatch_runloop_root_queue_get_port_4CF(dispatch_queue_t dq)
+ {
+@@ -7096,12 +7130,37 @@ _dispatch_get_main_queue_handle_4CF(void)
+ 	return _dispatch_runloop_queue_get_handle(dq->_as_dl);
+ }
+ 
++#if defined(LOGICBRIDGE)
++static void
++_lb_main_q_mach_port_init(void *ctxt DISPATCH_UNUSED)
++{
++	mach_port_t mp = MACH_PORT_NULL;
++	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mp) == KERN_SUCCESS &&
++			mach_port_insert_right(mach_task_self(), mp, mp, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS) {
++		_lb_main_q_mach_port = mp;
++	}
++}
++DISPATCH_STATIC_GLOBAL(dispatch_once_t _lb_main_q_mach_port_pred);
++#endif
++
+ dispatch_runloop_handle_t
+ _dispatch_get_main_queue_port_4CF(void)
+ {
+ 	return _dispatch_get_main_queue_handle_4CF();
+ }
+ 
++#if defined(LOGICBRIDGE)
++// Darwin CoreFoundation (Mach run loop, darling-corefoundation is built with
++// _dispatch_get_main_queue_port_4CF renamed to this): a real Mach receive right.
++DISPATCH_EXPORT mach_port_t
++_lb_dispatch_get_main_queue_mach_port_4CF(void)
++{
++	(void)_dispatch_get_main_queue_handle_4CF();
++	dispatch_once_f(&_lb_main_q_mach_port_pred, NULL, _lb_main_q_mach_port_init);
++	return _lb_main_q_mach_port;
++}
++#endif
++
+ void
+ _dispatch_main_queue_callback_4CF(
+ 		void *ignored DISPATCH_UNUSED)
+@@ -7443,14 +7502,24 @@ libdispatch_init(void)
+ }
+ 
+ #if DISPATCH_USE_THREAD_LOCAL_STORAGE
+-#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
++#if !defined(LOGICBRIDGE) && (defined(__unix__) || (defined(__APPLE__) && defined(__MACH__)))
+ #include <unistd.h>
+ #endif
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(LOGICBRIDGE)
+ #include <sys/syscall.h>
+ #endif
+ 
+-#ifdef SYS_gettid
++#if defined(LOGICBRIDGE)
++/* LogicBridge: Windows thread id via the libSystem shim (Darwin API). */
++DISPATCH_ALWAYS_INLINE
++static inline pid_t
++_gettid(void)
++{
++	uint64_t tid = 0;
++	pthread_threadid_np(NULL, &tid);
++	return (pid_t)tid;
++}
++#elif defined(SYS_gettid)
+ DISPATCH_ALWAYS_INLINE
+ static inline pid_t
+ _gettid(void)
+diff --git a/src/queue_internal.h b/src/queue_internal.h
+index ce235f4..10888a7 100644
+--- a/src/queue_internal.h
++++ b/src/queue_internal.h
+@@ -470,9 +470,9 @@ typedef struct dispatch_workloop_attr_s *dispatch_workloop_attr_t;
+ typedef struct dispatch_workloop_attr_s {
+ 	uint32_t dwla_flags;
+ 	dispatch_priority_t dwla_pri;
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	struct sched_param dwla_sched;
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 	int dwla_policy;
+ 	struct {
+ 		uint8_t percent;
+diff --git a/src/shims/lock.c b/src/shims/lock.c
+index 75b25e3..e229428 100644
+--- a/src/shims/lock.c
++++ b/src/shims/lock.c
+@@ -27,7 +27,7 @@
+ #pragma comment(lib, "synchronization.lib")
+ #endif
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ dispatch_static_assert(DLOCK_LOCK_DATA_CONTENTION ==
+ 		ULF_WAIT_WORKQ_DATA_CONTENTION);
+ 
+@@ -764,7 +764,7 @@ _dispatch_gate_broadcast_slow(dispatch_gate_t dgl, dispatch_lock cur)
+ #endif
+ }
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 
+ void
+ _dispatch_firehose_gate_wait(dispatch_gate_t dgl, uint32_t owner,
+diff --git a/src/shims/lock.h b/src/shims/lock.h
+index 36ccc99..ec5de8a 100644
+--- a/src/shims/lock.h
++++ b/src/shims/lock.h
+@@ -34,7 +34,7 @@ DISPATCH_ENUM(dispatch_lock_options, uint32_t,
+ 	DLOCK_LOCK_DATA_CONTENTION  = 0x00010000,
+ );
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 
+ typedef mach_port_t dispatch_tid;
+ typedef uint32_t dispatch_lock;
+@@ -56,6 +56,26 @@ _dispatch_lock_owner(dispatch_lock lock_value)
+ 	return DLOCK_OWNER_NULL;
+ }
+ 
++#elif defined(LOGICBRIDGE)
++
++/* LogicBridge: FreeBSD-style encoding; waits use __ulock_wait/__ulock_wake
++ * from the libSystem shim (WaitOnAddress underneath). */
++typedef uint32_t dispatch_tid;
++typedef uint32_t dispatch_lock;
++
++#define DLOCK_OWNER_NULL			((dispatch_tid)0)
++#define DLOCK_OWNER_MASK			((dispatch_lock)0xfffffffc)
++#define DLOCK_WAITERS_BIT			((dispatch_lock)0x00000001)
++#define DLOCK_FAILED_TRYLOCK_BIT	((dispatch_lock)0x00000002)
++#define _dispatch_tid_self()		((dispatch_tid)(_dispatch_get_tsd_base()->tid << 2))
++
++DISPATCH_ALWAYS_INLINE
++static inline dispatch_tid
++_dispatch_lock_owner(dispatch_lock lock_value)
++{
++	return lock_value & DLOCK_OWNER_MASK;
++}
++
+ #elif defined(__linux__)
+ 
+ #include <linux/futex.h>
+@@ -740,12 +760,12 @@ _dispatch_once_gate_broadcast(dispatch_once_gate_t l)
+ 	_dispatch_gate_broadcast_slow(&l->dgo_gate, (dispatch_lock)v);
+ }
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 
+ DISPATCH_NOT_TAIL_CALLED
+ void _dispatch_firehose_gate_wait(dispatch_gate_t l, uint32_t owner,
+ 		uint32_t flags);
+ 
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 
+ #endif // __DISPATCH_SHIMS_LOCK__
+diff --git a/src/shims/mach.h b/src/shims/mach.h
+index 759f5f3..4b82440 100644
+--- a/src/shims/mach.h
++++ b/src/shims/mach.h
+@@ -25,6 +25,9 @@
+  * Stub out defines for some mach types and related macros
+  */
+ 
++typedef uint64_t firehose_activity_id_t;
++typedef void *dispatch_mach_msg_t;
++#if !defined(LOGICBRIDGE) /* the Darwin SDK already provides these */
+ typedef uint32_t mach_port_t;
+ 
+ #define  MACH_PORT_NULL (0)
+@@ -36,10 +39,10 @@ typedef uint32_t mach_msg_return_t;
+ 
+ typedef uint32_t mach_msg_bits_t;
+ 
+-typedef void *dispatch_mach_msg_t;
+ 
+-typedef uint64_t firehose_activity_id_t;
+ 
+ typedef void *mach_msg_header_t;
++#endif
++
+ 
+ #endif
+diff --git a/src/shims/priority.h b/src/shims/priority.h
+index 92646c3..48d3ab4 100644
+--- a/src/shims/priority.h
++++ b/src/shims/priority.h
+@@ -46,6 +46,7 @@
+ #define _PTHREAD_PRIORITY_NEEDS_UNBIND_FLAG 0x01000000
+ #endif
+ #else // HAVE_PTHREAD_QOS_H
++#if !defined(LOGICBRIDGE) /* <sys/qos.h> from the Darwin SDK */
+ OS_ENUM(qos_class, unsigned int,
+ 	QOS_CLASS_USER_INTERACTIVE = 0x21,
+ 	QOS_CLASS_USER_INITIATED = 0x19,
+@@ -55,6 +56,10 @@ OS_ENUM(qos_class, unsigned int,
+ 	QOS_CLASS_MAINTENANCE = 0x05,
+ 	QOS_CLASS_UNSPECIFIED = 0x00,
+ );
++#else
++#include <sys/qos.h>
++#define QOS_CLASS_MAINTENANCE ((qos_class_t)0x05) /* private in the SDK */
++#endif
+ typedef unsigned long pthread_priority_t;
+ #define QOS_MIN_RELATIVE_PRIORITY (-15)
+ #define _PTHREAD_PRIORITY_FLAGS_MASK (~0xffffff)
+diff --git a/src/shims/time.h b/src/shims/time.h
+index fc9d75d..b1becec 100644
+--- a/src/shims/time.h
++++ b/src/shims/time.h
+@@ -101,7 +101,7 @@ _dispatch_get_nanoseconds(void)
+ 	dispatch_static_assert(sizeof(NSEC_PER_SEC) == 8);
+ 	dispatch_static_assert(sizeof(USEC_PER_SEC) == 8);
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	return clock_gettime_nsec_np(CLOCK_REALTIME);
+ #elif HAVE_DECL_CLOCK_REALTIME
+ 	struct timespec ts;
+@@ -226,7 +226,7 @@ _dispatch_time_now_cached(dispatch_clock_t clock,
+ 	if (likely(cache->nows[clock])) {
+ 		return cache->nows[clock];
+ 	}
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ 	struct timespec ts;
+ 	mach_get_times(&cache->nows[DISPATCH_CLOCK_UPTIME],
+ 			&cache->nows[DISPATCH_CLOCK_MONOTONIC], &ts);
+diff --git a/src/source.c b/src/source.c
+index a67b65d..00d6de2 100644
+--- a/src/source.c
++++ b/src/source.c
+@@ -50,6 +50,13 @@ dispatch_source_create(dispatch_source_type_t dst, uintptr_t handle,
+ 	dispatch_source_refs_t dr;
+ 	dispatch_source_t ds;
+ 
++#if LOGICBRIDGE
++	if (getenv("LB_TRACE_DISPATCH_SOURCE")) {
++		_dispatch_log("LB_DISPATCH_SOURCE kind=%s handle=0x%lx mask=0x%lx queue=%p label=%s caller=%p",
++				dst ? dst->dst_kind : "(null)", (unsigned long)handle, (unsigned long)mask, (void *)dq,
++				dq ? dq->dq_label : "(default)", __builtin_return_address(0));
++	}
++#endif
+ 	dr = dux_create(dst, handle, mask)._dr;
+ 	if (unlikely(!dr)) {
+ 		return DISPATCH_BAD_INPUT;
+@@ -423,7 +430,7 @@ dispatch_source_set_registration_handler_f(dispatch_source_t ds,
+ #pragma mark -
+ #pragma mark dispatch_source_invoke
+ 
+-#if TARGET_OS_MAC
++#if DISPATCH_LB_TARGET_MAC
+ bool
+ _dispatch_source_will_reenable_kevent_4NW(dispatch_source_t ds)
+ {
+@@ -435,7 +442,7 @@ _dispatch_source_will_reenable_kevent_4NW(dispatch_source_t ds)
+ 	}
+ 	return _dispatch_unote_needs_rearm(ds->ds_refs);
+ }
+-#endif // TARGET_OS_MAC
++#endif // DISPATCH_LB_TARGET_MAC
+ 
+ static void
+ _dispatch_source_registration_callout(dispatch_source_t ds, dispatch_queue_t cq,

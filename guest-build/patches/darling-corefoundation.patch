@@ -1,0 +1,88 @@
+diff --git a/CFPreferences.c b/CFPreferences.c
+index 27faa77..5a2026e 100644
+--- a/CFPreferences.c
++++ b/CFPreferences.c
+@@ -403,8 +403,9 @@ Boolean CFPreferencesSynchronize(CFStringRef  appName, CFStringRef  user, CFStri
+     CFAssert1(appName != NULL && user != NULL && host != NULL, __kCFLogAssertion, "%s(): Cannot access preferences for a NULL application name, user, or host", __PRETTY_FUNCTION__);
+ 
+     domain = _CFPreferencesStandardDomain(appName, user, host);
+-    if(domain) _CFApplicationPreferencesDomainHasChanged(domain);
+-    
++    // LogicBridge: what applications have read stays valid. Throwing it away made every following read copy all domains again.
++    // Changes of this process announce themselves; CFPreferencesAppSynchronize still sees those of other programs.
++
+     return domain ? _CFPreferencesDomainSynchronize(domain) : false;
+ }
+ 
+diff --git a/CFRunLoop.c b/CFRunLoop.c
+index 3fcdf19..faaf9f9 100644
+--- a/CFRunLoop.c
++++ b/CFRunLoop.c
+@@ -93,7 +93,7 @@ CF_EXPORT pthread_t _CF_pthread_main_thread_np(void);
+ #include <Block.h>
+ #include <Block_private.h>
+ 
+-#if DEPLOYMENT_TARGET_MACOSX && !DARLING_NO_LIBDISPATCH
++#if DEPLOYMENT_TARGET_MACOSX && !DARLING_NO_LIBDISPATCH && !defined(LOGICBRIDGE)
+ #define USE_DISPATCH_SOURCE_FOR_TIMERS 1
+ #define USE_MK_TIMER_TOO 1
+ #else
+diff --git a/NSArray.m b/NSArray.m
+index d404519..e689253 100644
+--- a/NSArray.m
++++ b/NSArray.m
+@@ -439,10 +439,13 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
+         return;
+     }
+     obj = [obj retain];
++    // LogicBridge: all occurrences go, and the range shrinks with each one.
+     NSUInteger idx = [self indexOfObject:obj inRange:range];
+-    if (idx != NSNotFound)
++    while (idx != NSNotFound)
+     {
+         [self removeObjectAtIndex:idx];
++        range.length--;
++        idx = [self indexOfObject:obj inRange:range];
+     }
+     [obj release];
+ }
+@@ -466,6 +469,7 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
+     while (idx != NSNotFound)
+     {
+         [self removeObjectAtIndex:idx];
++        range.length--; // LogicBridge: the old range would end behind the array
+         idx = [self indexOfObjectIdenticalTo:obj inRange:range];
+     }
+     [obj release];
+diff --git a/NSURL.m b/NSURL.m
+index 8c873a3..23438ca 100644
+--- a/NSURL.m
++++ b/NSURL.m
+@@ -1587,6 +1587,11 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
+ 
+ static CFTypeRef CFURLSetPropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
+     CFTypeRef acceptedValue = NULL;
++    // LogicBridge: nil (NULL or kCFNull) clears a settable resource value; the cached value becomes kCFNull.
++    if (value == NULL || value == kCFNull) {
++        if (value == NULL && getenv("LB_TRACE_URL_RESOURCE")) NSLog(@"LB_URL_RESOURCE NULL value for key %@", key);
++        return CFRetain(kCFNull);
++    }
+     // Verify that these only set meta-data and not twiddle real file system items
+     if (CFEqual(key, kCFURLNameKey) && CFGetTypeID(value) == CFStringGetTypeID())
+     {
+@@ -2279,13 +2284,9 @@ Boolean CFURLResourceIsReachable(CFURLRef url, CFErrorRef *error)
+         *error = NULL;
+     if (url == NULL)
+         return false;
+-    CFStringRef path = CFURLCopyFileSystemPath(url, kCFURLPOSIXPathStyle);
+-    if (path == NULL)
+-        return false;
++    // LogicBridge: a relative URL is resolved against its base (CFURLCopyFileSystemPath leaves the base out).
+     char cpath[PATH_MAX];
+-    Boolean ok = CFStringGetCString(path, cpath, sizeof(cpath), kCFStringEncodingUTF8);
+-    CFRelease(path);
+-    if (!ok)
++    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)cpath, sizeof(cpath)))
+         return false;
+     if (access(cpath, F_OK) == 0)
+         return true;

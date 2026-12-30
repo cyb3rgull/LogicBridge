@@ -7,14 +7,16 @@ LogicBridge builds on the work of others. This list names what is in this reposi
 | Project | Where | Licence |
 | --- | --- | --- |
 | [Wintosh](https://github.com/tarekwasfy01/Wintosh), Tarek Wasfy; "Darling Windows port contributors" | `host/`, `runtime/wintosh-patches/` | MIT for its original code ([text](licences/wintosh-MIT.txt)), GPL-3.0 where the file says so |
-| [Darling](https://github.com/darlinghq/darling), Lubos Dolezel and the Darling developers | `frameworks/darling/`, `frameworks/coredata/` | [GPL-3.0](LICENSE) |
+| [Darling](https://github.com/darlinghq/darling), Lubos Dolezel and the Darling developers | `frameworks/darling/`, `frameworks/coredata/`, `guest-build/` | [GPL-3.0](LICENSE) |
 | [Cocotron](https://github.com/darlinghq/darling-cocotron), Christopher J. W. Lloyd and others | `frameworks/appkit/`, `frameworks/coredata/`, `frameworks/darling/` | [MIT](licences/cocotron.txt) |
 | [objc4](https://github.com/apple-oss-distributions/objc4), CoreFoundation, libplatform and other open source of Apple Inc. | `runtime/objc4/`, `runtime/corefoundation/`, `frameworks/shim/` | [APSL-2.0](licences/APSL-2.0.txt), Apache-2.0 or the licence at the head of the file |
 | [libdispatch](https://github.com/swiftlang/swift-corelibs-libdispatch), [swift-corelibs-foundation](https://github.com/swiftlang/swift-corelibs-foundation) | `runtime/dispatch/`, `runtime/corefoundation/`, `frameworks/shim/` | [Apache-2.0 with Runtime Library Exception](licences/swift-Apache-2.0.txt) |
-| [Swift](https://github.com/swiftlang/swift): overlay sources (5.2.5) and `Foundation-apple-swift4.0.apinotes` (4.0, unchanged) | `swift/` | [Apache-2.0 with Runtime Library Exception](licences/swift-Apache-2.0.txt) |
+| [OpenCombine](https://github.com/OpenCombine/OpenCombine), Sergej Jaskiewicz and contributors | `swift/overlays/Combine/` | [MIT](licences/OpenCombine-MIT.txt) |
+| [Swift](https://github.com/swiftlang/swift): overlay sources (5.2.5, 5.3.3), [swift-foundation](https://github.com/swiftlang/swift-foundation) (`swift/overlays/FoundationAS/`) and `Foundation-apple-swift4.0.apinotes` (4.0, unchanged) | `swift/` | [Apache-2.0 with Runtime Library Exception](licences/swift-Apache-2.0.txt) |
 | mDNSResponder (`dns_sd.h`), Apple Inc. | `frameworks/darling/cfnetwork/` | BSD-3-Clause, in the file |
 | [curl](https://curl.se) (headers), Daniel Stenberg and others | `frameworks/darling/cfnetwork/` | [curl licence](licences/curl.txt) |
 | [QuickJS](https://github.com/quickjs-ng/quickjs), Fabrice Bellard, Charlie Gordon and others | `frameworks/javascriptcore/` | [MIT](licences/QuickJS.md) |
+| Changed header files of Darling, GNUstep (LGPL), FreeType, libc++, ICU and open source of Apple Inc. | `guest-build/headers/` | named at the head of each file, texts in [`licences/`](licences/) |
 | libc++, libc++abi, libunwind | `runtime/cxx/` | [LLVM licences](licences/) |
 | [car-unpacker-py](https://github.com/xiongnemo/car-unpacker-py) (decoding steps, ported) | `frameworks/appkit/NSAssetCatalog.m` | [MIT](licences/car-unpacker-py.txt) |
 
