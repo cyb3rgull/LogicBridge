@@ -1200,6 +1200,16 @@ static NSArray *NSTextViewFitRangesToLength(NSArray *ranges, NSUInteger textLeng
                                       [[self textContainer] lineFragmentPadding];
                 }
             }
+            // In an empty text the insertion point is as tall as what is typed next will be. (It was a small stroke at the upper edge of the
+            // search field for plug-ins, whose letters are large.)
+            if ([NS_EXTRA(NSTextView, self)->_textStorage length] == 0) {
+                NSFont *font = [[self typingAttributes] objectForKey: NSFontAttributeName];
+                if (font == nil)
+                    font = [self font];
+                CGFloat height = font != nil ? [[self layoutManager] defaultLineHeightForFont: font] : 0;
+                if (height > result.size.height)
+                    result.size.height = height;
+            }
             result.size.width = 1;
         } else {
             NSUInteger rectCount = 0;

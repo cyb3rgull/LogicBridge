@@ -10,6 +10,7 @@
 #import <objc/message.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,7 +19,7 @@ typedef struct { id *at; unsigned count, room; } List;
 static List sAnimated, sSpecial; // retained
 static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
 static IMP sAdd, sSetContext, sBegin, sTimer;
-static Class sMetal, sOpenGL;
+static Class sMetal, sOpenGL, sProperty;
 static ptrdiff_t oHidden, oRequested, oTimer, oRenderer, oRoot;
 extern double CACurrentMediaTime(void);
 
@@ -58,6 +59,14 @@ static id *copyOf(List *l, id context, unsigned *count) {
 
 static void LBAddAnimation(id self, SEL cmd, id animation, id key) {
     ((void (*)(id, SEL, id, id)) sAdd)(self, cmd, animation, key);
+    static int trace = -1; // LB_TRACE_ANIMATIONS=1: every animation that is added
+    if (trace < 0) trace = getenv("LB_TRACE_ANIMATIONS") != NULL;
+    if (trace && animation != nil) {
+        id path = sProperty != Nil && ((signed char (*)(id, SEL, Class)) objc_msgSend)(animation, sel_registerName("isKindOfClass:"), sProperty) ? SEND(id, animation, "keyPath") : nil;
+        fprintf(stderr, "LB_ANIMATION %s (%s) key %s path %s %s begin %.3f for %.3f times %g back %d offset %.3f context %d\n", object_getClassName(self), SEND(id, self, "delegate") ? object_getClassName(SEND(id, self, "delegate")) : "-",
+                key ? SEND(const char *, key, "UTF8String") : "-", path ? SEND(const char *, path, "UTF8String") : "-", object_getClassName(animation), SEND(double, animation, "beginTime"), SEND(double, animation, "duration"),
+                SEND(float, animation, "repeatCount"), SEND(signed char, animation, "autoreverses"), SEND(double, animation, "timeOffset"), SEND(id, self, "_context") != nil);
+    }
     if (animation != nil && SEND(id, self, "_context") != nil) add(&sAnimated, self); // (one without a window is listed when it gets one)
 }
 static BOOL animated(id layer) { id keys = SEND(id, layer, "animationKeys"); return keys != nil && SEND(unsigned long, keys, "count") != 0; }
@@ -90,6 +99,11 @@ static void advance(id layer, double now) {
         if (check == nil) continue;
         if (SEND(double, check, "beginTime") == 0.0) ((void (*)(id, SEL, double)) objc_msgSend)(check, sel_registerName("setBeginTime:"), now);
         if (now < SEND(double, check, "beginTime")) continue;
+        // R583: a property the program's layer draws itself from (its needsDisplayForKey:) has a new value in every frame.
+        if (sProperty != Nil && ((signed char (*)(id, SEL, Class)) objc_msgSend)(check, sel_registerName("isKindOfClass:"), sProperty)) {
+            id path = SEND(id, check, "keyPath");
+            if (path != nil && ((signed char (*)(id, SEL, id)) objc_msgSend)((id) object_getClass(layer), sel_registerName("needsDisplayForKey:"), path)) SEND(void, layer, "setNeedsDisplay");
+        }
         float speed = SEND(float, check, "speed");
         double effective = INFINITY;
         if (speed > 0.0f) {
@@ -173,7 +187,7 @@ static BOOL offsetOf(Class c, const char *name, ptrdiff_t *offset) {
 __attribute__((constructor)) static void LBInstallAnimationWalk(void) {
     if (getenv("LB_NO_ANIMATION_LIST")) return;
     Class layer = objc_getClass("CALayer"), context = objc_getClass("CALayerContext"), renderer = objc_getClass("CARenderer");
-    sMetal = objc_getClass("CAMetalLayer"); sOpenGL = objc_getClass("CAOpenGLLayer");
+    sProperty = objc_getClass("CAPropertyAnimation"); sMetal = objc_getClass("CAMetalLayer"); sOpenGL = objc_getClass("CAOpenGLLayer");
     if (!layer || !context || !renderer || !offsetOf(context, "_hidden", &oHidden) || !offsetOf(context, "_renderRequested", &oRequested) || !offsetOf(context, "_timer", &oTimer) ||
         !offsetOf(context, "_renderer", &oRenderer) || !offsetOf(context, "_layer", &oRoot)) return;
     Method adding = class_getInstanceMethod(layer, sel_registerName("addAnimation:forKey:")), hosting = class_getInstanceMethod(layer, sel_registerName("_setContext:")),

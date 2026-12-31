@@ -46,6 +46,10 @@ const int64_t *lbnn_shape(const lbnn_graph *, int value, int *rank);
 // Running. The graph must outlive its contexts. in/out: as many numbers as each input/output has; an output may be NULL.
 lbnn_context *lbnn_context_new(const lbnn_graph *);
 void lbnn_context_free(lbnn_context *);
+// A context without memory of its own (R583). It runs in the memory it is given for the call, at least lbnn_workspace() bytes; with less or none it gets its own then.
+lbnn_context *lbnn_context_bare(const lbnn_graph *);
+size_t lbnn_workspace(const lbnn_graph *);
+int lbnn_run_in(lbnn_context *, void *workspace, size_t size, const float *const *in, float *const *out); // 0, or -1 without memory
 void lbnn_threads(lbnn_context *, int n); // from now on it runs with n threads (it then takes locks: not for an audio thread)
 double lbnn_work(const lbnn_graph *); // about how many multiplications one run takes
 size_t lbnn_memory(const lbnn_graph *);

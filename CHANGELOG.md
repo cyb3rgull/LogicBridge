@@ -2,6 +2,40 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.583 (R583) · 31 December 2026
+
+**Session Players play**
+- Bass Player and Keyboard Player regions were empty, and the Drummer left out whole bars. Logic stores the styles of its players in a form that LogicBridge read as empty. All three now play in every bar. For regions made with an older version, press **Regenerate** once.
+
+**Memory**
+- The small neural networks of some effects no longer leave their memory behind. A song with Session Players kept about 260 MB until Logic was closed.
+
+**Windows and dialogs**
+- A project that was saved on another screen no longer opens windows where nobody can reach their title bar.
+- Alt+F4 in a dialog without a close button now cancels it. Before, Logic went on as after OK.
+- The Piano Roll opens at the notes, not at the lowest octave.
+
+**Menus**
+- Menus that are higher than the screen scroll with the mouse wheel.
+- Typing chooses an entry, and searches in Logic's plug-in menus.
+- Pop-up menus in tables work, and submenus open.
+
+**Control surfaces**
+- The MIDI ports can be chosen in *Control Surface Setup*, and the choice is there again after a restart. Before, the menu in the list did nothing. Choose the port of your device: Logic itself turns an input that is set to *Any* into *Invalid Port* at the next start.
+- A list whose entries change while it is open can no longer hang Logic.
+- The modules for the different devices are no longer mistaken for one another.
+
+**Picture**
+- Small animations are shown: waiting Live Loops cells pulse, check marks grow, wheels turn.
+- Chord names on the pads of the play surface, letters like "g" and "q" in low fields, the insertion point in empty fields.
+- Dates and numbers follow the region that is set in Windows.
+
+**Setup**
+- A drive that cannot hold Logic (memory stick with FAT or exFAT, network drive) is recognised before anything is copied.
+
+**For reports**
+- When a crash comes from calls that repeat without end, the log now names them. This is for the crash with Live Loops demo projects ([#2](https://github.com/cyb3rgull/LogicBridge/issues/2)), which could not be reproduced yet.
+
 ## 0.582 (R582) · 30 December 2026
 
 **Fixed**

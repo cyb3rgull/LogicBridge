@@ -1,6 +1,23 @@
 --- a/NSScrollView.m
 +++ b/NSScrollView.m
-@@ -1403,8 +1403,10 @@
+@@ -1374,11 +1374,14 @@
+     frame = [self verticalRulerFrame];
+     [NS_EXTRA(NSScrollView, self)->_verticalRuler setFrame: frame];
+ 
++    // LogicBridge: a scroll view without a scroller can still be scrolled by the program (two that move together: the keys beside
++    // the notes). Laying it out again does not send it back to the start, only into the document.
+     frame = [_clipView bounds];
++    NSPoint kept = [_clipView constrainScrollPoint: frame.origin];
+     if (![self hasVerticalScroller])
+-        frame.origin.y = 0;
++        frame.origin.y = kept.y;
+     if (![self hasHorizontalScroller])
+-        frame.origin.x = 0;
++        frame.origin.x = kept.x;
+     [_clipView setBoundsOrigin: frame.origin];
+ 
+     [self reflectScrolledClipView: _clipView];
+@@ -1403,8 +1406,10 @@
              NSRect clipRect = [_clipView bounds];
              CGFloat heightDiff = docRect.size.height - clipRect.size.height;
              CGFloat widthDiff = docRect.size.width - clipRect.size.width;
@@ -13,7 +30,7 @@
                  [_verticalScroller setEnabled: NO];
                  [_verticalScroller setHidden: NS_EXTRA(NSScrollView, self)->_autohidesScrollers];
              } else {
-@@ -1424,7 +1426,7 @@
+@@ -1424,7 +1429,7 @@
                                                    docRect.size.height];
              }
  

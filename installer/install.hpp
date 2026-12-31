@@ -16,6 +16,8 @@ inline wstring known(const KNOWNFOLDERID& id) {
 	 PWSTR p = nullptr; wstring r; if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_CREATE, nullptr, &p)) && p) r = p; CoTaskMemFree(p); return r; }
 inline Choice standard() { Choice c; c.target = known(FOLDERID_LocalAppData) + L"\\Programs\\Logic Pro"; c.data = known(FOLDERID_LocalAppData) + L"\\Logic Pro"; c.music = known(FOLDERID_Music) + L"\\Logic"; return c; }
 inline UINT64 freeSpace(wstring p) { while (!isDir(p) && p.size() > 3) { const size_t i = p.find_last_of(L'\\'); p = i < 3 ? p.substr(0, 3) : p.substr(0, i); } ULARGE_INTEGER f{}; return GetDiskFreeSpaceExW(p.c_str(), &f, nullptr, nullptr) ? f.QuadPart : 0; }
+// Logic's folders lead to each other: that needs links of folders, which a stick (FAT, exFAT) and a network drive do not have. Asked before anything is copied.
+inline bool canLink(const wstring& p) { if (p.rfind(L"\\\\", 0) == 0) return false; const wstring top = p.substr(0, 3); DWORD flags = 0; if (GetDriveTypeW(top.c_str()) == DRIVE_REMOTE) return false; return !GetVolumeInformationW(top.c_str(), nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) || (flags & FILE_SUPPORTS_REPARSE_POINTS); }
 inline wstring userName() { wchar_t b[257]; DWORD n = 257; wstring r; if (GetUserNameW(b, &n)) for (const wchar_t* c = b; *c; c++) if (*c < 128 && (isalnum(*c) || ((*c == L'_' || *c == L'-' || *c == L'.') && !r.empty()))) r += wchar_t(towlower(*c)); return r.empty() ? L"user" : r; }
 inline void put(const wstring& p, const string& text) { makeDirs(p.substr(0, p.find_last_of(L'\\'))); HANDLE h = CreateFileW(raw(p).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); DWORD n = 0; const bool good = h != INVALID_HANDLE_VALUE && WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr); if (h != INVALID_HANDLE_VALUE) CloseHandle(h); if (!good) throw Failure{Fault::Write, p}; }
 // The icon is named as a file of its own, not as the program: Windows keeps the picture of a program it has seen once, and an installation over an older one went on showing that.
@@ -101,6 +103,7 @@ inline Report install(Source& s, const Bundle& windows, const Choice& c, Progres
 	if (there && !isFile(c.target + L"\\" + kOwn)) { WIN32_FIND_DATAW f{}; HANDLE h = FindFirstFileW((raw(c.target) + L"\\*").c_str(), &f); bool any = false; if (h != INVALID_HANDLE_VALUE) { do any |= wcscmp(f.cFileName, L".") && wcscmp(f.cFileName, L".."); while (FindNextFileW(h, &f)); FindClose(h); } if (any) throw Failure{Fault::Write, c.target}; } // (somebody else's folder)
 	if (there && running(c.target)) throw Failure{Fault::InUse, L""};
 	if (c.target.size() > 90) throw Failure{Fault::Deep, c.target}; // (the runtime reaches 164 characters deep, and its loader opens nothing beyond 260)
+	if (!canLink(c.target) || !canLink(c.data)) throw Failure{Fault::Links, c.target};
 	std::vector<seven::Volume> more; if (s.path.find(L'*') != wstring::npos) more = alsoCarried(); const UINT64 moreBytes = more.empty() ? 0 : carriedBytes();
 	const Contents mine = contents(windows); const UINT64 bytes = s.bytes + mine.bytes + moreBytes, extra = bytes / 12; p.total = std::max<UINT64>(1, bytes + extra); // (the share of the helper is a guess, its progress is real)
 	 if (freeSpace(c.target) < (s.bytes + mine.bytes + moreBytes) / 100 * 108) throw Failure{Fault::Space, L""};
@@ -131,7 +134,7 @@ inline Report install(Source& s, const Bundle& windows, const Choice& c, Progres
 		SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exe.c_str(), nullptr); SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr); // (Explorer draws its icons again)
 	}
 	if (isDir(c.data + L"\\mac-plugins") && isFile(c.target + kManager)) run(L"\"" + c.target + kManager + L"\" --restore", c.target, 60000); // (macOS plug-ins reach into the program's folder, which is new)
-	if (moved) removeTree(old); p.done = p.total; r.windows = lap(); r.all = double(t0.QuadPart - began.QuadPart) / hz.QuadPart; return r;
+	if (moved || isFile(old + L"\\" + kOwn)) removeTree(old); p.done = p.total; r.windows = lap(); r.all = double(t0.QuadPart - began.QuadPart) / hz.QuadPart; return r;
 }
 inline string noted(const wstring& target, const string& key) { const string t = "\n" + slurp(target + L"\\" + kOwn); const size_t i = t.find("\n" + key + "="); return i == string::npos ? "" : t.substr(i + key.size() + 2, t.find('\n', i + 1) - i - key.size() - 2); }
 // Projects that lie among the program's own data go to the user's projects before that data is deleted.

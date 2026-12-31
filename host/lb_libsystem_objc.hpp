@@ -1116,6 +1116,59 @@ inline void DumpGuestStack(const std::uint64_t* sp, std::size_t words, std::uint
 	}
 }
 
+// R583: the stack is used up: the calls that repeat say why, not the last function. On a thread of its own: the one that ran out has no room for it.
+// Counts what looks like a return address (a call stands before it).
+struct Overflow { const std::uint64_t* sp; ULONG_PTR high; DWORD thread; };
+inline DWORD WINAPI ReportOverflow(void* given)
+{
+	const Overflow& o = *static_cast<const Overflow*>(given); const auto images = Images();
+	struct Range { std::uintptr_t begin, end; std::uint64_t text_vm; const char* path; };
+	std::vector<Range> ranges;
+	for (const auto& image : images) {
+		const auto view = View(image.header); if (!view.valid) continue;
+		const auto base = reinterpret_cast<std::uintptr_t>(image.header); const char* id = HeaderIdName(image.header);
+		ranges.push_back({base, base + (view.text_size != 0 ? view.text_size : view.end_vm - view.text_vm), view.text_vm, id ? id : "<main>"});
+	}
+	const auto called = [&](std::uint64_t value) -> const Range* {
+		for (const auto& r : ranges) {
+			if (value < r.begin + 8 || value >= r.end) continue;
+			unsigned char c[7]; SIZE_T got = 0;
+			if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(value - 7), c, 7, &got) || got != 7) return nullptr;
+			const auto indirect = [&](int at) { return c[at] == 0xFF && ((c[at + 1] >> 3) & 7) == 2; };
+			return c[2] == 0xE8 || indirect(1) || indirect(4) || indirect(5) || indirect(3) || indirect(0) ? &r : nullptr;
+		}
+		return nullptr;
+	};
+	const auto say = [&](const char* what, std::size_t n, std::uint64_t value) {
+		const Range* r = called(value); if (r == nullptr) return;
+		const char* name = r->path; if (const char* slash = std::strrchr(name, '/')) name = slash + 1;
+		std::fprintf(stderr, "%s[%zu]=%s+0x%llX\n", what, n, name, static_cast<unsigned long long>(value - r->begin + r->text_vm));
+	};
+	std::fprintf(stderr, "LB_OVERFLOW thread=%lu stack=%llu KB\n", static_cast<unsigned long>(o.thread), static_cast<unsigned long long>((o.high - reinterpret_cast<ULONG_PTR>(o.sp)) >> 10));
+	std::vector<std::uint64_t> all; std::uint64_t last = 0;
+	const std::size_t deep = (o.high - reinterpret_cast<ULONG_PTR>(o.sp)) / sizeof(std::uint64_t);
+	for (std::size_t i = 0; i < deep; ++i) {
+		const std::uint64_t value = o.sp[i]; if (value < 0x10000 || value == last || called(value) == nullptr) continue;
+		last = value; all.push_back(value); if (all.size() <= 60) say("LB_OVERFLOW_CALL", i, value);
+	}
+	std::sort(all.begin(), all.end());
+	std::vector<std::pair<std::size_t, std::uint64_t>> often;
+	for (std::size_t i = 0, j = 0; i < all.size(); i = j) { for (j = i; j < all.size() && all[j] == all[i];) ++j; if (j - i > 8) often.emplace_back(j - i, all[i]); }
+	std::sort(often.rbegin(), often.rend());
+	for (std::size_t i = 0; i < often.size() && i < 40; ++i) say("LB_OVERFLOW_OFTEN", often[i].first, often[i].second);
+	std::fflush(stderr); return 0;
+}
+inline LONG CALLBACK OnOverflow(EXCEPTION_POINTERS* e)
+{
+	static std::atomic<bool> told{false}; static Overflow o;
+	if (e->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW || told.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
+	ULONG_PTR low = 0, high = 0; GetCurrentThreadStackLimits(&low, &high);
+	const auto sp = static_cast<ULONG_PTR>(e->ContextRecord->Rsp) & ~ULONG_PTR(7); if (sp < low || sp >= high) return EXCEPTION_CONTINUE_SEARCH;
+	o = {reinterpret_cast<const std::uint64_t*>(sp), high, GetCurrentThreadId()};
+	if (const HANDLE h = CreateThread(nullptr, 1 << 20, ReportOverflow, &o, 0, nullptr)) { WaitForSingleObject(h, 8000); CloseHandle(h); }
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
 inline std::uintptr_t Resolve(const char* name)
 {
 	if (!Enabled() || name == nullptr) return 0;

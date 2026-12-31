@@ -472,6 +472,19 @@ int DarwinBootstrap::Run(const std::filesystem::path& image_path,
 			SetEnvironmentVariableA("TZFILE", zone.c_str());
 		}
 	}
+	if (lb_objc4::Enabled() && GetEnvironmentVariableW(L"LB_REGION", nullptr, 0) == 0)
+	{
+		wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+		std::string region;
+		if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0)
+			for (const wchar_t* c = name; *c; ++c) region += *c < 128 ? static_cast<char>(*c) : '-';
+		region.erase(0, region.rfind('-') == std::string::npos ? region.size() : region.rfind('-') + 1);
+		if (region.size() == 2 || (region.size() == 3 && region.find_first_not_of("0123456789") == std::string::npos))
+		{
+			options.environment.push_back("LB_REGION=" + region);
+			SetEnvironmentVariableA("LB_REGION", region.c_str());
+		}
+	}
 	if (lb_objc4::Enabled() && GetEnvironmentVariableW(L"LB_WINDOWS_PLACES", nullptr, 0) == 0)
 	{
 		const std::wstring places = WindowsPlaces();

@@ -134,6 +134,8 @@ struct State {
 };
 inline State& S() { static State s; return s; }
 
+inline LRESULT CALLBACK MenuClickHook(int code, WPARAM wp, LPARAM lp);
+inline void MenuHook() { static HHOOK hook = SetWindowsHookExW(WH_MSGFILTER, MenuClickHook, nullptr, GetCurrentThreadId()); (void) hook; } // window thread; it is called in menus and dialogs only
 constexpr UINT kMsgMenu = WM_APP + 7, kMsgPopup = WM_APP + 8, kMsgDecorate = WM_APP + 9, kMsgChrome = WM_APP + 41;
 constexpr UINT kMsgOrder = WM_APP + 42, kMsgWindowFocus = WM_APP + 43, kMsgPointerHold = WM_APP + 44, kMsgCall = WM_APP + 45, kMsgCursor = WM_APP + 46;
 // A plug-in's work on this thread, asked for by another one. The answer to the message comes first: COM refuses calls to other
@@ -607,13 +609,24 @@ inline void FillMouse(Event& e, Win* w, WPARAM wp, LPARAM lp, HWND h, bool cance
 // A decorated window keeps its title bar (and menu bar) inside the work area of its monitor: the guest asks for
 // where its content goes, and a content area at the very top of the screen would put them above the screen's edge.
 // A window that then does not fit is shortened; the guest learns its real frame from the frame event.
+// R583: nor may its title bar be out of reach below the work area or beside it: a project saved on another screen opened there.
 inline bool ClampToWorkArea(RECT& rc)
 {
 	MONITORINFO mi{}; mi.cbSize = sizeof(mi);
-	if (!GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+	if (!MonitorAreas(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi)) return false;
 	const RECT& work = mi.rcWork; bool changed = false;
 	if (rc.top < work.top) { OffsetRect(&rc, 0, work.top - rc.top); changed = true; }
 	const UINT dpi=MonitorDpi(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST));
+	{
+		const LONG caption = GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi), hold = (std::min)(rc.right - rc.left, 4 * caption); // (hold: enough of it to take hold of)
+		if (rc.top + caption > work.bottom) { OffsetRect(&rc, 0, (std::max)(work.top, work.bottom - (rc.bottom - rc.top)) - rc.top); changed = true; }
+		if (rc.right < work.left + hold || rc.left > work.right - hold) {
+			// (beside its screen: maybe on the next one)
+			RECT title{rc.left, rc.top, rc.right, rc.top + caption}, both{}; MONITORINFO next{}; next.cbSize = sizeof next; bool there = false;
+			for (const Display& d : Desktop()) if (IntersectRect(&both, &title, &d.work) && both.right - both.left >= hold) there = true;
+			if (!there) { OffsetRect(&rc, (std::max)(work.left, (std::min)(rc.left, work.right - (rc.right - rc.left))) - rc.left, 0); changed = true; }
+		}
+	}
     const LONG border = GetSystemMetricsForDpi(SM_CYSIZEFRAME,dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi);
 	if (changed && rc.bottom > work.bottom + border) rc.bottom = work.bottom + border;
 	return changed;
@@ -1027,7 +1040,9 @@ inline LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     // ---- native menus ----
-	case WM_ENTERMENULOOP: S().menu_tracking = true; S().stat_since = GetTickCount64(); S().stat_paints = 0; S().stat_presents = 0; S().stat_paint_us = 0; break;
+	case WM_ENTERMENULOOP: S().menu_tracking = true;
+		MenuHook();
+		 S().stat_since = GetTickCount64(); S().stat_paints = 0; S().stat_presents = 0; S().stat_paint_us = 0; break;
 	case WM_EXITMENULOOP:
 		S().menu_tracking = false;
 		if (std::getenv("LB_TRACE_MENU"))
@@ -1127,9 +1142,101 @@ inline bool MenuEntryAt(HMENU menu, POINT at, HMENU& in, int& item)
 	const int hit = MenuItemFromPoint(nullptr, menu, at); if (hit < 0) return false;
 	in = menu; item = hit; return true;
 }
+// R583: the wheel scrolls a menu that is longer than the screen (Windows menus only have their two arrows; each step is a press on one of them), and
+// a menu that begins with a search field (Logic's plug-in menus) is searched by typing: the menu stays open, the guest fills it anew.
+constexpr UINT kMnSelectItem = 0x1E5, kMnGetMenu = 0x1E1, kMnSizeWindow = 0x1E2, kMnCloseHierarchy = 0x1E4, kMnButtonDown = 0x1ED;
+constexpr WPARAM kMnNoItem = 0xFFFFFFFF, kMnArrowDown = 0xFFFFFFFC, kMnArrowUp = 0xFFFFFFFD;
+constexpr UINT kMsgMenuFilled = WM_APP + 54, kMenuSearchRow = 0xFFFE, kMenuSearchChanged = 0xFFFFFFFF;
+struct MenuSearch { std::atomic<bool> on{false}; std::mutex lock; std::wstring text; HANDLE changed = nullptr, done = nullptr; bool placed = false; POINT place{}; };
+inline MenuSearch menuSearch;
+inline HWND MenuWindowOf(HMENU menu)
+{
+	struct Find { HMENU menu; HWND found; } f{menu, nullptr};
+	EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM lp) -> BOOL {
+		auto* f = reinterpret_cast<Find*>(lp); wchar_t name[16] = L""; GetClassNameW(h, name, 16);
+		if (std::wcscmp(name, L"#32768") == 0 && reinterpret_cast<HMENU>(SendMessageW(h, kMnGetMenu, 0, 0)) == f->menu) { f->found = h; return FALSE; }
+		return TRUE;
+	}, reinterpret_cast<LPARAM>(&f));
+	return f.found;
+}
+inline bool MenuWheel(const MSG* m, POINT at)
+{
+	static int rest = 0; static HWND last = nullptr;
+	HWND h = WindowFromPoint(at); wchar_t name[16] = L""; if (h) GetClassNameW(h, name, 16);
+	if (std::wcscmp(name, L"#32768") != 0) return false;
+	HMENU menu = reinterpret_cast<HMENU>(SendMessageW(h, kMnGetMenu, 0, 0)); const int n = menu ? GetMenuItemCount(menu) : 0; if (n <= 0) return false;
+	RECT first{}, end{}, win{}; GetWindowRect(h, &win);
+	if (!GetMenuItemRect(nullptr, menu, 0, &first) || !GetMenuItemRect(nullptr, menu, static_cast<UINT>(n - 1), &end) || end.bottom - first.top <= win.bottom - win.top) return true; // (all of it is there)
+	const int delta = GET_WHEEL_DELTA_WPARAM(m->wParam); UINT lines = 3; SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+	if (last != h || (rest < 0) != (delta < 0)) rest = 0;
+	last = h; const int page = (std::max)(1, static_cast<int>((win.bottom - win.top) / (std::max)(1L, first.bottom - first.top)) - 2);
+	rest += delta * (lines == WHEEL_PAGESCROLL ? page : (std::min)(static_cast<int>(lines), page));
+	const int rows = rest / WHEEL_DELTA; if (rows == 0) return true;
+	rest -= rows * WHEEL_DELTA;
+	for (int i = std::abs(rows); i > 0; --i) SendMessageW(h, kMnButtonDown, rows < 0 ? kMnArrowDown : kMnArrowUp, 0);
+	const int under = MenuItemFromPoint(nullptr, menu, at); // (the entry now under the pointer; this also ends the press on the arrow)
+	SendMessageW(h, kMnSelectItem, under >= 0 ? static_cast<WPARAM>(under) : kMnNoItem, 0);
+	return true;
+}
+// A key for the search; true: Windows does not see it.
+inline bool MenuSearchKey(const MSG* m, HMENU root)
+{
+	auto& s = menuSearch; if (!s.on.load()) return false;
+	{
+		std::lock_guard l(s.lock);
+		if (m->message == WM_KEYDOWN && m->wParam == VK_ESCAPE && !s.text.empty()) s.text.clear(); // the first Esc empties the field
+		else if (m->message == WM_CHAR && m->wParam == 8) { if (s.text.empty()) return true; if (s.text.size() > 1 && IS_LOW_SURROGATE(s.text.back())) s.text.pop_back(); s.text.pop_back(); }
+		else if (m->message == WM_CHAR && m->wParam >= 0x20 && m->wParam != 0x7F && !(m->wParam == 0x20 && s.text.empty())) { if (s.text.size() < 80) s.text.push_back(static_cast<wchar_t>(m->wParam)); }
+		else return false;
+	}
+	// Submenus close first: the guest takes their entries away.
+	if (HWND h = MenuWindowOf(root)) {
+		RECT rc{}; if (!s.placed && GetWindowRect(h, &rc)) { s.placed = true; s.place = {rc.left, rc.top}; }
+		SendMessageW(h, kMnSelectItem, kMnNoItem, 0); SendMessageW(h, kMnCloseHierarchy, 0, 0);
+	}
+	SetEvent(s.changed); return true;
+}
+// The guest has filled the open menu anew: its size, its place on the screen, and the first hit is the chosen entry (Enter takes it).
+inline void MenuFilled(HMENU root)
+{
+	HWND h = MenuWindowOf(root); if (!h) return;
+	SendMessageW(h, kMnSizeWindow, 1, 0); InvalidateRect(h, nullptr, TRUE);
+	RECT rc{}; MONITORINFO info{}; info.cbSize = sizeof info; const POINT at = menuSearch.place; // (where it opened, as far as it fits there)
+	if (GetWindowRect(h, &rc) && MonitorAreas(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &info)) {
+		const LONG x = (std::max)(info.rcWork.left, (std::min)(at.x, info.rcWork.right - (rc.right - rc.left))), y = (std::max)(info.rcMonitor.top, (std::min)(at.y, info.rcMonitor.bottom - (rc.bottom - rc.top)));
+		if (x != rc.left || y != rc.top) SetWindowPos(h, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	bool typed; { std::lock_guard l(menuSearch.lock); typed = !menuSearch.text.empty(); }
+	if (!typed) return;
+	for (int n = GetMenuItemCount(root), i = 0; i < n; ++i) {
+		MENUITEMINFOW mii{}; mii.cbSize = sizeof mii; mii.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID;
+		if (!GetMenuItemInfoW(root, static_cast<UINT>(i), TRUE, &mii) || (mii.fType & MFT_SEPARATOR) || (mii.fState & MFS_DISABLED) || mii.wID == kMenuSearchRow) continue;
+		SendMessageW(h, kMnSelectItem, static_cast<WPARAM>(i), 0); break;
+	}
+}
+// The entry that is highlighted in the last open submenu.
+inline bool MenuEntryLit(HMENU menu, HMENU& in, int& item)
+{
+	for (int n = GetMenuItemCount(menu), i = 0; i < n; ++i) {
+		MENUITEMINFOW mii{}; mii.cbSize = sizeof mii; mii.fMask = MIIM_STATE | MIIM_SUBMENU;
+		if (!GetMenuItemInfoW(menu, static_cast<UINT>(i), TRUE, &mii) || !(mii.fState & MFS_HILITE)) continue;
+		if (mii.hSubMenu && MenuWindowOf(mii.hSubMenu) && MenuEntryLit(mii.hSubMenu, in, item)) return true;
+		in = menu; item = i; return true;
+	}
+	return false;
+}
 inline LRESULT CALLBACK MenuClickHook(int code, WPARAM wp, LPARAM lp)
 {
 	auto& c = menuClick; const MSG* m = reinterpret_cast<const MSG*>(lp);
+	if (code == MSGF_MENU && m && m->message == WM_MOUSEWHEEL && MenuWheel(m, m->pt)) return 1;
+	if (code == MSGF_MENU && m && c.root && MenuSearchKey(m, c.root)) return 1;
+	if (code == MSGF_MENU && m && c.root && m->message == WM_KEYDOWN && m->wParam == VK_RETURN) { // Enter takes such an entry as a click does
+		HMENU menu = nullptr; int item = -1; MENUITEMINFOW mii{}; mii.cbSize = sizeof(mii); mii.fMask = MIIM_DATA | MIIM_ID | MIIM_SUBMENU | MIIM_STATE;
+		if (MenuEntryLit(c.root, menu, item) && GetMenuItemInfoW(menu, static_cast<UINT>(item), TRUE, &mii)) {
+			if (mii.wID == kMenuSearchRow) return 1;
+			if (mii.hSubMenu && mii.dwItemData == kMenuEntryChosen && !(mii.fState & MFS_DISABLED)) { c.chosen = mii.wID; EndMenu(); return 1; }
+		}
+	}
 	if (code == MSGF_MENU && c.root && m && (m->message == WM_LBUTTONDOWN || m->message == WM_LBUTTONDBLCLK || m->message == WM_LBUTTONUP)) {
 		const POINT at = m->pt;
 		HMENU menu = nullptr; int item = -1; const bool hit = MenuEntryAt(c.root, at, menu, item);
@@ -1138,6 +1245,7 @@ inline LRESULT CALLBACK MenuClickHook(int code, WPARAM wp, LPARAM lp)
 		else {
 			const bool same = c.pressed ? menu == c.menu && item == c.item : GetTickCount64() - c.since > 300 && (std::abs(at.x - c.opened.x) > 8 || std::abs(at.y - c.opened.y) > 8);
 			c.pressed = true; c.menu = nullptr; c.item = -1;
+			if (hit && menu == c.root && menuSearch.on.load() && GetMenuItemID(menu, item) == kMenuSearchRow) return 1; // (the search field stays)
 			MENUITEMINFOW mii{}; mii.cbSize = sizeof(mii); mii.fMask = MIIM_DATA | MIIM_ID | MIIM_SUBMENU | MIIM_STATE;
 			if (hit && same && GetMenuItemInfoW(menu, static_cast<UINT>(item), TRUE, &mii) && mii.hSubMenu && mii.dwItemData == kMenuEntryChosen && !(mii.fState & MFS_DISABLED)) {
 				c.chosen = mii.wID; EndMenu(); return 1;
@@ -1166,7 +1274,7 @@ struct TitleReq { Win* w; std::wstring title; };
 // is a maximised one here too. Each window is looked at once.
 inline bool FillsWorkArea(HWND h)
 {
-    RECT r{}; MONITORINFO m{sizeof m}; if (!GetWindowRect(h, &r) || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m)) return false;
+    RECT r{}; MONITORINFO m{sizeof m}; if (!GetWindowRect(h, &r) || !MonitorAreas(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m)) return false;
     const RECT& a = m.rcWork; return r.left <= a.left && r.top <= a.top + 1 && r.right >= a.right && r.bottom >= a.bottom - 1;
 }
 inline void MaximizeInitialDocument(Win* w)
@@ -1345,7 +1453,7 @@ inline LRESULT CALLBACK ControlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		// as far as its top allows, decorated or not.
 		{
 			MONITORINFO mi{}; mi.cbSize = sizeof(mi);
-			if (GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) && rc.bottom > mi.rcWork.bottom) {
+			if (MonitorAreas(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) && rc.bottom > mi.rcWork.bottom) {
 				const LONG up = (std::min)(rc.bottom - mi.rcWork.bottom, (std::max)(0L, rc.top - mi.rcWork.top));
 				if (up > 0) { OffsetRect(&rc, 0, -up); clamped = true; }
 			}
@@ -1466,7 +1574,7 @@ inline LRESULT CALLBACK ControlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		// Placed before it is shown (where it first appears): not below the work area (see kMsgCreate).
 		if (!IsWindowVisible(r->w->hwnd)) {
 			MONITORINFO mi{}; mi.cbSize = sizeof(mi);
-			if (GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) && rc.bottom > mi.rcWork.bottom) {
+			if (MonitorAreas(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi) && rc.bottom > mi.rcWork.bottom) {
 				const LONG up = (std::min)(rc.bottom - mi.rcWork.bottom, (std::max)(0L, rc.top - mi.rcWork.top));
 				if (up > 0) { OffsetRect(&rc, 0, -up); clamped = true; }
 			}
@@ -1541,9 +1649,8 @@ inline LRESULT CALLBACK ControlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
 		S().in_popup = true; lb_menu_open = true;
 		menuClick = MenuClick{r->menu}; GetCursorPos(&menuClick.opened); menuClick.since = GetTickCount64();
-		HHOOK clicks = SetWindowsHookExW(WH_MSGFILTER, MenuClickHook, nullptr, GetCurrentThreadId());
+		MenuHook();
 		r->result = static_cast<UINT>(TrackPopupMenu(r->menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, r->x, r->y, 0, r->w->hwnd, nullptr));
-		if (clicks) UnhookWindowsHookEx(clicks);
 		if (r->result == 0) r->result = menuClick.chosen;
 		menuClick = MenuClick{};
         if (byPosition) {
@@ -1554,8 +1661,10 @@ inline LRESULT CALLBACK ControlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         ForgetPress(r->w->hwnd);
         S().in_popup = false; lb_menu_open = false;
 		PostMessageW(r->w->hwnd, WM_NULL, 0, 0);
+		if (wp == 1) SetEvent(menuSearch.done);
 		return 0;
 	}
+	case kMsgMenuFilled: MenuFilled(reinterpret_cast<HMENU>(lp)); return 0;
 	case kMsgShow: {
 		auto* w = reinterpret_cast<Win*>(lp);
         TraceWindow(w, wp ? "show" : "hide", static_cast<int>(wp));
@@ -2008,7 +2117,9 @@ LB_SYSV inline std::uint64_t MenuCreate(std::uint32_t bar)
 	DarkMenus();
 	if (!S().menu_ready) S().menu_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	HMENU m = bar ? CreateMenu() : CreatePopupMenu();
-	MENUINFO mi{}; mi.cbSize = sizeof(mi); mi.fMask = MIM_STYLE; mi.dwStyle = MNS_NOTIFYBYPOS; SetMenuInfo(m, &mi);
+	MENUINFO mi{}; mi.cbSize = sizeof(mi); mi.fMask = MIM_STYLE; mi.dwStyle = MNS_NOTIFYBYPOS;
+	if (std::getenv("LB_TEST_SCREEN") && !bar) { MONITORINFO i{}; i.cbSize = sizeof i; if (MonitorAreas(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &i)) { mi.fMask |= MIM_MAXHEIGHT; mi.cyMax = static_cast<UINT>(i.rcMonitor.bottom - i.rcMonitor.top); } }
+	SetMenuInfo(m, &mi);
 	return reinterpret_cast<std::uint64_t>(m);
 }
 LB_SYSV inline void MenuDestroy(std::uint64_t menu) { if (menu) DestroyMenu(reinterpret_cast<HMENU>(menu)); }
@@ -2043,6 +2154,27 @@ LB_SYSV inline void MenuAnchor(MenuEventAnchor* value)
 {
     if (value) std::swap(contextAnchor, *value);
 }
+// A menu that is searched by typing (R583): MenuSearchMode(1), then MenuPopup() answers kMenuSearchChanged for each change of the text; the guest
+// reads it, fills the menu and goes on waiting with MenuPopupMore().
+inline const UINT* menuSearched = nullptr; // guest thread
+inline std::uint32_t MenuSearchWait()
+{
+	HANDLE both[2] = {menuSearch.done, menuSearch.changed};
+	if (WaitForMultipleObjects(2, both, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) return kMenuSearchChanged;
+	menuSearch.on = false; return *menuSearched;
+}
+LB_SYSV inline void MenuSearchMode(std::uint32_t on)
+{
+	auto& s = menuSearch; std::lock_guard l(s.lock); s.text.clear(); s.placed = false;
+	if (!s.changed) { s.changed = CreateEventW(nullptr, FALSE, FALSE, nullptr); s.done = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+	s.on = on != 0;
+}
+LB_SYSV inline void MenuSearchText(char* out, std::uint32_t size)
+{
+	std::lock_guard l(menuSearch.lock); const auto& t = menuSearch.text; const int n = WideCharToMultiByte(CP_UTF8, 0, t.data(), static_cast<int>(t.size()), out, static_cast<int>(size) - 1, nullptr, nullptr);
+	out[n > 0 ? n : 0] = 0;
+}
+LB_SYSV inline std::uint32_t MenuPopupMore(std::uint64_t menu) { SendMessageW(S().msg_window, kMsgMenuFilled, 0, static_cast<LPARAM>(menu)); return MenuSearchWait(); }
 // Shows a context menu at a screen position and waits; answers the chosen item's identifier, 0 for none.
 LB_SYSV inline std::uint32_t MenuPopup(std::uint64_t handle, std::uint64_t menu, double sx, double sy)
 {
@@ -2068,6 +2200,11 @@ LB_SYSV inline std::uint32_t MenuPopup(std::uint64_t handle, std::uint64_t menu,
         sx=d.pixelX(sx/WireScale()); sy=d.pixelY(sy/WireScale());
     }
     struct PopupReq { Win* w; HMENU menu; int x, y; UINT result; } r{win, reinterpret_cast<HMENU>(menu), static_cast<int>(sx), static_cast<int>(sy), 0};
+	if (menuSearch.on.load()) { // (the request outlives this call: it is answered with each change of the search, see MenuPopupMore)
+		static PopupReq held; held = r; ResetEvent(menuSearch.changed); ResetEvent(menuSearch.done); menuSearched = &held.result;
+		PostMessageW(S().msg_window, kMsgPopup, 1, reinterpret_cast<LPARAM>(&held));
+		return MenuSearchWait();
+	}
 	SendMessageW(S().msg_window, kMsgPopup, 0, reinterpret_cast<LPARAM>(&r));
     if (std::getenv("LB_TRACE_MENU"))
         std::fprintf(stderr,"LB_MENU popup result=%u\n",r.result);
@@ -2221,7 +2358,7 @@ inline std::uintptr_t Resolve(const char* name)
 		LB_E("lbws_next_event", NextEvent), LB_E("lbws_mouse_location", MouseLocation), LB_E("lbws_mouse_buttons", MouseButtons), LB_E("lbws_beep", Beep), LB_E("lbws_pointer_hold", PointerHold), LB_E("lbws_window_sizing", WindowSizing), LB_E("lbws_window_takes", WindowTakes), LB_E("lbws_cursor_named", CursorNamed), LB_E("lbws_cursor_image", CursorImage), LB_E("lbws_cursor_set", CursorSet),
 		LB_E("lbws_double_click_interval", DoubleClickInterval),
 		LB_E("lbws_menu_create", MenuCreate), LB_E("lbws_menu_destroy", MenuDestroy), LB_E("lbws_menu_reset", MenuReset),
-		LB_E("lbws_menu_append", MenuAppend), LB_E("lbws_window_set_menu", WindowSetMenu), LB_E("lbws_menu_popup", MenuPopup), LB_E("lbws_menu_anchor", MenuAnchor),
+		LB_E("lbws_menu_append", MenuAppend), LB_E("lbws_window_set_menu", WindowSetMenu), LB_E("lbws_menu_popup", MenuPopup), LB_E("lbws_menu_search", MenuSearchMode), LB_E("lbws_menu_search_text", MenuSearchText), LB_E("lbws_menu_popup_more", MenuPopupMore), LB_E("lbws_menu_anchor", MenuAnchor),
 		LB_E("lbws_menu_ready", MenuReady), LB_E("lbws_screen_scale", ScreenScale), LB_E("lbws_screen_refresh_rate", ScreenRefreshRate), LB_E("lbws_wait_vblank", WaitVblank), LB_E("lbws_current_thread_id", CurrentThreadId), LB_E("lbws_menu_tracking", MenuTracking), LB_E("lbws_screen_content_area", ScreenContentArea),
 		LB_E("lbws_key_symbol", KeySymbol), LB_E("lbws_user_alert", UserAlert), LB_E("lbws_compose", Compose), LB_E("lbws_keyboard_layout_name", KeyboardLayoutName),
 	};

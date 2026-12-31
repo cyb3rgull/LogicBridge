@@ -1542,10 +1542,45 @@
          [self saveFrameUsingName: _autosaveFrameName];
          [self postNotificationName: NSWindowDidResizeNotification];
          if (NS_EXTRA(NSWindow, self)->_fullScreenTransition != FullScreenIdle) {
-@@ -5586,6 +6383,34 @@
-     return [NSApp modalWindow] != self;
+@@ -5562,7 +6359,32 @@
+     [self display];
  }
  
++// The button that Esc presses (Cancel), or nil.
++static NSButton *LBCancelButton(NSView *view) {
++    for (NSView *sub in [view subviews]) {
++        if ([sub isHidden])
++            continue;
++        if ([sub isKindOfClass: [NSButton class]] && [[(NSButton *) sub keyEquivalent] isEqual: @"\033"] && [(NSButton *) sub isEnabled])
++            return (NSButton *) sub;
++        NSButton *found = LBCancelButton(sub);
++        if (found != nil)
++            return found;
++    }
++    return nil;
++}
++// Windows asks a window to close (Alt+F4, the taskbar). One without a close button of its own cannot be closed on macOS; a dialog on Windows is
++// cancelled then. (Ending the modal session instead made Logic go on as after OK: the bounce dialog went on to ask for the file.)
+ - (void) platformWindowWillClose: (CGWindow *) window {
++    NSButton *close = [self standardWindowButton: NSWindowCloseButton];
++    if (!([self styleMask] & NSWindowStyleMaskClosable) || (close != nil && ![close isEnabled])) {
++        NSButton *cancel = LBCancelButton([self contentView]);
++        if (cancel != nil) {
++            [cancel performClick: nil];
++            return;
++        }
++        if ([NSApp modalWindow] == self)
++            return;
++    }
+     [self performClose: nil];
+ }
+ 
+@@ -5584,6 +6406,34 @@
+     }
+ 
+     return [NSApp modalWindow] != self;
++}
++
 +// The pointer moved in this window, or left it: the window it was in before hears of it, too.
 +- (void) _followPointer {
 +    NSWindow *before = lbPointerWindow;
@@ -1572,12 +1607,10 @@
 +            if ([area owner] == view && ([area options] & NSTrackingMouseMoved) != 0 && [area _mouseInside])
 +                return YES;
 +    return NO;
-+}
-+
+ }
+ 
  - (BOOL) platformWindowSetCursorEvent: (CGWindow *) window {
-     NSMutableArray *exited = [NSMutableArray array];
-     NSMutableArray *entered = [NSMutableArray array];
-@@ -5603,9 +6428,14 @@
+@@ -5603,9 +6453,14 @@
      [self _resetTrackingAreas];
      [self _dismissLostToolTip];
  
@@ -1593,7 +1626,7 @@
          id owner = [area owner];
  
          if ([area _isToolTip]) {
-@@ -5695,7 +6525,7 @@
+@@ -5695,7 +6550,7 @@
                  mouseWasInside && !mouseIsInside) {
                  [exited addObject: area];
              }
@@ -1602,7 +1635,7 @@
                  [self acceptsMouseMovedEvents]) {
                  [moved addObject: area];
              }
-@@ -6131,6 +6961,7 @@
+@@ -6131,6 +6986,7 @@
          NSToolbar *toolbar = _toolbar;
          if ([toolbar _view] != nil && ![[toolbar _view] isHidden])
              result.size.height -= [[toolbar _view] frame].size.height;
@@ -1610,7 +1643,7 @@
      } else {
          result = [self contentRectForFrameRect: frame];
      }
-@@ -6303,6 +7134,58 @@
+@@ -6303,6 +7159,58 @@
      if (NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers == nil)
          NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers = [[NSMutableArray alloc] init];
      [NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers addObject: controller];
@@ -1669,7 +1702,7 @@
  }
  
  @end
-@@ -6326,6 +7209,7 @@
+@@ -6326,6 +7234,7 @@
      if (accessories == nil)
          accessories = NS_EXTRA(NSWindow, self)->_titlebarAccessoryViewControllers = [[NSMutableArray alloc] init];
      [accessories insertObject: controller atIndex: index];
@@ -1677,7 +1710,7 @@
  }
  
  - (void) removeTitlebarAccessoryViewControllerAtIndex: (NSInteger) index {
-@@ -6337,7 +7221,11 @@
+@@ -6337,7 +7246,11 @@
                      format: @"-[NSWindow removeTitlebarAccessoryViewControllerAtIndex:]: index %ld is out of range",
                              (long) index];
      }

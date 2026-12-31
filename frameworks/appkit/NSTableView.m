@@ -2873,6 +2873,12 @@ static void fillBackgroundRect(NSColor *color, NSRect rect) {
         // LogicBridge (R548): with the values its bindings show, as in preparedCellAtColumn:row:. A check box of a bound column (Hide and Ignore in
         // Logic's Plug-in Manager) always began with off, so a click could only ever switch it on.
         [clickedColumnObject prepareCell: clickedCell inRow: NS_EXTRA(NSTableView, self)->_clickedRow];
+        // LogicBridge (R583): one cell draws all rows, and they are drawn while its menu is open: Logic fills the menu for each (the ports in its Control
+        // Surfaces Setup), so the open menu became another row's. The menu belongs to a copy, as on macOS, which copies a cell before it tracks the mouse.
+        if ([clickedCell isKindOfClass: [NSPopUpButtonCell class]]) {
+            clickedCell = [[clickedCell copy] autorelease];
+            [clickedCell setControlView: self];
+        }
         id shown = [[(id) [clickedCell objectValue] retain] autorelease];
 
         if ([clickedCell trackMouse: event

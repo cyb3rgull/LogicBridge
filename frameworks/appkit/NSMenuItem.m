@@ -42,6 +42,7 @@ static char kMenuItemAutoLocKey;
 static char kMenuItemAutoMirrorKey;
 static char kMenuItemMatchImageKey;
 
+extern NSString *LBKeyEquivalentText(NSMenuItem *item) __attribute__((visibility("hidden"))); // Win32.backend/Win32Display.m
 @implementation NSMenuItem
 
 NS_EXTRA_SYNTHESIZE_ASSIGN(NSMenuItem, alternate, _alternate, BOOL, isAlternate, setAlternate:)
@@ -597,45 +598,8 @@ static NSString *keyEquivalentKeyName(NSString *key, BOOL symbols) {
     if ([key length] == 0)
         return @"";
 
-    NSUInteger mask = NS_EXTRA(NSMenuItem, self)->_keyEquivalentModifierMask;
-    BOOL command = (mask & NSCommandKeyMask) != 0;
-    BOOL control = (mask & NSControlKeyMask) != 0;
-    BOOL alt = (mask & NSAlternateKeyMask) != 0;
-    // an upper-case key equivalent implies Shift
-    BOOL shift = (mask & NSShiftKeyMask) != 0 || ![key isEqualToString: [key lowercaseString]];
-    BOOL controlIsCommand = NO;
-
-    // Control and Command together are two keys, so Control is not Command's stand-in.
-    if (command && !control && [key length] == 1) {
-        NSEventModifierFlags chord = (mask & ~NSCommandKeyMask) | NSControlKeyMask;
-        unichar lower = [[key lowercaseString] characterAtIndex: 0];
-
-        controlIsCommand = [[NSDisplay currentDisplay] controlStandsInForCommand: chord
-                                                                    keyEquivalent: lower];
-    }
-
-    NSMutableString *result = [NSMutableString string];
-
-    if (controlIsCommand) {
-        [result appendString: LBKeyWord(@"Ctrl+")];
-        if (alt)
-            [result appendString: @"Alt+"];
-        if (shift)
-            [result appendString: LBKeyWord(@"Shift+")];
-        [result appendString: keyEquivalentKeyName(key, NO)];
-        return result;
-    }
-
-    if (control)
-        [result appendString: @"\u2303"];
-    if (alt)
-        [result appendString: @"\u2325"];
-    if (shift)
-        [result appendString: @"\u21E7"];
-    if (command)
-        [result appendString: @"\u2318"];
-    [result appendString: keyEquivalentKeyName(key, YES)];
-    return result;
+    // As the Windows menus show it (R583: pop-up buttons still had the Mac's signs).
+    return LBKeyEquivalentText(self) ?: @"";
 }
 
 - (NSString *) description {

@@ -2,7 +2,7 @@
 #pragma once
 #include <windows.h>
 #include <string>
-struct Words { const wchar_t *drop, *over, *dropText, *pickFile, *pickFolder, *look, *again, *found, *foundText, *install, *language, *place, *change, *space, *desktop, *projects, *copy, *copyMore, *compare, *compareMore, *windows, *windowsMore, *last, *lastMore, *cancel, *done, *doneDesktop, *doneMenu, *open, *notLogic, *notLogicMore, *damaged, *damagedMore, *version, *versionMore, *full, *fullMore, *inUse, *inUseMore, *noWrite, *noWriteMore, *tooDeep, *noRead, *noReadMore, *remove, *removeMore, *removeYes, *removed, *removedMore, *keep, *removing, *removingMore, *carried; };
+struct Words { const wchar_t *drop, *over, *dropText, *pickFile, *pickFolder, *look, *again, *found, *foundText, *install, *language, *place, *change, *space, *desktop, *projects, *copy, *copyMore, *compare, *compareMore, *windows, *windowsMore, *last, *lastMore, *cancel, *done, *doneDesktop, *doneMenu, *open, *notLogic, *notLogicMore, *damaged, *damagedMore, *version, *versionMore, *full, *fullMore, *inUse, *inUseMore, *noWrite, *noWriteMore, *tooDeep, *noLinks, *noRead, *noReadMore, *remove, *removeMore, *removeYes, *removed, *removedMore, *keep, *removing, *removingMore, *carried; };
 struct SetupLanguage { const wchar_t *locale, *logic, *name; bool comma; const wchar_t* percent; const Words* words; };
 inline const Words kWords_de = {
 	L"Zieh dein Logic Pro hier rein", // drop
@@ -47,6 +47,7 @@ inline const Words kWords_de = {
 	L"Hier darf ich nicht schreiben", // noWrite
 	L"„{}“ lässt sich nicht beschreiben. Wähle einen anderen Speicherort.", // noWriteMore
 	L"„{}“ liegt zu tief verschachtelt. Wähle einen Ordner mit kürzerem Pfad.", // tooDeep
+	L"„{}“ liegt auf einem Laufwerk, das Logic nicht aufnehmen kann. Wähle ein eingebautes Laufwerk mit dem Dateisystem NTFS.", // noLinks
 	L"Das lässt sich nicht lesen", // noRead
 	L"„{}“ ist nicht erreichbar oder beschädigt. Prüfe das Laufwerk oder kopiere die Datei noch einmal.", // noReadMore
 	L"Logic Pro entfernen?", // remove
@@ -102,6 +103,7 @@ inline const Words kWords_en = {
 	L"I can’t write here", // noWrite
 	L"“{}” can’t be written to. Choose another location.", // noWriteMore
 	L"“{}” is nested too deeply. Choose a folder with a shorter path.", // tooDeep
+	L"“{}” is on a drive that cannot hold Logic. Choose a built-in drive with the NTFS file system.", // noLinks
 	L"This can’t be read", // noRead
 	L"“{}” is unavailable or damaged. Check the drive or copy the file again.", // noReadMore
 	L"Remove Logic Pro?", // remove
@@ -157,6 +159,7 @@ inline const Words kWords_es = {
 	L"Aquí no puedo escribir", // noWrite
 	L"No se puede escribir en «{}». Elige otra ubicación.", // noWriteMore
 	L"«{}» está en una ruta demasiado larga. Elige una carpeta con una ruta más corta.", // tooDeep
+	L"«{}» está en una unidad que no puede alojar Logic. Elige una unidad interna con el sistema de archivos NTFS.", // noLinks
 	L"No se puede leer", // noRead
 	L"«{}» no está disponible o está dañado. Comprueba la unidad o vuelve a copiar el archivo.", // noReadMore
 	L"¿Eliminar Logic Pro?", // remove
@@ -212,6 +215,7 @@ inline const Words kWords_fr = {
 	L"Impossible d’écrire ici", // noWrite
 	L"Impossible d’écrire dans « {} ». Choisis un autre emplacement.", // noWriteMore
 	L"« {} » est imbriqué trop profondément. Choisis un dossier au chemin plus court.", // tooDeep
+	L"« {} » se trouve sur un lecteur qui ne peut pas accueillir Logic. Choisis un lecteur interne au format NTFS.", // noLinks
 	L"Lecture impossible", // noRead
 	L"« {} » est inaccessible ou endommagé. Vérifie le disque ou copie de nouveau le fichier.", // noReadMore
 	L"Supprimer Logic Pro ?", // remove
@@ -267,6 +271,7 @@ inline const Words kWords_it = {
 	L"Qui non posso scrivere", // noWrite
 	L"Non è possibile scrivere in “{}”. Scegli un’altra posizione.", // noWriteMore
 	L"“{}” ha un percorso troppo lungo. Scegli una cartella con un percorso più breve.", // tooDeep
+	L"“{}” si trova su un’unità che non può contenere Logic. Scegli un’unità interna con file system NTFS.", // noLinks
 	L"Lettura non riuscita", // noRead
 	L"“{}” non è raggiungibile o è danneggiato. Controlla l’unità o copia di nuovo il file.", // noReadMore
 	L"Rimuovere Logic Pro?", // remove
@@ -322,6 +327,7 @@ inline const Words kWords_ja = {
 	L"ここには書き込めません", // noWrite
 	L"「{}」に書き込めません。別の保存場所を選んでください。", // noWriteMore
 	L"「{}」はパスが長すぎます。より短いパスのフォルダを選んでください。", // tooDeep
+	L"「{}」のドライブにはLogicをインストールできません。NTFSでフォーマットされた内蔵ドライブを選んでください。", // noLinks
 	L"読み込めません", // noRead
 	L"「{}」にアクセスできないか、破損しています。ドライブを確認するか、ファイルをもう一度コピーしてください。", // noReadMore
 	L"Logic Proを削除しますか？", // remove
@@ -377,6 +383,7 @@ inline const Words kWords_ko = {
 	L"여기에 쓸 수 없습니다", // noWrite
 	L"‘{}’에 쓸 수 없습니다. 다른 위치를 선택하세요.", // noWriteMore
 	L"‘{}’의 경로가 너무 깁니다. 경로가 더 짧은 폴더를 선택하세요.", // tooDeep
+	L"‘{}’이(가) 있는 드라이브에는 Logic을 설치할 수 없습니다. NTFS로 포맷된 내장 드라이브를 선택하세요.", // noLinks
 	L"읽을 수 없습니다", // noRead
 	L"‘{}’에 접근할 수 없거나 손상되었습니다. 드라이브를 확인하거나 파일을 다시 복사하세요.", // noReadMore
 	L"Logic Pro를 제거할까요?", // remove
@@ -432,6 +439,7 @@ inline const Words kWords_pt = {
 	L"Não posso gravar aqui", // noWrite
 	L"Não é possível gravar em “{}”. Escolha outro local.", // noWriteMore
 	L"“{}” tem um caminho longo demais. Escolha uma pasta com caminho mais curto.", // tooDeep
+	L"“{}” está em uma unidade que não pode receber o Logic. Escolha uma unidade interna com o sistema de arquivos NTFS.", // noLinks
 	L"Não foi possível ler", // noRead
 	L"“{}” não está acessível ou está danificado. Verifique a unidade ou copie o arquivo outra vez.", // noReadMore
 	L"Remover o Logic Pro?", // remove
@@ -487,6 +495,7 @@ inline const Words kWords_zh_CN = {
 	L"无法写入此处", // noWrite
 	L"无法写入“{}”。请选择其他位置。", // noWriteMore
 	L"“{}”的路径过长。请选择路径较短的文件夹。", // tooDeep
+	L"“{}”所在的磁盘无法安装 Logic。请选择使用 NTFS 文件系统的内置磁盘。", // noLinks
 	L"无法读取", // noRead
 	L"“{}”无法访问或已损坏。请检查驱动器或重新拷贝文件。", // noReadMore
 	L"要移除 Logic Pro 吗？", // remove
@@ -542,6 +551,7 @@ inline const Words kWords_zh_TW = {
 	L"無法寫入此處", // noWrite
 	L"無法寫入「{}」。請選擇其他位置。", // noWriteMore
 	L"「{}」的路徑過長。請選擇路徑較短的檔案夾。", // tooDeep
+	L"「{}」所在的磁碟無法安裝 Logic。請選擇使用 NTFS 檔案系統的內建磁碟。", // noLinks
 	L"無法讀取", // noRead
 	L"「{}」無法取用或已損毀。請檢查磁碟機或重新拷貝檔案。", // noReadMore
 	L"要移除 Logic Pro 嗎？", // remove

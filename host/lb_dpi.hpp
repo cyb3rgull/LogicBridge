@@ -33,6 +33,22 @@ inline UINT MonitorDpi(HMONITOR mon) {
     x=GetDpiForSystem();
     return x ? x : USER_DEFAULT_SCREEN_DPI;
 }
+// GetMonitorInfoW(); in tests with LB_TEST_SCREEN=<w>x<h> as if the screen were at most that large.
+inline BOOL MonitorAreas(HMONITOR h, MONITORINFO* info) {
+    static const SIZE most = [] {
+        int w=0, t=0; const char* text = std::getenv("LB_TEST_SCREEN");
+        return text && std::sscanf(text, "%dx%d", &w, &t)==2 && w>=640 && t>=400 ? SIZE{w,t} : SIZE{};
+    }();
+    if (!GetMonitorInfoW(h,info)) return FALSE;
+    if (most.cx) {
+        const LONG bar=info->rcMonitor.bottom-info->rcWork.bottom;
+        info->rcMonitor.right=(std::min)(info->rcMonitor.right,info->rcMonitor.left+most.cx);
+        info->rcMonitor.bottom=(std::min)(info->rcMonitor.bottom,info->rcMonitor.top+most.cy);
+        info->rcWork.right=(std::min)(info->rcWork.right,info->rcMonitor.right);
+        info->rcWork.bottom=info->rcMonitor.bottom-bar;
+    }
+    return TRUE;
+}
 inline double ScaleForDpi(UINT dpi) {
     return TestScale() ? TestScale() : double(dpi)/USER_DEFAULT_SCREEN_DPI;
 }
@@ -74,7 +90,8 @@ inline void PlaceDisplays(Displays& list) {
 }
 inline BOOL CALLBACK CollectDisplay(HMONITOR h,HDC,LPRECT,LPARAM data) {
     MONITORINFO info{sizeof(info)};
-    if (GetMonitorInfoW(h,&info)) {
+    static const bool alone=std::getenv("LB_TEST_SCREEN")!=nullptr; // (the main one only)
+    if (MonitorAreas(h,&info) && (!alone || (info.dwFlags & MONITORINFOF_PRIMARY))) {
         auto& list=*reinterpret_cast<Displays*>(data);
         Display d{h,info.rcMonitor,info.rcWork,MonitorDpi(h)};
         if (info.dwFlags & MONITORINFOF_PRIMARY) list.insert(list.begin(),d);

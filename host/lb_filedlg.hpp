@@ -193,6 +193,10 @@ struct Dialog final : IFileDialogEvents, IFileDialogControlEvents {
 		if (!dock || !hwnd || !IsWindow(dock)) return;
 		RECT d{}, seen{}, o{}; GetWindowRect(hwnd, &d); GetWindowRect(dock, &o);
 		if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &seen, sizeof seen))) seen = d;
+		if (std::abs(seen.bottom - d.bottom) > 40 || std::abs(seen.left - d.left) > 40) { // (not told yet where the dialog is now, or on a desktop that is not shown)
+			const UINT dpi = GetDpiForWindow(hwnd); const int edge = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1;
+			seen = {d.left + edge, d.top, d.right - edge, d.bottom - edge};
+		}
 		const int x = seen.left + ((seen.right - seen.left) - (o.right - o.left)) / 2, y = seen.bottom;
 		if (const int w = seen.right - seen.left; w != told) { told = w; Push(7, std::to_string(w)); } // (the options become as wide)
 		if (o.left != x || o.top != y) SetWindowPos(dock, hwnd, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
@@ -258,7 +262,8 @@ struct Dialog final : IFileDialogEvents, IFileDialogControlEvents {
 	static LRESULT CALLBACK TellProc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 	{
 		auto* d = reinterpret_cast<Dialog*>(GetWindowLongPtrW(h, GWLP_USERDATA));
-		if (m == kTell) { std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(lp)); if (d) d->Tell(*line); return 0; }
+		if (m == kTell) { std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(lp)); if (d) { d->Tell(*line); if (d->dock) SetTimer(h, 3, 50, nullptr); } return 0; }
+		if (m == WM_TIMER && wp == 3) { if (d && d->dock && d->hwnd) d->Follow(); else KillTimer(h, 3); return 0; }
 		if (m == WM_TIMER && d && wp == 2) { // test aid: the lines of this file are told to the dialog, then it is gone
 			const auto file = Utf8Path(std::getenv("LB_FILEDLG_TEST")); std::vector<std::string> lines;
 			if (std::FILE* f = _wfopen(file.c_str(), L"rb")) {

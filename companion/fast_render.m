@@ -96,7 +96,6 @@ static LBClass *classOf(CALayer *layer) {
 }
 #define GET(name, slow) (c->asked & 1u << f_##name ? (slow) : I_##name(layer))
 // A value that is animated right now is interpolated, any other one is the layer's
-#define VALUE(name, slow, animated) (p->still || [layer animationForKey: @#name] == nil ? GET(name, slow) : (animated))
 
 typedef struct { // the geometry both walks need
     CGRect bounds;
@@ -112,13 +111,23 @@ static BOOL placeOf(CALayer *layer, LBClass *c, CFTimeInterval time, CGFloat par
     CGPoint position;
     id animations = I_animations(layer);
     p->still = !(c->asked & 1u << f_animations) && (animations == nil || [animations count] == 0);
-    p->anchorPoint = VALUE(anchorPoint, layer.anchorPoint, interpolatePointInLayerKey(layer, @"anchorPoint", time));
-    position = VALUE(position, layer.position, interpolatePointInLayerKey(layer, @"position", time));
-    p->bounds = VALUE(bounds, layer.bounds, interpolateRectInLayerKey(layer, @"bounds", time));
-    p->opacity = VALUE(opacity, layer.opacity, interpolateFloatInLayerKey(layer, @"opacity", time)) * parentOpacity;
+    p->anchorPoint = GET(anchorPoint, layer.anchorPoint);
+    position = GET(position, layer.position);
+    p->bounds = GET(bounds, layer.bounds);
+    CATransform3D transform = GET(transform, layer.transform);
+    double opacity = GET(opacity, layer.opacity);
+    if (!p->still) { // R583: every animation that acts on them, whatever name it was added under (animation_values.m)
+        double hidden = 0;
+        if (LBAnimatedNumbers(layer, "hidden", LBNumber, time, &hidden) && hidden >= 0.5) return NO;
+        LBAnimatedNumbers(layer, "anchorPoint", LBPair, time, &p->anchorPoint.x);
+        LBAnimatedNumbers(layer, "position", LBPair, time, &position.x);
+        LBAnimatedNumbers(layer, "bounds", LBRectangle, time, &p->bounds.origin.x);
+        LBAnimatedNumbers(layer, "transform", LBTransform, time, &transform.m11);
+        LBAnimatedNumbers(layer, "opacity", LBNumber, time, &opacity);
+    }
+    p->opacity = opacity * parentOpacity;
     if (p->opacity <= 0) return NO;
     m = CGAffineTransformTranslate(m, position.x, position.y);
-    CATransform3D transform = GET(transform, layer.transform);
     if (!CATransform3DIsIdentity(transform)) m = CGAffineTransformConcat(softAffine(transform), m);
     m = CGAffineTransformTranslate(m, -p->bounds.size.width * p->anchorPoint.x, -p->bounds.size.height * p->anchorPoint.y);
     if (I_filters(layer) != nil) { // R556: they work on the picture of the layer, whose lower left corner is their origin
@@ -1248,7 +1257,9 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
     BOOL masks = GET(masksToBounds, layer.masksToBounds) && !c->transform;
     CGRect local = CGRectMake(0, 0, p.bounds.size.width, p.bounds.size.height), device = CGRectApplyAffineTransform(local, m);
     CGFloat unit = sqrt(fabs(m.a * m.d - m.b * m.c));
-    CGFloat radius = (GET(maskedCorners, layer.maskedCorners) != 0 ? GET(cornerRadius, layer.cornerRadius) : 0) * unit;
+    double cornerRadius = GET(cornerRadius, layer.cornerRadius);
+    if (!p.still) LBAnimatedNumbers(layer, "cornerRadius", LBNumber, pass->time, &cornerRadius);
+    CGFloat radius = (GET(maskedCorners, layer.maskedCorners) != 0 ? cornerRadius : 0) * unit;
     CGRect visible = CGRectIntersection(device, clip);
     BOOL inside = !(CGRectIsNull(visible) || CGRectIsEmpty(visible));
     // (a picture's begun pixels may lie up to one outside, see below)
@@ -1266,6 +1277,7 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
 
     if (!c->transform && near) {
         CGColorRef background = GET(backgroundColor, layer.backgroundColor);
+        if (!p.still) background = LBAnimatedColor(layer, "backgroundColor", pass->time, background);
         if (background != NULL && CGColorGetAlpha(background) > 0) {
             LBGpuQuad q = base;
             placeRect(&q, m, local);
@@ -1277,6 +1289,7 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
         }
         CGRect rect = local;
         id contents = !(c->asked & 1u << f_contents) && !c->ownContents && I_contents(layer) == nil ? nil : [layer _contentsForRendering: &rect];
+        if (!p.still) { id own = I_contents(layer), shown = LBAnimatedObject(layer, "contents", pass->time, own); if (shown != own) contents = shown; }
         if (sPartCount && contents != nil) partPlace(layer, &rect);
         BOOL larger = contents != nil && !CGRectContainsRect(local, rect);
         CGFloat scale = GET(contentsScale, layer.contentsScale);
@@ -1300,7 +1313,8 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
             size_t pixelsWide = CGImageGetWidth((CGImageRef) contents), pixelsHigh = CGImageGetHeight((CGImageRef) contents);
             LBSliceOfLayer *slice = sliceOfLayer(layer, contents);
             if (slice != nil) { pixelsWide = (size_t) slice->whole[0]; pixelsHigh = (size_t) slice->whole[1]; }
-            CGRect part = p.still || [layer animationForKey: @"contentsRect"] == nil ? GET(contentsRect, layer.contentsRect) : interpolateRectInLayerKey(layer, @"contentsRect", pass->time);
+            CGRect part = GET(contentsRect, layer.contentsRect);
+            if (!p.still) LBAnimatedNumbers(layer, "contentsRect", LBRectangle, pass->time, &part.origin.x);
             CGSize partSize = CGSizeMake(fabs(part.size.width) * pixelsWide / scale, fabs(part.size.height) * pixelsHigh / scale);
             rect = contentsRectForGravity(GET(contentsGravity, layer.contentsGravity), rect, partSize);
             part = CGRectIntersection(CGRectStandardize(part), CGRectMake(0, 0, 1, 1));
@@ -1454,8 +1468,12 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
         [sublayers release];
     }
 
-    CGFloat borderWidth = GET(borderWidth, layer.borderWidth);
+    double borderWidth = GET(borderWidth, layer.borderWidth);
     CGColorRef borderColor = GET(borderColor, layer.borderColor);
+    if (!p.still) {
+        LBAnimatedNumbers(layer, "borderWidth", LBNumber, pass->time, &borderWidth);
+        borderColor = LBAnimatedColor(layer, "borderColor", pass->time, borderColor);
+    }
     if (!c->transform && inside && borderWidth > 0 && borderColor != NULL && CGColorGetAlpha(borderColor) > 0) {
         LBGpuQuad q = base;
         placeRect(&q, m, local);

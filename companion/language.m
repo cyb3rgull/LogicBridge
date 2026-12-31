@@ -155,8 +155,21 @@ static void tellCoreFoundation(void) {
     *(CFTypeRef *) (base + 0x158ee8) = list; // (kept)
     *(long *) (base + 0x158ef0) = -1;
 }
+// How dates and numbers are written: the program's language and the region set in Windows, as macOS puts them together. Without it they were written as
+// in no country at all ("2026 M12 30" in Logic's undo history).
+static void tellRegion(void) {
+    const char *region = getenv("LB_REGION");
+    if (!region || !*region || strlen(region) > 3) return;
+    const char *language = kLanguages[chosen()].folder; char name[32];
+    snprintf(name, sizeof name, "%s_%s", !strcmp(language, "zh_CN") ? "zh-Hans" : !strcmp(language, "zh_TW") ? "zh-Hant" : language, region);
+    CFStringRef value = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    CFPreferencesSetAppValue(CFSTR("AppleLocale"), value, kCFPreferencesCurrentApplication);
+    CFRelease(value);
+    fprintf(stderr, "LB_LANGUAGE region %s\n", name);
+}
 __attribute__((constructor)) static void LBInstallLanguage(void) {
     tellCoreFoundation();
+    tellRegion();
     if (getenv("LB_NO_LANGUAGE_CHOICE")) return;
     ((id (*)(id, SEL, id, id, id, void (^)(id))) objc_msgSend)(ID((id) objc_getClass("NSNotificationCenter"), "defaultCenter"), S("addObserverForName:object:queue:usingBlock:"),
         (id) CFSTR("NSApplicationWillFinishLaunchingNotification"), nil, nil, ^(id note) { install(); });

@@ -1374,11 +1374,14 @@ static CGFloat clampMagnification(NSScrollView *self, CGFloat value) {
     frame = [self verticalRulerFrame];
     [NS_EXTRA(NSScrollView, self)->_verticalRuler setFrame: frame];
 
+    // LogicBridge: a scroll view without a scroller can still be scrolled by the program (two that move together: the keys beside
+    // the notes). Laying it out again does not send it back to the start, only into the document.
     frame = [_clipView bounds];
+    NSPoint kept = [_clipView constrainScrollPoint: frame.origin];
     if (![self hasVerticalScroller])
-        frame.origin.y = 0;
+        frame.origin.y = kept.y;
     if (![self hasHorizontalScroller])
-        frame.origin.x = 0;
+        frame.origin.x = kept.x;
     [_clipView setBoundsOrigin: frame.origin];
 
     [self reflectScrolledClipView: _clipView];

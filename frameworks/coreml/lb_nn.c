@@ -268,6 +268,21 @@ lbnn_context *lbnn_context_new(const lbnn_graph *g) {
     c->memory = (float *) (((uintptr_t) c->raw + 63) & ~(uintptr_t) 63);
     return c;
 }
+lbnn_context *lbnn_context_bare(const lbnn_graph *g) {
+    if (g == NULL || !g->finished) return NULL;
+    lbnn_context *c = calloc(1, sizeof *c); if (c == NULL) return NULL;
+    c->g = g; c->k = best(); c->at = calloc((size_t) g->nvalues, sizeof *c->at); if (c->at == NULL) { free(c); return NULL; }
+    return c;
+}
+size_t lbnn_workspace(const lbnn_graph *g) { return g && g->finished ? (g->memory + own_size(g)) * 4 + 128 : 0; } // (each of the two parts begins at a multiple of 64)
+static float *even(void *p) { return (float *) (((uintptr_t) p + 63) & ~(uintptr_t) 63); }
+int lbnn_run_in(lbnn_context *c, void *workspace, size_t size, const float *const *in, float *const *out) {
+    if (workspace == NULL || size < lbnn_workspace(c->g)) {
+        if (c->raw == NULL) { c->raw = calloc(1, lbnn_workspace(c->g)); if (c->raw == NULL) return -1; }
+        workspace = c->raw;
+    }
+    c->memory = even(workspace); c->own = even(c->memory + c->g->memory); lbnn_run(c, in, out); c->memory = c->own = NULL; return 0;
+}
 static void quit(pool *p) {
     if (p == NULL) return; pthread_mutex_lock(&p->lock); p->stop = 1; pthread_cond_broadcast(&p->go); pthread_mutex_unlock(&p->lock); for (int i = 1; i < p->n; i++) pthread_join(p->threads[i], NULL);
     pthread_cond_destroy(&p->go); pthread_cond_destroy(&p->ready); pthread_mutex_destroy(&p->lock); free(p->threads); free(p);

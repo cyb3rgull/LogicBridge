@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <shellapi.h>
 namespace {
-const wchar_t* faultName(engine::Fault f) { const wchar_t* n[] = {L"none", L"not Logic", L"damaged", L"version", L"space", L"cancelled", L"in use", L"write", L"read", L"too deep"}; return n[int(f)]; }
+const wchar_t* faultName(engine::Fault f) { const wchar_t* n[] = {L"none", L"not Logic", L"damaged", L"version", L"space", L"cancelled", L"in use", L"write", L"read", L"too deep", L"no links"}; return n[int(f)]; }
 }
 int quiet(int n, wchar_t** a) {
 	engine::Choice c = engine::standard(); std::wstring source, log, remove; bool only = false, keep = false; int stopAt = -1; c.language = L"de";

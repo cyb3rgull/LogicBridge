@@ -18,6 +18,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  SOFTWARE. */
 
+#import <objc/runtime.h>
 #import <AppKit/NSGraphicsStyle.h>
 #import <AppKit/NSMenu+Private.h>
 #import <AppKit/NSMenuItem.h>
@@ -31,6 +32,7 @@ enum { KEYBOARD_INACTIVE, KEYBOARD_ACTIVE, KEYBOARD_OK, KEYBOARD_CANCEL };
 
 #define ITEM_MARGIN 2
 
+extern NSUInteger LBMenuTypeSelect(NSArray *items, NSUInteger selected, NSString *characters, BOOL all) __attribute__((visibility("hidden"))); // NSMenuView.m
 @implementation NSPopUpView
 
 // If the user clicks and holds on a popup menu and then releases
@@ -57,7 +59,23 @@ static const NSTimeInterval kMenuInitialClickThreshold = .3f;
             dictionaryWithObjectsAndKeys: _font, NSFontAttributeName, nil];
 }
 
+// LogicBridge (R583): an open list keeps the entries it opened with. A program may fill the menu anew meanwhile (a device that is plugged in, a cell
+// that draws other rows of its table): the list then had more entries than places, and every further picture of it raised, without an end.
+static char LBShownItemsKey;
+static NSInteger LBMenuIndexOfItem(NSMenu *menu, NSMenuItem *item) {
+    NSArray *items = [menu itemArray];
+    NSUInteger index = [items indexOfObjectIdenticalTo: item];
+
+    for (NSUInteger i = 0; index == NSNotFound && i < [items count]; i++)
+        if (![[items objectAtIndex: i] isSeparatorItem] && [[[items objectAtIndex: i] title] isEqual: [item title]])
+            index = i;
+    return index;
+}
+
 - (NSArray *) visibleItemArray {
+    NSArray *shown = objc_getAssociatedObject(self, &LBShownItemsKey);
+    if (shown != nil)
+        return shown;
     NSArray *items = [[self menu] itemArray];
 
     NSMutableArray *visibleArray = [[[NSMutableArray alloc] init] autorelease];
@@ -229,17 +247,6 @@ static const NSTimeInterval kMenuInitialClickThreshold = .3f;
     }
     _selectedIndex = shown;
     _initialSelectedIndex = shown;
-}
-
-static NSInteger LBMenuIndexOfShownItem(NSMenu *menu, NSInteger shown) {
-    NSInteger index = -1;
-
-    for (NSMenuItem *item in [menu itemArray]) {
-        index++;
-        if (![item isHidden] && shown-- == 0)
-            return index;
-    }
-    return NSNotFound;
 }
 
 - (NSSize) sizeForContents {
@@ -500,6 +507,15 @@ static NSRect boundsToTitleAreaRect(NSRect rect) {
     } state = STATE_FIRSTMOUSEDOWN;
     NSPoint firstLocation, point = [event locationInWindow];
     NSInteger initialSelectedIndex = _selectedIndex;
+    NSArray *shownItems = [self visibleItemArray];
+
+    objc_setAssociatedObject(self, &LBShownItemsKey, shownItems, OBJC_ASSOCIATION_RETAIN);
+    if (_cachedItemRects != nil && [_cachedItemRects count] != [shownItems count]) {
+        [_cachedItemRects release];
+        _cachedItemRects = nil;
+    }
+    if (_selectedIndex >= (NSInteger) [shownItems count])
+        _selectedIndex = initialSelectedIndex = -1;
 
     // Make sure we get mouse moved events, too, so we can respond apporpiately
     // to click-click actions as well as of click-and-drag
@@ -541,7 +557,22 @@ static NSRect boundsToTitleAreaRect(NSRect rect) {
                 nextEventMatchingMask: NSPeriodicMask | NSLeftMouseUpMask |
                                        NSMouseMovedMask | NSLeftMouseDownMask |
                                        NSLeftMouseDraggedMask | NSKeyDownMask |
-                                       NSAppKitDefinedMask];
+                                       NSAppKitDefinedMask | NSScrollWheelMask];
+        // The wheel moves a menu that is higher than the screen (R583).
+        if ([event type] == NSScrollWheel) {
+            NSRect frame = [[self window] frame];
+            NSRect visible = [[[self window] screen] visibleFrame];
+
+            if (NSHeight(frame) > NSHeight(visible) && NSHeight(visible) > 0) {
+                CGFloat y = frame.origin.y - [event deltaY] * _cellSize.height;
+
+                y = MIN(MAX(y, NSMaxY(visible) - NSHeight(frame)), NSMinY(visible));
+                if (y != frame.origin.y)
+                    [[self window] setFrameOrigin: NSMakePoint(frame.origin.x, y)];
+                point = [self convertPoint: [[self window] convertScreenToBase: [NSEvent mouseLocation]] fromView: nil];
+            }
+            continue;
+        }
         if (firstTimestamp == 0.) {
             // Note: we don't do that using the first event, because in case the
             // menu takes a long of time to display, the next event we get will
@@ -564,7 +595,10 @@ static NSRect boundsToTitleAreaRect(NSRect rect) {
                 state = STATE_EXIT;
                 break;
             }
-        } else
+        } else if (([event type] == NSMouseMoved || [event type] == NSLeftMouseDragged)
+                           ? fabs([event deltaX]) + fabs([event deltaY]) > 0.001
+                           : [event type] != NSPeriodic && [event type] != NSAppKitDefined)
+            // (R583: only the hand on the mouse takes the choice back from the keyboard. The periodic events did it before the next key.)
             _keyboardUIState = KEYBOARD_INACTIVE;
 
         if ([event type] == NSAppKitDefined) {
@@ -607,7 +641,7 @@ static NSRect boundsToTitleAreaRect(NSRect rect) {
                 if (change)
                     [[self window] setFrameOrigin: origin];
             }
-        } else {
+        } else if (_keyboardUIState == KEYBOARD_INACTIVE) {
             [self updateSelectedIndex: -1];
         }
         // Convert the global point to view coordinates
@@ -666,7 +700,11 @@ static NSRect boundsToTitleAreaRect(NSRect rect) {
 
     _keyboardUIState = KEYBOARD_INACTIVE;
 
-    return (_selectedIndex == -1) ? NSNotFound : LBMenuIndexOfShownItem([self menu], _selectedIndex);
+    NSInteger result = NSNotFound;
+    if (_selectedIndex >= 0 && _selectedIndex < (NSInteger) [shownItems count])
+        result = LBMenuIndexOfItem([self menu], [shownItems objectAtIndex: _selectedIndex]);
+    objc_setAssociatedObject(self, &LBShownItemsKey, nil, OBJC_ASSOCIATION_RETAIN);
+    return result;
 }
 
 - (void) keyDown: (NSEvent *) event {
@@ -728,51 +766,12 @@ static NSRect boundsToTitleAreaRect(NSRect rect) {
 }
 
 - (void) insertText: (id) aString {
+    // Navigation by typing (R583: as in the other menus, NSMenuView.m)
+    NSString *text = [aString isKindOfClass: [NSAttributedString class]] ? [aString string] : aString;
+    NSUInteger index = LBMenuTypeSelect([self visibleItemArray], _selectedIndex < 0 ? NSNotFound : _selectedIndex, text, NO);
 
-    // We're intercepting insertText: so we can do menu navigation by letter
-    unichar ch = [aString characterAtIndex: 0];
-    NSString *letterString =
-            [[NSString stringWithCharacters: &ch length: 1] uppercaseString];
-
-    NSInteger oldIndex = _selectedIndex;
-
-    NSArray *items = [self visibleItemArray];
-    NSInteger newIndex = _selectedIndex;
-
-    // Set to the next item in the array or the start if we're at the end or
-    // there's no selection
-    if (oldIndex == NSNotFound || oldIndex == [items count] - 1) {
-        newIndex = 0;
-    } else {
-        newIndex = oldIndex + 1;
-    }
-
-    // Find the next visible item that has a title with an uppercase letter
-    // matching what the user entered (who knows what this means in Japan...)
-    BOOL found = NO;
-    while (!found && newIndex != oldIndex) {
-        // Make sure we stop eventually
-        if (oldIndex == NSNotFound || oldIndex == -1) {
-            oldIndex = 0;
-        }
-        // Try and find a new item to select
-        NSMenuItem *item = [items objectAtIndex: newIndex];
-        if ([item isEnabled] == YES && [item isSeparatorItem] == NO) {
-            NSRange range = [[item title] rangeOfString: letterString];
-            if (range.location != NSNotFound) {
-                _selectedIndex = newIndex;
-                found = YES;
-            }
-        }
-        if (!found) {
-            if (newIndex == [items count] - 1) {
-                newIndex = 0;
-            } else {
-                newIndex++;
-            }
-        }
-    }
-    if (newIndex != oldIndex) {
+    if (index != NSNotFound) {
+        _selectedIndex = index;
         [self setNeedsDisplay: YES];
     }
 }

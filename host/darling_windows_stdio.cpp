@@ -94,7 +94,7 @@ static __attribute__((sysv_abi)) LBRange lbUnion(LBRange a, LBRange b) {
 #include "../../../../outputs/LogicBridge/runtime/lb_libsystem_extra.hpp"
 #include "../../../../outputs/LogicBridge/runtime/lb_missing.hpp"
 extern "C" char** darling_windows_environ = nullptr;
-extern "C" void lb_start_watchers() { lb_extra::StartWatchers(); lb_darwin::StartMkWatch(); } // LogicBridge: from DarwinBootstrap::Run
+extern "C" void lb_start_watchers() { AddVectoredExceptionHandler(1, &lb_objc4::OnOverflow); /* (before the runner's own, which ends the program) */ lb_extra::StartWatchers(); lb_darwin::StartMkWatch(); } // LogicBridge: from DarwinBootstrap::Run
 // LogicBridge: symbols the host supplies to guest images whose own provider lacks them (see the dyld bind step).
 extern "C" std::uintptr_t lb_guest_supplement_symbol(const char* name) { if (auto p = lb_extra::Resolve(name)) return p; return lb_missing::Resolve(name); }
 static const bool lb_deferred_dump_hook = (lb_deferred::g_dump_guest_stack = &lb_objc4::DumpGuestStack, true);
@@ -1317,26 +1317,36 @@ bool guest_dyld_image_list_active = false;
 std::uint64_t guest_dyld_image_generation = 0;
 std::uint64_t guest_rtld_index_generation = ~0ull;
 std::unordered_map<std::string_view, std::uintptr_t> guest_rtld_index; // (the names belong to the images of this generation)
-std::uintptr_t GuestLaunchImageSymbol(const char* symbol)
+// R583: the same without the bundles, for dlsym(handle): that searches the image and the libraries it needs, and nothing can need a bundle.
+// (Logic asks each of its control surface modules for functions most of them do not have, and got those of another one.)
+std::unordered_map<std::string_view, std::uintptr_t> guest_library_index;
+std::uintptr_t GuestImageSymbol(const char* symbol, bool libraries)
 {
 	std::lock_guard lock(guest_dyld_image_mutex);
 	if (!guest_dyld_image_list_active) return 0;
 	if (guest_rtld_index_generation != guest_dyld_image_generation) {
-		guest_rtld_index.clear();
+		guest_rtld_index.clear(); guest_library_index.clear();
 		{
 			std::size_t names = 0;
 			for (const auto& image : guest_dyld_images) names += image.symbols.size();
-			guest_rtld_index.reserve(names);
+			guest_rtld_index.reserve(names); guest_library_index.reserve(names);
 		}
-		for (const auto& image : guest_dyld_images)
+		for (const auto& image : guest_dyld_images) {
+			const bool bundle = image.header != nullptr && static_cast<const std::uint32_t*>(image.header)[3] == 8 /* MH_BUNDLE */;
 			for (const auto& entry : image.symbols)
-				if (entry.name != nullptr && entry.address != 0)
+				if (entry.name != nullptr && entry.address != 0) {
 					guest_rtld_index.emplace(entry.name, entry.address); // first image in load order wins
+					if (!bundle) guest_library_index.emplace(entry.name, entry.address);
+				}
+		}
 		guest_rtld_index_generation = guest_dyld_image_generation;
 	}
 	std::string mangled = "_"; mangled += symbol;
-	auto found = guest_rtld_index.find(mangled);
-	return found == guest_rtld_index.end() ? 0 : found->second;
+	const auto& index = libraries ? guest_library_index : guest_rtld_index;
+	auto found = index.find(mangled);
+	return found == index.end() ? 0 : found->second;
+}
+std::uintptr_t GuestLaunchImageSymbol(const char* symbol) { return GuestImageSymbol(symbol, false);
 }
 
 // LogicBridge: dlopen() of an image that is already loaded as a launch image (the executable or one of its
@@ -1386,7 +1396,7 @@ std::uintptr_t LbLaunchImageHandleSymbol(void* handle, const char* symbol)
 				if (entry.name != nullptr && mangled == entry.name) return entry.address;
 		}
 	}
-	return GuestLaunchImageSymbol(symbol); // dlsym(handle) also searches the image's dependencies
+	return GuestImageSymbol(symbol, true); // dlsym(handle) also searches the image's dependencies
 }
 using DarwinDyldImageCallback = void (DARLING_HOST_GUEST_ABI *)(
 	const void*, std::intptr_t);

@@ -188,3 +188,23 @@
          }
      }
      NSInteger maximumLines = NS_EXTRA(NSTextFieldCell, self)->_maximumNumberOfLines;
+@@ -529,6 +657,19 @@
+         [drawValue drawWithRect: textRect options: options];
+         return;
+     }
++    // A line taller than what the bezel leaves reaches into the cell's lower edge instead of being cut there (the feet of "g" and "q" in the
++    // low fields of Logic's MIDI Transform window).
++    if ([self isBezeled] && titleRect.size.height < 2 * [[self font] pointSize]) {
++        CGFloat more = ceil([drawValue size].height) - titleRect.size.height;
++        BOOL down = [[NSGraphicsContext currentContext] isFlipped];
++        CGFloat room = down ? NSMaxY(frame) - NSMaxY(titleRect) : titleRect.origin.y - frame.origin.y;
++        if (more > 0 && more <= 6 && room > 0) {
++            more = MIN(more, room);
++            titleRect.size.height += more;
++            if (!down)
++                titleRect.origin.y -= more;
++        }
++    }
+     [drawValue _clipAndDrawInRect: titleRect
+                    lineBreakMode: NS_EXTRA(NSCell, self)->_lineBreakMode];
+ }

@@ -100,9 +100,11 @@ EXPORT int BNNSGraphGetArgumentNames(bnns_graph_t graph, const char *function, s
 static size_t position(const lbnn_graph *g, const char *name) { if (g && name) for (size_t i = 0; i < arguments(g); i++) if (!strcmp(argument(g, i)->name, name)) return i; return SIZE_MAX; }
 EXPORT size_t BNNSGraphGetArgumentPosition(bnns_graph_t graph, const char *function, const char *name) { return position(is_main(function) ? opened(graph) : NULL, name); }
 
+// R583: a context is small, the memory to work in comes from the caller, as Apple has it. Logic relies on that: it makes a new context over the old one without
+// destroying that (Mil2BNNSModel), and each used to hold up to 6 MB, about 260 MB for a song with Session Players.
 EXPORT bnns_graph_context_t BNNSGraphContextMake(bnns_graph_t graph) {
     const lbnn_graph *g = opened(graph); context *c = g ? calloc(1, sizeof *c) : NULL; if (c == NULL) return (bnns_graph_context_t) {NULL, 0};
-    c->graph = g; c->run = lbnn_context_new(g); if (c->run == NULL) { free(c); return (bnns_graph_context_t) {NULL, 0}; } return (bnns_graph_context_t) {c, sizeof *c};
+    c->graph = g; c->run = lbnn_context_bare(g); if (c->run == NULL) { free(c); return (bnns_graph_context_t) {NULL, 0}; } return (bnns_graph_context_t) {c, sizeof *c};
 }
 // Running a model over a signal of any length, with the state kept inside, is not there: the caller is told so.
 EXPORT bnns_graph_context_t BNNSGraphContextMakeStreaming(bnns_graph_t graph, const char *function, size_t states, bnns_graph_argument_t *initial) { report("streaming context", "not available"); return (bnns_graph_context_t) {NULL, 0}; }
@@ -115,13 +117,13 @@ EXPORT int BNNSGraphContextSetDynamicShapes_v2(bnns_graph_context_t x, const cha
     for (size_t i = 0; i < count; i++) { const lbnn_io *a = argument(c->graph, i); if (shapes[i].rank == 0 || shapes[i].shape == NULL) continue; if (shapes[i].rank != (size_t) a->rank) return FAILED; for (int k = 0; k < a->rank; k++) if (shapes[i].shape[k] != (uint64_t) a->dim[k]) return FAILED; }
     return 0;
 }
-EXPORT size_t BNNSGraphContextGetWorkspaceSize_v2(bnns_graph_context_t c, const char *function) { return c.data && is_main(function) ? 0 : SIZE_MAX; } // (a context has its own memory)
+EXPORT size_t BNNSGraphContextGetWorkspaceSize_v2(bnns_graph_context_t c, const char *function) { return c.data && is_main(function) ? lbnn_workspace(((context *) c.data)->graph) : SIZE_MAX; }
 EXPORT int BNNSGraphContextGetTensor(bnns_graph_context_t x, const char *function, const char *name, bool known_shapes, BNNSTensor *to) {
     context *c = x.data; const size_t i = c && is_main(function) ? position(c->graph, name) : SIZE_MAX; if (i == SIZE_MAX || to == NULL) return FAILED;
     const lbnn_io *a = argument(c->graph, i); memset(to, 0, sizeof *to); to->data_type = FLOAT32; to->rank = (uint8_t) a->rank; ssize_t step = 1;
     for (int k = a->rank - 1; k >= 0; k--) { to->shape[k] = (ssize_t) a->dim[k]; to->stride[k] = step; step *= (ssize_t) a->dim[k]; } to->data_size_in_bytes = a->count * 4; to->name = a->name; return 0;
 }
-// On the thread that calls, without a lock and without new memory.
+// On the thread that calls, without a lock, and without new memory when the caller gives a workspace of the size asked for.
 EXPORT int BNNSGraphContextExecute_v2(bnns_graph_context_t x, const char *function, size_t count, bnns_graph_argument_t *list, size_t workspace_size, char *workspace) {
     context *c = x.data; if (c == NULL || !is_main(function) || list == NULL || count != arguments(c->graph) || count > 128) return FAILED;
     void *at[128]; const size_t outs = (size_t) lbnn_outputs(c->graph);
@@ -129,5 +131,5 @@ EXPORT int BNNSGraphContextExecute_v2(bnns_graph_context_t x, const char *functi
         size_t size = list[i].data_ptr_size; void *p = list[i].data_ptr; if (c->arguments == ARGUMENT_TENSOR) { const BNNSTensor *t = list[i].tensor; p = t ? t->data : NULL; size = t ? t->data_size_in_bytes : 0; }
         if (p == NULL || size < argument(c->graph, i)->count * 4) return FAILED; at[i] = p;
     }
-    lbnn_run(c->run, (const float *const *) (at + outs), (float *const *) at); return 0;
+    return lbnn_run_in(c->run, workspace, workspace_size, (const float *const *) (at + outs), (float *const *) at) ? FAILED : 0;
 }

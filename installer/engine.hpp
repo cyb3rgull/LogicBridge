@@ -18,7 +18,7 @@
 namespace engine {
 namespace fs = std::filesystem;
 using std::string; using std::wstring;
-enum class Fault { None, NotLogic, Damaged, Version, Space, Cancelled, InUse, Write, Read, Deep };
+enum class Fault { None, NotLogic, Damaged, Version, Space, Cancelled, InUse, Write, Read, Deep, Links };
 struct Failure { Fault what; wstring detail; };
 
 inline wstring wide(const string& s) { const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0); wstring r(n, 0); MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n); return r; }

@@ -1918,6 +1918,9 @@ extern void lbws_menu_append(uint64_t menu, uint32_t ident, uint32_t flags, cons
 extern void lbws_window_set_menu(uint64_t window, uint64_t menu);
 extern uint32_t lbws_menu_popup(uint64_t window, uint64_t menu, double sx, double sy);
 extern void lbws_menu_ready(void);
+extern void lbws_menu_search(uint32_t on);
+extern void lbws_menu_search_text(char *utf8, uint32_t size);
+extern uint32_t lbws_menu_popup_more(uint64_t menu); // (as lbws_menu_popup: the chosen entry, 0, or 0xFFFFFFFF when the search text changed)
 extern void lbws_mouse_location(double *x, double *y);
 extern void (*LBHostMenuEventHandler)(uint32_t type, uint64_t menu, uint32_t ident);
 extern NSMenuItem *(*LBNativeTrackContextMenu)(NSMenu *menu, NSWindow *window);
@@ -2013,7 +2016,7 @@ static uint32_t LBIdentForItem(NSMenuItem *item) {
 extern __attribute__((visibility("hidden"))) NSString *LBKeyWord(NSString *english); // NSTextFieldCell.m
 // The key equivalent as Windows shows it. Command is the Ctrl key on this port (as the keyboard mapping has it);
 // the Mac's Control key is the Windows key (as the host maps it).
-static NSString *LBKeyEquivalentText(NSMenuItem *item) {
+__attribute__((visibility("hidden"))) NSString *LBKeyEquivalentText(NSMenuItem *item) {
     NSString *key = [item keyEquivalent];
     if ([key length] == 0)
         return nil;
@@ -2071,6 +2074,48 @@ static BOOL LBSubmenuItemIsChoice(NSMenuItem *item) {
     return NO;
 }
 
+// Logic's plug-in menus begin with an entry that is only a search field; what is typed there makes Logic build the entries below it anew. A Windows
+// menu cannot hold a field, so its first line shows the text, and what is typed while the menu is open goes to Logic's field (R583).
+static NSMenu *LBSearchedMenu;   // while it is open
+static NSString *LBSearchedText;
+static NSSearchField *LBSearchFieldIn(NSView *view) {
+    if ([view isKindOfClass: objc_getClass("NSSearchField")])
+        return (NSSearchField *) view;
+    for (NSView *below in [view subviews]) {
+        NSSearchField *field = LBSearchFieldIn(below);
+        if (field != nil)
+            return field;
+    }
+    return nil;
+}
+static NSSearchField *LBSearchFieldOfMenu(NSMenu *menu) {
+    NSMenuItem *first = [menu numberOfItems] > 0 ? [menu itemAtIndex: 0] : nil;
+    NSSearchField *field = first != nil && [first view] != nil ? LBSearchFieldIn([first view]) : nil;
+    return field != nil && [[field delegate] respondsToSelector: @selector(controlTextDidChange:)] ? field : nil;
+}
+static NSString *LBSearchWord(void) { // what an empty search field says by itself on macOS
+    static const char *const words[][2] = {{"de", "Suchen"}, {"fr", "Rechercher"}, {"es", "Buscar"}, {"it", "Cerca"}, {"pt", "Buscar"}, {"ja", "\u691C\u7D22"},
+                                           {"ko", "\uAC80\uC0C9"}, {"zh_TW", "\u641C\u5C0B"}, {"zh-Hant", "\u641C\u5C0B"}, {"zh", "\u641C\u7D22"}};
+    NSArray *running = [[NSBundle mainBundle] preferredLocalizations];
+    const char *language = [running count] > 0 ? [[running objectAtIndex: 0] UTF8String] : NULL;
+    for (size_t i = 0; language != NULL && i < sizeof words / sizeof words[0]; i++)
+        if (strncmp(language, words[i][0], strlen(words[i][0])) == 0)
+            return [NSString stringWithUTF8String: words[i][1]];
+    return @"Search";
+}
+static void LBAppendSearchLine(uint64_t handle, NSSearchField *field) {
+    BOOL typed = [LBSearchedText length] > 0;
+    NSString *text = typed ? [LBSearchedText stringByAppendingString: @"\u258F"] : nil;
+    if (text == nil) {
+        text = [[field cell] respondsToSelector: @selector(placeholderString)] ? [[field cell] placeholderString] : nil;
+        if ([text length] == 0)
+            text = LBSearchWord();
+    }
+    text = [@"\U0001F50D\uFE0E  " stringByAppendingString: [text stringByReplacingOccurrencesOfString: @"&" withString: @"&&"]];
+    lbws_menu_append(handle, 0xFFFE, typed ? 0 : 2, [text UTF8String], 0);
+    lbws_menu_append(handle, 0, 1, NULL, 0);
+}
+
 // Fills the native menu from the NSMenu as it is now. deep 1 updates and fills the submenus too (a pop-up tracked
 // while the main thread waits cannot be refreshed submenu by submenu); deep 2 fills them as they are, without
 // asking anyone (the menu bar: every submenu is refreshed again when it opens, this is what shows if the
@@ -2091,8 +2136,11 @@ static void LBFillNativeMenu(NSMenu *menu, uint64_t handle, BOOL bar, int deep) 
         NSString *title = [item title] ?: @"";
         // An item that is only a view (Logic's plug-in menus begin with a search field): a Windows menu has no place for it, and it was an
         // empty line there.
-        if ([title length] == 0 && [item view] != nil && [item submenu] == nil)
+        if ([title length] == 0 && [item view] != nil && [item submenu] == nil) {
+            if (menu == LBSearchedMenu && item == [menu itemAtIndex: 0])
+                LBAppendSearchLine(handle, LBSearchFieldIn([item view]));
             continue;
+        }
         // The first item of the main menu is the application menu; macOS shows it under the application's name
         // whatever the item's own title is.
         if (bar && item == [menu itemAtIndex: 0]) {
@@ -2146,12 +2194,31 @@ static void LBNativeMenuSync(void *unused) {
     if (mainMenu == nil || [mainMenu numberOfItems] == 0)
         return;
     LBNativeMenuTables();
-    if (LBNativeBar == 0)
-        LBNativeBar = lbws_menu_create(1);
-    if (LBNativeBar == 0)
-        return;
-    [LBMenuByNativeHandle setObject: mainMenu forKey: [NSNumber numberWithUnsignedLongLong: LBNativeBar]];
-    LBFillNativeMenu(mainMenu, LBNativeBar, YES, 2);
+    // R583: a change of any entry of the bar came here (its state, a title set to what it is), and each time the bar and all menus below it
+    // were written anew, while a window could be taking the bar over at that moment and get half of it. Now it is written only when it looks
+    // different, and into the other one of two bars, so that nobody reads the one that is being written.
+    static NSString *shown;
+    static uint64_t bars[2];
+    static unsigned turn, asked;
+    NSMutableString *looks = [NSMutableString stringWithFormat: @"%p", mainMenu];
+    for (NSMenuItem *item in [mainMenu itemArray])
+        [looks appendFormat: @"|%p %p %d%d %@", item, [item submenu], [item isHidden], (int) [item state], [item title]];
+    asked++;
+    if (LBNativeBar == 0 || ![looks isEqualToString: shown]) {
+        turn ^= 1;
+        if (bars[turn] == 0)
+            bars[turn] = lbws_menu_create(1);
+        if (bars[turn] == 0)
+            return;
+        if (getenv("LB_TRACE_MENU") != NULL)
+            fprintf(stderr, "LB_MENUBAR written, asked %u times: %s\n", asked, [[looks stringByReplacingOccurrencesOfString: @"\n" withString: @" "] UTF8String]);
+        asked = 0;
+        LBNativeBar = bars[turn];
+        [LBMenuByNativeHandle setObject: mainMenu forKey: [NSNumber numberWithUnsignedLongLong: LBNativeBar]];
+        LBFillNativeMenu(mainMenu, LBNativeBar, YES, 2);
+        [shown release];
+        shown = [looks copy];
+    }
     for (NSWindow *window in [NSApp windows]) {
         id platform = [window platformWindow];
         if (![platform isKindOfClass: [Win32Window class]] || ![(Win32Window *) platform isMapped])
@@ -2305,10 +2372,32 @@ static NSMenuItem *LBNativeTrackContext(NSMenu *menu, NSWindow *window) {
     uint64_t host = [(Win32Window *) platform lb_hostHandle];
     if (handle == 0 || host == 0)
         return (NSMenuItem *) [NSNull null];
+    NSSearchField *field = LBSearchFieldOfMenu(menu);
+    NSMenu *searched = LBSearchedMenu; NSString *before = LBSearchedText;
+    LBSearchedMenu = field != nil ? menu : nil; LBSearchedText = nil;
     LBFillNativeMenu(menu, handle, NO, 1);
     double x = 0, y = 0;
     lbws_mouse_location(&x, &y);
+    if (field != nil)
+        lbws_menu_search(1);
     uint32_t ident = lbws_menu_popup(host, handle, x, y);
+    while (ident == 0xFFFFFFFF && field != nil) {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        char text[512];
+        lbws_menu_search_text(text, sizeof text);
+        [LBSearchedText release];
+        LBSearchedText = [[NSString alloc] initWithUTF8String: text];
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        [field setStringValue: LBSearchedText ?: @""];
+        [[field delegate] controlTextDidChange: [(Class) objc_getClass("NSNotification") notificationWithName: NSControlTextDidChangeNotification object: field]];
+        LBFillNativeMenu(menu, handle, NO, 1);
+        if (getenv("LB_TRACE_MENU") != NULL)
+            fprintf(stderr, "LB_MENU search \"%s\" items=%d %.0f ms\n", text, (int) [menu numberOfItems], (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+        [pool drain];
+        ident = lbws_menu_popup_more(handle);
+    }
+    [LBSearchedText release];
+    LBSearchedMenu = searched; LBSearchedText = before;
     return ident != 0 ? [LBItemByIdent objectForKey: [NSNumber numberWithUnsignedInt: ident]] : nil;
 }
 
@@ -2349,7 +2438,8 @@ static CFAbsoluteTime LBTraceStartTime(void) {
     }
     return start;
 }
-static void *LBTraceCall(int slot, void *caller, id self, SEL sel, void *a, void *b, void *c, void *d)
+// (The numbers are passed on as well: points, sizes and rectangles' neighbours; without them a traced -scrollToPoint: got garbage.)
+static void *LBTraceCall(int slot, void *caller, id self, SEL sel, void *a, void *b, void *c, void *d, double x, double y, double z, double w)
 {
     Dl_info from; const char *image = "?"; unsigned long long offset = 0;
     if (caller != NULL && dladdr(caller, &from) != 0 && from.dli_fname != NULL) {
@@ -2357,20 +2447,39 @@ static void *LBTraceCall(int slot, void *caller, id self, SEL sel, void *a, void
         image = slash > back ? slash + 1 : back != NULL ? back + 1 : from.dli_fname;
         offset = (unsigned long long)((uintptr_t)caller - (uintptr_t)from.dli_fbase);
     }
-    fprintf(stderr, "LB_MSG > -[%s %s] self=%p(%s) args=%p %p %p %p from=%s+0x%llx t=%.2f\n", LBTraceSlots[slot].cls, LBTraceSlots[slot].sel, self,
-            object_getClassName(self), a, b, c, d, image, offset, CFAbsoluteTimeGetCurrent() - LBTraceStartTime());
+    fprintf(stderr, "LB_MSG > -[%s %s] self=%p(%s) args=%p %p %p %p (%g %g %g %g) from=%s+0x%llx t=%.2f\n", LBTraceSlots[slot].cls, LBTraceSlots[slot].sel, self,
+            object_getClassName(self), a, b, c, d, x, y, z, w, image, offset, CFAbsoluteTimeGetCurrent() - LBTraceStartTime());
+    static int stack = -1; // LB_TRACE_MSG_STACK=<frames>: who called, from the inside out
+    if (stack < 0) stack = getenv("LB_TRACE_MSG_STACK") != NULL ? atoi(getenv("LB_TRACE_MSG_STACK")) : 0;
+    if (stack > 0) {
+        void *at[34];
+        int n = 0;
+        for (uintptr_t *frame = __builtin_frame_address(0), *next; frame != NULL && n < 34 && n < stack + 2; frame = next) {
+            next = (uintptr_t *) frame[0];
+            at[n++] = (void *) frame[1];
+            if (next <= frame || (uintptr_t) next - (uintptr_t) frame > 1u << 20 || ((uintptr_t) next & 7) != 0)
+                break;
+        }
+        fprintf(stderr, "LB_MSG   by");
+        for (int i = 2; i < n; i++) {
+            const char *name = "?"; offset = 0;
+            if (dladdr(at[i], &from) != 0 && from.dli_fname != NULL) { name = strrchr(from.dli_fname, '/') ? strrchr(from.dli_fname, '/') + 1 : from.dli_fname; offset = (uintptr_t)at[i] - (uintptr_t)from.dli_fbase; }
+            fprintf(stderr, " %s+0x%llx", name, offset);
+        }
+        fprintf(stderr, "\n");
+    }
     void *objects[3] = {a, b, c};
     static const char *const ordinal[3] = {"first", "second", "third"};
     for (int i = 0; i < LBTraceSlots[slot].objectArgument && i < 3; i++)
         fprintf(stderr, "LB_MSG   %s argument: %s\n", ordinal[i], objects[i] != NULL ? [[(id)objects[i] description] UTF8String] : "nil");
-    void *result = ((void *(*)(id, SEL, void *, void *, void *, void *))LBTraceSlots[slot].original)(self, sel, a, b, c, d);
+    void *result = ((void *(*)(id, SEL, void *, void *, void *, void *, double, double, double, double))LBTraceSlots[slot].original)(self, sel, a, b, c, d, x, y, z, w);
     fprintf(stderr, "LB_MSG < -[%s %s] = %p\n", LBTraceSlots[slot].cls, LBTraceSlots[slot].sel, result);
     // A trailing "=" on the selector asks for the description of the returned object.
     if (LBTraceSlots[slot].objectResult)
         fprintf(stderr, "LB_MSG   result: %s\n", result != NULL ? [[(id)result description] UTF8String] : "nil");
     return result;
 }
-#define LB_SLOT(n) static void *LBTraceSlot##n(id self, SEL sel, void *a, void *b, void *c, void *d) { return LBTraceCall(n, __builtin_return_address(0), self, sel, a, b, c, d); }
+#define LB_SLOT(n) static void *LBTraceSlot##n(id self, SEL sel, void *a, void *b, void *c, void *d, double x, double y, double z, double w) { return LBTraceCall(n, __builtin_return_address(0), self, sel, a, b, c, d, x, y, z, w); }
 LB_SLOT(0) LB_SLOT(1) LB_SLOT(2) LB_SLOT(3) LB_SLOT(4) LB_SLOT(5) LB_SLOT(6) LB_SLOT(7)
 LB_SLOT(8) LB_SLOT(9) LB_SLOT(10) LB_SLOT(11) LB_SLOT(12) LB_SLOT(13) LB_SLOT(14) LB_SLOT(15)
 static const IMP LBTraceSlotIMPs[LB_TRACE_SLOTS] = {

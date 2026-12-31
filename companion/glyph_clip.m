@@ -15,13 +15,14 @@
 #include <string.h>
 #define AT(type, object, offset) (*(type *) ((char *) (void *) (object) + (offset)))
 static void (*sShow)(id, SEL, const void *, const CGSize *, unsigned long);
-static ptrdiff_t oMask, oViewport, oSurface;
+static ptrdiff_t oMask, oViewport, oSurface, oLayers;
 static void *(*sBytes)(id), *(*sState)(id);
 static size_t (*sRow)(id);
 static CGAffineTransform (*sTextMatrix)(id);
 static CGFloat (*sPointSize)(void *);
+static id (*sLayerSurface)(id);
 
-static void LBShowClipped(id self, SEL cmd, const void *glyphs, const CGSize *advances, unsigned long count) {
+static void LBShowOnSurface(id self, SEL cmd, const void *glyphs, const CGSize *advances, unsigned long count) {
     id mask = AT(id, self, oMask), surface = AT(id, self, oSurface);
     if (mask == nil || surface == nil || count == 0 || CGImageGetBitsPerPixel((CGImageRef) surface) != 32) { sShow(self, cmd, glyphs, advances, count); return; }
     const int *v = &AT(int, self, oViewport);
@@ -63,6 +64,15 @@ static void LBShowClipped(id self, SEL cmd, const void *glyphs, const CGSize *ad
     }
     free(before);
 }
+// Text inside a transparency layer goes into the layer. Onyx2D wrote it into the surface under the layer, where the layer's own fill then
+// covered it: the chord names on the pads of Logic's play surface were missing.
+static void LBShowClipped(id self, SEL cmd, const void *glyphs, const CGSize *advances, unsigned long count) {
+    id layers = AT(id, self, oLayers), layer = layers ? ((id (*)(id, SEL)) objc_msgSend)(layers, sel_registerName("lastObject")) : nil, surface = layer ? sLayerSurface(layer) : nil;
+    if (surface == nil) { LBShowOnSurface(self, cmd, glyphs, advances, count); return; }
+    id under = AT(id, self, oSurface);
+    AT(id, self, oSurface) = surface;
+    @try { LBShowOnSurface(self, cmd, glyphs, advances, count); } @finally { AT(id, self, oSurface) = under; }
+}
 __attribute__((constructor)) static void LBInstallGlyphClip(void) {
     if (getenv("LB_NO_GLYPH_CLIP")) return;
     Class context = objc_getClass("O2Context_builtin_FT"), bitmap = objc_getClass("O2BitmapContext"), plain = objc_getClass("O2Context_builtin");
@@ -71,7 +81,8 @@ __attribute__((constructor)) static void LBInstallGlyphClip(void) {
     sBytes = (void *(*)(id)) dlsym(RTLD_DEFAULT, "O2SurfaceGetPixelBytes"); sRow = (size_t (*)(id)) dlsym(RTLD_DEFAULT, "O2SurfaceGetBytesPerRow");
     sTextMatrix = (CGAffineTransform (*)(id)) dlsym(RTLD_DEFAULT, "O2ContextGetTextRenderingMatrix"); sPointSize = (CGFloat (*)(void *)) dlsym(RTLD_DEFAULT, "O2GStatePointSize");
     sState = (void *(*)(id)) dlsym(RTLD_DEFAULT, "O2ContextCurrentGState");
-    if (!m || !s || !x || !h || ivar_getOffset(h) - ivar_getOffset(x) != 12 || !show || !sBytes || !sRow || !sTextMatrix || !sPointSize || !sState) { fprintf(stderr, "LB_GLYPH_CLIP not installed\n"); return; }
-    oMask = ivar_getOffset(m); oSurface = ivar_getOffset(s); oViewport = ivar_getOffset(x);
+    Ivar l = plain ? class_getInstanceVariable(plain, "_layerStack") : NULL; sLayerSurface = (id (*)(id)) dlsym(RTLD_DEFAULT, "O2LayerGetSurface");
+    if (!l || !sLayerSurface || !m || !s || !x || !h || ivar_getOffset(h) - ivar_getOffset(x) != 12 || !show || !sBytes || !sRow || !sTextMatrix || !sPointSize || !sState) { fprintf(stderr, "LB_GLYPH_CLIP not installed\n"); return; }
+    oMask = ivar_getOffset(m); oSurface = ivar_getOffset(s); oLayers = ivar_getOffset(l); oViewport = ivar_getOffset(x);
     sShow = (__typeof__(sShow)) method_setImplementation(show, (IMP) LBShowClipped);
 }

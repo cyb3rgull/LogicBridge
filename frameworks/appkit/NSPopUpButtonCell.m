@@ -27,6 +27,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <AppKit/NSImage.h>
 #import <AppKit/NSMenu.h>
 #import <AppKit/NSMenuView.h>
+#import <AppKit/NSMenuWindow.h>
+#import <AppKit/NSSubmenuView.h>
+#import <AppKit/NSScreen.h>
+#import <AppKit/NSMenu+Private.h>
 #import <AppKit/NSPopUpButtonCell.h>
 #import <AppKit/NSPopUpWindow.h>
 #import <AppKit/NSRaise.h>
@@ -1077,6 +1081,97 @@ static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attri
     return [[self selectedItem] tag];
 }
 
+// Sent before the menu is shown. A subclass can fill the menu before it calls super.
+- (void) attachPopUpWithFrame: (NSRect) cellFrame inView: (NSView *) controlView {
+    if ([controlView isKindOfClass: [NSPopUpButton class]])
+        [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonWillPopUpNotification object: controlView];
+    [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonCellWillPopUpNotification object: self];
+}
+
+// R583: the list of a pop-up button has no submenus (Logic's Snap menu: "Automation" showed its arrow, and nothing opened). A menu that has some is
+// shown as any other menu, where the list would be: the chosen entry over the button, a pull-down's menu below it. Answers the entry of the menu; an
+// entry of a submenu is done here. The tracking tells the menu's delegate that it closed, and posts the end notification.
+extern id _NSMenuTrackingBegin(NSMenu *menu);
+static void LBLendFont(NSMenu *menu, NSFont *font, NSMutableArray *lent) { // to the menu and its submenus that have none of their own
+    if ([menu _explicitFont] != nil || [lent indexOfObjectIdenticalTo: menu] != NSNotFound)
+        return;
+    [menu setFont: font];
+    [lent addObject: menu];
+    for (NSMenuItem *item in [menu itemArray])
+        if ([item hasSubmenu])
+            LBLendFont([item submenu], font, lent);
+}
+static NSInteger LBTrackWithSubmenus(NSMenu *menu, NSInteger selected, BOOL pullsDown, NSFont *font, NSPoint origin, CGFloat width, NSEvent *event) {
+    NSMenuItem *title = pullsDown ? [menu itemAtIndex: 0] : nil;
+    BOOL titleHidden = [title isHidden];
+    NSMutableArray *lent = [NSMutableArray array];
+
+    [menu retain];
+    if (title != nil)
+        [title setHidden: YES];
+    if (font != nil)
+        LBLendFont(menu, font, lent);
+
+    if (getenv("LB_TRACE_MENU") != NULL)
+        for (NSMenuItem *item in [menu itemArray])
+            for (NSMenuItem *below in [[item submenu] itemArray])
+                fprintf(stderr, "LB_MENU below \"%s\": \"%s\" action=%s target=%s enabled=%d auto=%d delegate=%s\n", [[item title] UTF8String], [[below title] UTF8String],
+                        [below action] ? sel_getName([below action]) : "-", object_getClassName([below target]), [below isEnabled], [[item submenu] autoenablesItems],
+                        object_getClassName([[item submenu] delegate]));
+    NSMenuWindow *window = [[NSMenuWindow alloc] initWithMenu: menu];
+    NSMenuView *view = [window menuView];
+    NSRect frame = [window frame];
+    if (NSWidth(frame) < width) {
+        frame.size.width = width;
+        [view setFrameSize: NSMakeSize(width, NSHeight([view frame]))];
+    }
+    CGFloat below = NSHeight(frame); // from the menu's top to what lies at the button's lower edge
+    if (pullsDown)
+        below = 0;
+    else if (selected >= 0 && selected < [menu numberOfItems]) {
+        NSUInteger row = [[view itemArray] indexOfObjectIdenticalTo: [menu itemAtIndex: selected]];
+        if (row != NSNotFound)
+            below = NSMaxY([(NSSubmenuView *) view rectForItemAtIndex: row]);
+    }
+    frame.origin = NSMakePoint(origin.x, origin.y + below - NSHeight(frame));
+    NSRect screen = NSZeroRect;
+    for (NSScreen *each in [NSScreen screens])
+        if (NSIsEmptyRect(screen) || NSPointInRect(origin, [each frame]))
+            screen = [each visibleFrame];
+    frame.origin.x = MAX(NSMinX(screen), MIN(NSMinX(frame), NSMaxX(screen) - NSWidth(frame)));
+    frame.origin.y = MAX(NSMinY(screen), MIN(NSMinY(frame), NSMaxY(screen) - NSHeight(frame)));
+
+    [window setReleasedWhenClosed: YES];
+    [window setFrame: frame display: NO];
+    [window orderFront: nil];
+    NSEvent *start = [NSEvent mouseEventWithType: NSLeftMouseDown
+                                        location: [window convertScreenToBase: [NSEvent mouseLocation]]
+                                   modifierFlags: 0
+                                       timestamp: [event timestamp]
+                                    windowNumber: [window windowNumber]
+                                         context: nil
+                                     eventNumber: 0
+                                      clickCount: 1
+                                        pressure: 0];
+    NSMenuItem *chosen = [[[view _trackForEvent: start session: _NSMenuTrackingBegin(menu)] retain] autorelease];
+    [window close];
+
+    for (NSMenu *each in lent)
+        [each setFont: nil];
+    if (title != nil)
+        [title setHidden: titleHidden];
+    NSInteger result = NSNotFound;
+    if ([chosen menu] == menu)
+        result = [menu indexOfItem: chosen];
+    else if (chosen != nil)
+        [[chosen menu] performActionForItemAtIndex: [[chosen menu] indexOfItem: chosen]];
+    [menu release];
+    return result;
+}
+
+- (void) dismissPopUp {
+}
+
 - (BOOL) trackMouse: (NSEvent *) event
               inRect: (NSRect) cellFrame
               ofView: (NSView *) controlView
@@ -1085,9 +1180,20 @@ static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attri
     NSCellLBAppKitTrackingEntered = YES; // LogicBridge: see -[NSControl mouseDown:]
     // LogicBridge: announced before the menu is looked at, because a program may fill it now, or show a menu of its own over a button that
     // has none (the output of Logic's "Create New Track").
-    if ([controlView isKindOfClass: [NSPopUpButton class]])
-        [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonWillPopUpNotification object: controlView];
-    [[NSNotificationCenter defaultCenter] postNotificationName: NSPopUpButtonCellWillPopUpNotification object: self];
+    // R583: by way of -attachPopUpWithFrame:inView:, as on macOS: a cell that serves many rows of a table fills its menu there (the ports and
+    // modes in Logic's Control Surfaces Setup: their menus held a placeholder, and choosing it gave a port that does not exist).
+    NSMenu *had = _menu; NSString *shown = [[self title] retain]; NSInteger chosen = _selectedIndex;
+    [had retain];
+    [self attachPopUpWithFrame: cellFrame inView: controlView];
+    if (_menu != had && _menu != nil && !NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown) {
+        // (the entry it stands for: the ticked one, or the one with the title it showed)
+        NSInteger at = -1, count = [_menu numberOfItems];
+        for (NSInteger i = 0; at < 0 && i < count; ++i) if ([[_menu itemAtIndex: i] state] == NSControlStateValueOn) at = i;
+        for (NSInteger i = 0; at < 0 && i < count; ++i) if ([[[_menu itemAtIndex: i] title] isEqualToString: shown]) at = i;
+        if (at < 0 && chosen >= 0 && chosen < count && had == nil) at = chosen;
+        if (at >= 0) _selectedIndex = at;
+    }
+    [had release]; [shown release];
     if (_menu == nil)
         return NO;
     // R578: the menu's window is placed by the LOWER edge of the button: the chosen entry lies over the button's title, a pull-down's menu
@@ -1143,7 +1249,24 @@ static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attri
                 [item setEnabled: YES];
     if ([[_menu delegate] respondsToSelector: @selector(menuWillOpen:)])
         [[_menu delegate] menuWillOpen: _menu];
-    NSMenu *menu = _menu;
+    BOOL nested = NO;
+    for (NSInteger i = pullsDown ? 1 : 0; i < [_menu numberOfItems]; i++)
+        if ([[_menu itemAtIndex: i] hasSubmenu] && ![[_menu itemAtIndex: i] isHidden])
+            nested = YES;
+    if (nested) {
+        NSInteger chosen = LBTrackWithSubmenus(_menu, _selectedIndex, pullsDown, [self font], origin, NSWidth(cellFrame), event);
+
+        if (chosen == NSNotFound)
+            return NO;
+        if ([controlView respondsToSelector: @selector(selectItemAtIndex:)])
+            [(id) controlView selectItemAtIndex: chosen];
+        _selectedIndex = chosen;
+        SEL own = [[_menu itemAtIndex: chosen] action];
+        if (![controlView isKindOfClass: [NSPopUpButton class]] && own != NULL && own != @selector(_popUpItemAction:))
+            [_menu performActionForItemAtIndex: chosen];
+        return YES;
+    }
+    NSMenu *menu = [[_menu retain] autorelease];
     if (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown && [_menu numberOfItems]) {
         // Don't display the first item for pullDowns controls
         menu = [[_menu copy] autorelease];
@@ -1164,6 +1287,12 @@ static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attri
         [window selectItemAtIndex: _selectedIndex];
 
     NSInteger itemIndex = [window runTrackingWithEvent: event];
+    // (R583: the cell was given another menu meanwhile: the entry of that name in it)
+    if (!pullsDown && _menu != menu && itemIndex != NSNotFound) {
+        itemIndex = [_menu indexOfItemWithTitle: [[menu itemAtIndex: itemIndex] title]];
+        if (itemIndex < 0)
+            itemIndex = NSNotFound;
+    }
     if (itemIndex != NSNotFound) {
         if (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown) {
             // remember that thing we did with the first menu item?
@@ -1180,6 +1309,12 @@ static CGFloat LBWidthOfTitle(NSString *title, NSFont *font, NSDictionary *attri
     if ([[_menu delegate] respondsToSelector: @selector(menuDidClose:)])
         [[_menu delegate] menuDidClose: _menu];
     [center postNotificationName: NSMenuDidEndTrackingNotification object: _menu];
+    // R583: an entry with an action of its own does it. (NSPopUpButton does that itself; in a table nobody did.)
+    if (itemIndex != NSNotFound && ![controlView isKindOfClass: [NSPopUpButton class]] && itemIndex < [_menu numberOfItems]) {
+        SEL action = [[_menu itemAtIndex: itemIndex] action];
+        if (action != NULL && action != @selector(_popUpItemAction:))
+            [_menu performActionForItemAtIndex: itemIndex];
+    }
 
     return itemIndex != NSNotFound;
 }

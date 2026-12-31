@@ -33,7 +33,7 @@
 @interface CALayer (LBPresentationAnimation)
 - (BOOL)_lbHasAnimations;
 @end
-#include "renderer_interpolation.inc"
+#include "presentation_values.inc"
 
 static char stateKey, modelKey;
 static NSArray *commonKeys, *shapeKeys, *textKeys, *gradientKeys, *tiledKeys;
@@ -145,6 +145,29 @@ static void captureValues(NSMutableDictionary *dest, CALayer *layer, NSArray *ke
         CAEmitterLayer *emitter = (CAEmitterLayer *)layer;
         captureValues(values, layer, emitterKeys);
         emitterPosition = emitter.emitterPosition; emitterSize = emitter.emitterSize;
+    }
+    if (![layer _lbHasAnimations]) { /* as it is */ }
+    else { // R583: everything else that an animation acts on, a property of the program's own layer (its needsDisplayForKey:) as well
+        LBAnimatedNumbers(layer, "transform", LBTransform, time, &transform.m11);
+        LBAnimatedNumbers(layer, "sublayerTransform", LBTransform, time, &sublayerTransform.m11);
+        LBAnimatedNumbers(layer, "shadowOffset", LBPair, time, &shadowOffset.width);
+        replaceColor(&background, LBAnimatedColor(layer, "backgroundColor", time, background));
+        replaceColor(&border, LBAnimatedColor(layer, "borderColor", time, border));
+        replaceColor(&shadow, LBAnimatedColor(layer, "shadowColor", time, shadow));
+        for (NSString *name in [layer animationKeys]) {
+            CAAnimation *each = [layer animationForKey:name];
+            NSArray *all = [each isKindOfClass:[CAAnimationGroup class]] ? ((CAAnimationGroup *) each).animations : each ? @[each] : @[];
+            for (CAAnimation *one in all) {
+                NSString *key = [one isKindOfClass:[CAPropertyAnimation class]] ? ((CAPropertyAnimation *) one).keyPath : nil;
+                if ([key length] == 0 || [key rangeOfString:@"."].location != NSNotFound) continue;
+                id own = [values objectForKey:key];
+                if (own == nil) { @try { own = [layer valueForKey:key]; } @catch (NSException *unknown) { continue; } }
+                if ([own isKindOfClass:[NSNumber class]] && ![key isEqualToString:@"opacity"] && ![key isEqualToString:@"zPosition"]) {
+                    double number = [own doubleValue];
+                    if (LBAnimatedNumbers(layer, [key UTF8String], LBNumber, time, &number)) [values setObject:@(number) forKey:key];
+                }
+            }
+        }
     }
     if ([layer isKindOfClass:[CAOpenGLLayer class]]) captureValues(values, layer, openGLKeys);
     if ([layer isKindOfClass:[CAEAGLLayer class]]) captureValues(values, layer, eaglKeys);

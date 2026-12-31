@@ -6359,7 +6359,32 @@ static BOOL LBDisplaysOnFocus(void) {
     [self display];
 }
 
+// The button that Esc presses (Cancel), or nil.
+static NSButton *LBCancelButton(NSView *view) {
+    for (NSView *sub in [view subviews]) {
+        if ([sub isHidden])
+            continue;
+        if ([sub isKindOfClass: [NSButton class]] && [[(NSButton *) sub keyEquivalent] isEqual: @"\033"] && [(NSButton *) sub isEnabled])
+            return (NSButton *) sub;
+        NSButton *found = LBCancelButton(sub);
+        if (found != nil)
+            return found;
+    }
+    return nil;
+}
+// Windows asks a window to close (Alt+F4, the taskbar). One without a close button of its own cannot be closed on macOS; a dialog on Windows is
+// cancelled then. (Ending the modal session instead made Logic go on as after OK: the bounce dialog went on to ask for the file.)
 - (void) platformWindowWillClose: (CGWindow *) window {
+    NSButton *close = [self standardWindowButton: NSWindowCloseButton];
+    if (!([self styleMask] & NSWindowStyleMaskClosable) || (close != nil && ![close isEnabled])) {
+        NSButton *cancel = LBCancelButton([self contentView]);
+        if (cancel != nil) {
+            [cancel performClick: nil];
+            return;
+        }
+        if ([NSApp modalWindow] == self)
+            return;
+    }
     [self performClose: nil];
 }
 
