@@ -414,10 +414,12 @@ static id extensionsOf(id panel) {
     }
     return list;
 }
-static id packages(void) { // what is a document though it is a folder
+static id packages(void) { // what is a document though it is a folder (R584: the packages of the system too: Logic asks for its "Logic Pro Library.bundle")
     static id list;
     if (list != nil) return list;
     list = MSG(id)(MSG(id, id, id, id)(C("NSMutableArray"), S("arrayWithObjects:"), STR("logicx"), STR("band"), nil), S("retain"));
+    id system[] = {STR("bundle"), STR("app"), STR("component"), STR("plugin"), STR("vst"), STR("vst3"), STR("appex"), STR("rtfd")};
+    for (unsigned i = 0; i < sizeof system / sizeof *system; i++) MSG(void, id)(list, S("addObject:"), system[i]);
     id types = MSG(id, id)(MSG(id)(C("NSBundle"), S("mainBundle")), S("objectForInfoDictionaryKey:"), STR("CFBundleDocumentTypes"));
     for (long i = 0, n = types ? MSG(long)(types, S("count")) : 0; i < n; i++) {
         id type = MSG(id, long)(types, S("objectAtIndex:"), i), names = MSG(id, id)(type, S("objectForKey:"), STR("CFBundleTypeExtensions")), is = MSG(id, id)(type, S("objectForKey:"), STR("LSTypeIsPackage"));

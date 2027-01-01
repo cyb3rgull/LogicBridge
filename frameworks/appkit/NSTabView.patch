@@ -1,6 +1,6 @@
 --- a/NSTabView.m
 +++ b/NSTabView.m
-@@ -303,6 +303,10 @@
+@@ -303,11 +303,27 @@
      for (i = 0; i < count; i++)
          total += [self _tabWidthAtIndex: i];
  
@@ -11,9 +11,28 @@
      return NSMakeRect(round((bounds.size.width - total) / 2), NSTabViewStripTop[z], total, NSTabViewStripHeight[z]);
  }
  
-@@ -562,7 +566,11 @@
+ - (BOOL) isFlipped {
+     return YES;
++}
++
++// LogicBridge (R584): the chosen tab's contents say how high the tab view has to be. Contents that grow with the tab view tie their
++// constraints to it; a view that does not say so (Logic's settings, tab "Sound Library": no autoresizing) is placed by frame here, so nothing tied it to
++// the tab view, and whatever fits the window to its contents made the tab view 0 high: the window shrank to a strip without its tabs.
++- (NSSize) intrinsicContentSize {
++    NSSize size = [super intrinsicContentSize]; NSView *view = [_selectedItem view];
++    if (view != nil && [view superview] == self && (![view translatesAutoresizingMaskIntoConstraints] || !([view autoresizingMask] & NSViewHeightSizable)) && [[view constraints] count] > 0) {
++        const CGFloat fit = [view fittingSize].height;
++        if (fit > 0) { NSTabViewMargins m = NSTabViewContentMargins(_type, _controlSize); size.height = MAX(size.height, fit + m.top + m.bottom); }
++    }
++    return size;
+ }
+ 
+ - (NSRect) contentRect {
+@@ -561,8 +577,13 @@
+                 [self addSubview: [item view]];
                  [[item view] setFrame: [self contentRect]];
              }
++            [self invalidateIntrinsicContentSize];
              [self setNeedsDisplay: YES];
 +            // A binding of the selected index follows (LogicBridge R562): the Drum Kit Designer chooses the tabs of its Edit panel here and
 +            // reads the choice back through the binding; without it Crash and Kick kept the tabs of the Toms.
@@ -23,7 +42,7 @@
  
              if ([item initialFirstResponder])
                  [[self window]
-@@ -607,12 +615,15 @@
+@@ -607,12 +628,15 @@
  - (NSRect) rectForItemBorderAtIndex: (unsigned) index {
      NSRect strip = [self _stripRect];
      NSUInteger i;
@@ -44,7 +63,7 @@
  }
  
  - (void) drawRect: (NSRect) rect {
-@@ -654,7 +665,7 @@
+@@ -654,7 +678,7 @@
      }
  
      case NSNoTabsBezelBorder:
@@ -53,7 +72,7 @@
          break;
  
      case NSNoTabsLineBorder:
-@@ -663,10 +674,7 @@
+@@ -663,10 +687,7 @@
          break;
  
      case NSNoTabsNoBorder:

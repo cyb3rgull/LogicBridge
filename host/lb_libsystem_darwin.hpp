@@ -915,9 +915,30 @@ struct SchedParam { int sched_priority; char opaque[4]; };
 LB_SYSV inline int PthreadGetschedparam(std::uint64_t, int* policy, SchedParam* p) { if (policy) *policy = 1; if (p) p->sched_priority = 31; return 0; }
 LB_SYSV inline int SchedPriorityMax(int) { return 47; }
 LB_SYSV inline int SchedPriorityMin(int) { return 15; }
-LB_SYSV inline int Rand() { return std::rand(); }
-LB_SYSV inline long Random() { return (static_cast<long>(std::rand()) << 16 ^ std::rand()) & 0x7fffffff; }
-LB_SYSV inline void Srandom(unsigned s) { std::srand(s); }
+// rand() and random() give 31 bits, the same numbers as macOS for the same seed, one sequence for all threads.
+inline std::uint32_t MinimalStandard(std::uint32_t x)
+{
+	if (x == 0) x = 123459876;
+	std::int32_t r = 16807 * (static_cast<std::int32_t>(x) % 127773) - 2836 * (static_cast<std::int32_t>(x) / 127773);
+	return static_cast<std::uint32_t>(r < 0 ? r + 0x7fffffff : r);
+}
+inline std::atomic<std::uint32_t> g_rand{1};
+LB_SYSV inline int Rand()
+{
+	std::uint32_t was = g_rand.load(std::memory_order_relaxed), is;
+	do is = MinimalStandard(was); while (!g_rand.compare_exchange_weak(was, is, std::memory_order_relaxed));
+	return static_cast<int>(is);
+}
+inline void RandSeed(unsigned s) { g_rand.store(s, std::memory_order_relaxed); }
+struct RandomState {
+	SRWLOCK lock = SRWLOCK_INIT; std::uint32_t r[31]; int f = 3, b = 0;
+	RandomState() { Seed(1); }
+	std::uint32_t Next() { r[f] += r[b]; const std::uint32_t i = r[f] >> 1; f = (f + 1) % 31; b = (b + 1) % 31; return i; }
+	void Seed(std::uint32_t s) { r[0] = s; for (int i = 1; i < 31; ++i) r[i] = MinimalStandard(r[i - 1]); f = 3; b = 0; for (int i = 0; i < 310; ++i) Next(); }
+};
+inline RandomState& TheRandom() { static RandomState s; return s; }
+LB_SYSV inline std::int64_t Random() { auto& s = TheRandom(); AcquireSRWLockExclusive(&s.lock); const auto v = s.Next(); ReleaseSRWLockExclusive(&s.lock); return v; }
+LB_SYSV inline void Srandom(unsigned v) { auto& s = TheRandom(); AcquireSRWLockExclusive(&s.lock); s.Seed(v); ReleaseSRWLockExclusive(&s.lock); }
 LB_SYSV inline int UuidCompare(const unsigned char* a, const unsigned char* b) { return std::memcmp(a, b, 16); }
 LB_SYSV inline int VmCopy(std::uint32_t, std::uintptr_t src, std::size_t size, std::uintptr_t dst) { std::memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size); return 0; }
 inline XpcObject g_error_termination{&g_error_type};

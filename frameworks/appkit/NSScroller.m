@@ -516,6 +516,15 @@ static NSAppleScrollBarVariant appleScrollBarVariant(NSScroller *self) {
     return NS_EXTRA(NSScroller, self)->sFlags.isHoriz ? NO : YES;
 }
 
+// LogicBridge (R584): the scroll view knows which of its two this is. The shape in the archive does not: the vertical one of Logic's staff
+// styles is archived less high than wide, so it ran across, and its knob was a dot at the lower end.
+- (void) _lbRunsAcross: (BOOL) across {
+    if (NS_EXTRA(NSScroller, self)->sFlags.isHoriz == (across ? 1 : 0))
+        return;
+    NS_EXTRA(NSScroller, self)->sFlags.isHoriz = across ? 1 : 0;
+    [self setNeedsDisplay: YES];
+}
+
 - (float) floatValue {
     return _floatValue;
 }

@@ -1,6 +1,7 @@
 // LogicBridge: looks at one Windows plug-in file and prints its classes (see lb_vst3.hpp). A process of its own, so that a
 // plug-in that crashes or hangs while it is loaded does no harm.
 #include "../../r534/host/silent164/host-source-copy/outputs/LogicBridge/runtime/lb_vst3.hpp"
+#include "lb_secret.hpp"
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <fcntl.h>
@@ -12,6 +13,7 @@
 // The windows of a plug-in that is checked: messages are closed (as with Escape) and noted; any other window, and a question that stays, means that it
 // wants something (a licence): exit code 98.
 static void Say(const std::string& line) { static std::mutex m; std::lock_guard l(m); std::fputs(("\n" + line + "\n").c_str(), stdout); std::fflush(stdout); }
+static std::string Private(const std::string& s) { return lb_vst3::Utf8(lb_secret::Hide(lb_vst3::Wide(s.c_str())).c_str()); } // (without licence numbers)
 static void Answer()
 {
 	// (any other window: a splash, or one that says something and lets the plug-in go on. It counts as a question only when nothing has gone on behind it for 15 seconds)
@@ -20,11 +22,11 @@ static void Answer()
 		auto& known = reinterpret_cast<State*>(p)->known; DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
 		RECT r{}; if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || !GetWindowRect(h, &r) || r.right - r.left < 100 || r.bottom - r.top < 60) return TRUE;
 		wchar_t cls[64] = L"", title[200] = L""; GetClassNameW(h, cls, 64); GetWindowTextW(h, title, 200); const int times = ++known[h];
-		if (std::wcscmp(cls, L"#32770") != 0) { if (times >= 100 && reinterpret_cast<State*>(p)->still >= 100) { Say("asked\t" + lb_vst3::Clean(lb_vst3::Utf8(title)) + " (window)"); TerminateProcess(GetCurrentProcess(), 98); } return TRUE; }
+		if (std::wcscmp(cls, L"#32770") != 0) { if (times >= 100 && reinterpret_cast<State*>(p)->still >= 100) { Say("asked\t" + lb_vst3::Clean(Private(lb_vst3::Utf8(title))) + " (window)"); TerminateProcess(GetCurrentProcess(), 98); } return TRUE; }
 		if (times == 1) {
 			std::string text = lb_vst3::Utf8(title);
 			EnumChildWindows(h, [](HWND c, LPARAM t) -> BOOL { wchar_t k[32] = L"", w[600] = L""; GetClassNameW(c, k, 32); if (_wcsicmp(k, L"Static") == 0 && GetWindowTextW(c, w, 600)) *reinterpret_cast<std::string*>(t) += ": " + lb_vst3::Utf8(w); return TRUE; }, reinterpret_cast<LPARAM>(&text));
-			Say("asked\t" + lb_vst3::Clean(text));
+			Say("asked\t" + lb_vst3::Clean(Private(text)));
 		}
 		if (times == 30) TerminateProcess(GetCurrentProcess(), 98); // (it stays: a question, not a message)
 		PostMessageW(h, WM_CLOSE, 0, 0);

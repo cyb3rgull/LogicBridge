@@ -90,7 +90,7 @@ static void titles(id menu, int depth) {
         id item = ((id (*)(id, SEL, unsigned long)) objc_msgSend)(items, sel_registerName("objectAtIndex:"), i), below = send(item, "submenu");
         if (below) { SEL act = (SEL) send(item, "action"); id what = send(item, "representedObject");
             fprintf(stderr, "LB_PICK %*s%s  [submenu, action %s, target %s, object %s]\n", depth * 2, "", titleOf(item), act ? sel_getName(act) : "-", object_getClassName(send(item, "target")), what ? (const char *) send(send(what, "description"), "UTF8String") : "-"); }
-        else fprintf(stderr, "LB_PICK %*s%s\n", depth * 2, "", titleOf(item));
+        else fprintf(stderr, "LB_PICK %*s%s%s\n", depth * 2, "", titleOf(item), ((BOOL (*)(id, SEL)) objc_msgSend)(item, sel_registerName("isEnabled")) ? "" : "\tgrey");
         if (below && depth < 3) titles(below, depth + 1);
     }
 }

@@ -31,7 +31,20 @@ diff --git a/NSArray.m b/NSArray.m
 index d404519..e689253 100644
 --- a/NSArray.m
 +++ b/NSArray.m
-@@ -439,10 +439,13 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
+@@ -412,10 +412,11 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
+     }
+     id obj1 = [self objectAtIndex:idx1];
+     [obj1 retain];
+-    id obj2 = [self objectAtIndex:idx2];
++    id obj2 = [[self objectAtIndex:idx2] retain]; // LogicBridge: the array may hold the only reference, and the next line drops it
+     [self replaceObjectAtIndex:idx2 withObject:obj1];
+     [self replaceObjectAtIndex:idx1 withObject:obj2];
+     [obj1 release];
++    [obj2 release];
+ }
+ 
+ - (void)removeAllObjects
+@@ -439,10 +440,13 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
          return;
      }
      obj = [obj retain];
@@ -46,7 +59,7 @@ index d404519..e689253 100644
      }
      [obj release];
  }
-@@ -466,6 +469,7 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
+@@ -466,6 +470,7 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
      while (idx != NSNotFound)
      {
          [self removeObjectAtIndex:idx];

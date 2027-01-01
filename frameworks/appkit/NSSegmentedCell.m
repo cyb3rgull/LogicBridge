@@ -879,6 +879,15 @@ static void setTrackingSegment(NSSegmentedCell *self, NSInteger segment) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// R585: the button was let go over the segment it was pressed on. Only then something was chosen and the control sends its action. It was sent
+// too for a disabled segment, and after a drag to another one; an application that then asks for the chosen segment's label got -1 and an
+// exception (Logic's editor buttons).
+static BOOL trackingHit; // (the mouse is tracked on the main thread, one cell at a time)
+
++ (BOOL) prefersTrackingUntilMouseUp {
+    return YES;
+}
+
 - (BOOL) startTrackingAt: (NSPoint) startPoint inView: (NSView *) controlView {
     // save the segment clicked on and its state
     _firstTrackingSegmentIndex = [self _segmentForPoint: startPoint];
@@ -891,7 +900,8 @@ static void setTrackingSegment(NSSegmentedCell *self, NSInteger segment) {
         return YES;
 
     _firstTrackingSegmentInitialState = [trackingItem isSelected];
-    [trackingItem setSelected: !_firstTrackingSegmentInitialState];
+    if (_trackingMode != NSSegmentSwitchTrackingSelectOne)
+        [trackingItem setSelected: !_firstTrackingSegmentInitialState];
 
     [self continueTracking: startPoint at: startPoint inView: controlView];
     return YES;
@@ -911,6 +921,11 @@ static void setTrackingSegment(NSSegmentedCell *self, NSInteger segment) {
         return YES;
 
     int currentSegmentIdx = [self _segmentForPoint: currentPoint];
+
+    trackingHit = currentSegmentIdx == _firstTrackingSegmentIndex;
+    // R585: pressing the chosen one of several tabs leaves it chosen (it was shown as not chosen while the button was down).
+    if (_trackingMode == NSSegmentSwitchTrackingSelectOne && _firstTrackingSegmentInitialState)
+        return YES;
 
     // change segments state depending on if inside or outside
     if (currentSegmentIdx ==
@@ -940,12 +955,11 @@ static void setTrackingSegment(NSSegmentedCell *self, NSInteger segment) {
     if (![trackingItem isEnabled])
         return;
 
+    if (!trackingHit) // (let go elsewhere: nothing changes)
+        return;
+
     [self willChangeValueForKey: @"selectedSegment"];
-    _selectedSegment = NSNotFound;
-    // if segment is still switched, it'll be the new "selected segment"
-    if ([trackingItem isSelected] != _firstTrackingSegmentInitialState) {
-        _selectedSegment = _firstTrackingSegmentIndex;
-    }
+    _selectedSegment = _firstTrackingSegmentIndex; // (also when it was switched off: the action asks which one it was)
 
     // adapt other segments to fit tracking model
     switch (_trackingMode) {
@@ -988,23 +1002,39 @@ static void setTrackingSegment(NSSegmentedCell *self, NSInteger segment) {
                                                      fromView: nil]];
 
     if (segmentUnderMouse == NSNotFound)
-        return YES;
+        return NO;
 
     NSSegmentItem *trackingItem = [_segments objectAtIndex: segmentUnderMouse];
 
     if (![trackingItem isEnabled])
-        return YES;
+        return NO;
 
     NSMenu *menu = [trackingItem menu];
 
+    // R585: when there is an action, a click sends it and only holding the button opens the segment's menu; without one the menu opens at once.
+    // Both happened here: closing the menu sent the action, and where the action opens a menu too it came twice (Logic's step sequencer,
+    // the arrows beside the edit mode). A cell may answer its action by the segment that is pressed.
+    if (menu != nil) {
+        NSInteger before = _selectedSegment;
+        _selectedSegment = segmentUnderMouse;
+        BOOL sends = [self action] != NULL;
+        _selectedSegment = before;
+        if (sends && [[controlView window] nextEventMatchingMask: NSLeftMouseUpMask
+                                                       untilDate: [objc_getClass("NSDate") dateWithTimeIntervalSinceNow: 0.5]
+                                                          inMode: NSEventTrackingRunLoopMode
+                                                         dequeue: NO] != nil)
+            menu = nil;
+    }
+
     if (menu == nil) {
+        trackingHit = NO;
         BOOL result = [super trackMouse: event
                                  inRect: cellFrame
                                  ofView: controlView
                            untilMouseUp: flag];
 
         setTrackingSegment(self, -1);
-        return result;
+        return result && trackingHit;
     }
 
     [self setSelectedSegment: segmentUnderMouse];
@@ -1038,7 +1068,7 @@ static void setTrackingSegment(NSSegmentedCell *self, NSInteger segment) {
         [trackingItem setSelected: NO];
     [controlView setNeedsDisplay: YES];
 
-    return YES;
+    return NO; // (the items of the menu have their own actions)
 }
 
 @end

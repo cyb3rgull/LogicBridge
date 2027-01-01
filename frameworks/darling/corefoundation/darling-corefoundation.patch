@@ -11,3 +11,19 @@ index 3fcdf19..faaf9f9 100644
  #define USE_DISPATCH_SOURCE_FOR_TIMERS 1
  #define USE_MK_TIMER_TOO 1
  #else
+diff --git a/NSArray.m b/NSArray.m
+--- a/NSArray.m
++++ b/NSArray.m
+@@ -412,10 +412,11 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
+     }
+     id obj1 = [self objectAtIndex:idx1];
+     [obj1 retain];
+-    id obj2 = [self objectAtIndex:idx2];
++    id obj2 = [[self objectAtIndex:idx2] retain]; // LogicBridge: the array may hold the only reference, and the next line drops it
+     [self replaceObjectAtIndex:idx2 withObject:obj1];
+     [self replaceObjectAtIndex:idx1 withObject:obj2];
+     [obj1 release];
++    [obj2 release];
+ }
+ 
+ - (void)removeAllObjects

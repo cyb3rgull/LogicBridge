@@ -122,16 +122,18 @@
  }
  
  // The cell's menu item is the item it shows.
-@@ -265,7 +314,7 @@
+@@ -265,7 +314,9 @@
  // so a cell whose stored title was written afterwards (subclasses such as Logic's MAPopUpButtonCell, which draws
  // [self title] itself) kept showing NSButtonCell's placeholder "Button" in front of a populated menu.
  - (void) _lbRefreshStoredTitle {
 -    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu)
-+    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu || LBKeepsTitle(self, _menu))
++    // (R584: an item of the cell's own, too: a subclass whose -synchronizeTitleAndSelectedItem does not reach this one showed no title in Logic's
++    // automation pop-ups of the track headers.)
++    if (NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu ? LBKeepsTitle(self, _menu) : [super menuItem] == nil)
          return;
      NSMenuItem *item = [self _displayedItem];
      NSString *shown = item != nil ? [item title] : (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown ? nil : @"");
-@@ -280,7 +329,22 @@
+@@ -280,7 +331,22 @@
  
  - (NSAttributedString *) attributedTitle {
      [self _lbRefreshStoredTitle];
@@ -155,7 +157,7 @@
  }
  
  - (NSInteger) indexOfSelectedItem {
-@@ -292,9 +356,15 @@
+@@ -292,9 +358,15 @@
  }
  
  - (void) setMenu: (NSMenu *) menu {
@@ -171,7 +173,7 @@
  
      if ([_menu numberOfItems] > 0)
          _selectedIndex = 0;
-@@ -302,6 +372,13 @@
+@@ -302,6 +374,13 @@
          _selectedIndex = -1;
  
      [self synchronizeTitleAndSelectedItem];
@@ -185,7 +187,7 @@
  }
  
  - (void) setAutoenablesItems: (BOOL) value {
-@@ -416,8 +493,13 @@
+@@ -416,8 +495,13 @@
          [self didChangeValueForKey: @"selectedItem"];
      }
      [self _setStateOfItemAtIndex: _selectedIndex to: NSControlStateValueOn];
@@ -200,7 +202,7 @@
  }
  
  // An index that names no item selects nothing and raises nothing, while -itemAtIndex: raises for it. A table gives its
-@@ -572,11 +654,20 @@
+@@ -572,11 +656,20 @@
  }
  
  - (void) synchronizeTitleAndSelectedItem {
@@ -222,7 +224,7 @@
      // The size of a pop-up button follows the title it shows.
      if (![oldTitle isEqual: [super title]])
          [[self controlView] invalidateIntrinsicContentSize];
-@@ -683,6 +774,27 @@
+@@ -683,6 +776,27 @@
                  popUpTitleInsets(NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown, [self controlSize], &left, &taken);
              rect.origin.x += left;
              rect.size.width = MAX(0, rect.size.width - taken);
@@ -250,7 +252,7 @@
              return rect;
          }
          // Don't use the room used by the arrow, with some margin
-@@ -737,6 +849,41 @@
+@@ -737,6 +851,41 @@
  
      [self drawBorderAndBackgroundWithFrame: cellFrame inView: controlView];
      [self drawInteriorWithFrame: cellFrame inView: controlView];
@@ -292,7 +294,7 @@
  }
  
  - (void) drawBezelWithFrame: (NSRect) frame inView: (NSView *) controlView {
-@@ -774,11 +921,32 @@
+@@ -774,11 +923,32 @@
              return;
  
          NSRect arrowFrame = [self _arrowRectForRect: frame];
@@ -325,7 +327,7 @@
  }
  
  // QUIRK: a pop-up button (not a pull-down) is as wide as its widest item, not as the item that is
-@@ -797,7 +965,7 @@
+@@ -797,7 +967,7 @@
          NSString *title = [item title];
  
          if (![item isSeparatorItem])
@@ -334,7 +336,7 @@
      }
      return widest;
  }
-@@ -847,7 +1015,9 @@
+@@ -847,7 +1017,9 @@
  
      case NSRegularControlSize:
      case NSControlSizeLarge:
@@ -345,7 +347,7 @@
          break;
  
      case NSSmallControlSize:
-@@ -868,6 +1038,16 @@
+@@ -868,6 +1040,16 @@
          // Doc.s for pulls down behavior are not correct, it just sets the title
          // to the argument and doesn't affect the selection
          [super setTitle: title];
@@ -362,7 +364,7 @@
      } else {
          NSMenuItem *item = [_menu itemWithTitle: title];
  
-@@ -901,13 +1081,126 @@
+@@ -901,13 +1083,126 @@
      return [[self selectedItem] tag];
  }
  
@@ -490,7 +492,7 @@
  
  #if 0
     // Note: the min options don't mean much unless we don't have room for the menu, so either way we just pop
-@@ -948,9 +1241,32 @@
+@@ -948,9 +1243,32 @@
          [_menu _updateWithoutSubmenus];
          [center postNotificationName: NSMenuDidBeginTrackingNotification object: _menu];
      }
@@ -524,7 +526,7 @@
      if (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown && [_menu numberOfItems]) {
          // Don't display the first item for pullDowns controls
          menu = [[_menu copy] autorelease];
-@@ -971,6 +1287,12 @@
+@@ -971,6 +1289,12 @@
          [window selectItemAtIndex: _selectedIndex];
  
      NSInteger itemIndex = [window runTrackingWithEvent: event];
@@ -537,7 +539,7 @@
      if (itemIndex != NSNotFound) {
          if (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown) {
              // remember that thing we did with the first menu item?
-@@ -987,6 +1309,12 @@
+@@ -987,6 +1311,12 @@
      if ([[_menu delegate] respondsToSelector: @selector(menuDidClose:)])
          [[_menu delegate] menuDidClose: _menu];
      [center postNotificationName: NSMenuDidEndTrackingNotification object: _menu];

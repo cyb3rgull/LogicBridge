@@ -2,6 +2,39 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.584 (R584) · 1 January 2027
+
+The result of a long test run: every menu, every editor, every settings tab and almost every effect and instrument of Logic was opened and used, the editors were also clicked at random, and whole songs were built for hours.
+
+**Logic no longer stops**
+- Crash at every start, or when *Install* was opened in *Control Surface Setup*, once Logic saw a MIDI device it could not place (0xC00000FD, `exit=139`). This is issue #3, and most likely the Live Loops crash of issue #2 as well.
+- *Rotate* in a row of the Step Sequencer crashed Logic.
+- Functions that use random numbers could crash Logic, or always got the same value.
+- *Show Staff Styles* in the Score Editor froze Logic.
+- Alt+F4 in some dialogs, for example *Stem Splitter*, closed the window while Logic went on waiting for the answer.
+- *MIDI Transform* took longer every time it was opened (1.2 s at the 70th time, now always 0.2 to 0.3 s).
+
+**Mouse**
+- The mouse wheel in long menus: three rows for each step, a quick turn goes further, and the keyboard keeps working afterwards. Before, Esc, Enter and the arrow keys were dead once the wheel had been used.
+- Notes in the Piano Roll can be clicked everywhere.
+- Buttons with several parts act only when the mouse is let go over the part that was pressed.
+
+**Privacy**
+- Licence and serial numbers, and the names of licensees, that a plug-in shows in an error message no longer get into logs and reports.
+
+**Windows and dialogs**
+- The settings no longer shrink to a strip without tabs after the *Sound Library* tab.
+- A new window for choosing fonts. A choice applies at once.
+- The place of the Sound Library can be chosen.
+- Titles and hints show Windows paths and Windows keys.
+
+**Picture**
+- Mixer window: the names at the left (EQ, MIDI FX, Audio FX) were missing when one scrolled up.
+- The scroll bar in the list of staff styles was a dot and could not be dragged.
+- At uneven scales such as 135 %, thin lines of the previous picture could stay.
+- Automation in the track header shows its parameter, and long texts show their last line.
+- The Step Sequencer shows its patterned backgrounds.
+
 ## 0.583 (R583) · 31 December 2026
 
 **Session Players play**

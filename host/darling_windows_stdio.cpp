@@ -11429,17 +11429,13 @@ extern "C" void darling_windows_arc4random_buf(void* buffer, std::size_t bytes)
 		return;
 	}
 	using BCryptGenRandomFn = LONG (WINAPI*)(void*, PUCHAR, ULONG, ULONG);
-	const HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
-	if (bcrypt == nullptr) {
-		darling::windows_host::DarwinErrno::SetFromWin32(GetLastError());
-		std::memset(buffer, 0, bytes);
-		return;
-	}
-	const auto generate = reinterpret_cast<BCryptGenRandomFn>(GetProcAddress(bcrypt, "BCryptGenRandom"));
+	static const auto generate = [] { // (loaded once: this is asked for single numbers, also while sound is made)
+		const HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
+		return bcrypt ? reinterpret_cast<BCryptGenRandomFn>(GetProcAddress(bcrypt, "BCryptGenRandom")) : nullptr;
+	}();
 	const bool valid_size = bytes <= static_cast<std::size_t>((std::numeric_limits<ULONG>::max)());
 	const LONG status = generate != nullptr && valid_size ?
 		generate(nullptr, static_cast<PUCHAR>(buffer), static_cast<ULONG>(bytes), 0x00000002u) : -1;
-	FreeLibrary(bcrypt);
 	if (status != 0) {
 		darling::windows_host::DarwinErrno::Set(5);
 		std::memset(buffer, 0, bytes);

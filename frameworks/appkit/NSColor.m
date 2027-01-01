@@ -520,6 +520,11 @@ void NSColorInitializeDynamicSystemColors(void);
     return [NSColor colorWithCatalogName: @"System" colorName: @"gridColor"];
 }
 
+// [INFERRED] not public: the line around a container. Logic's table of staff styles draws with it; without it that window could not be drawn at all.
++ (NSColor *) containerBorderColor {
+    return [self separatorColor];
+}
+
 + (NSColor *) separatorColor {
     return [NSColor colorWithCatalogName: @"System" colorName: @"separatorColor"];
 }

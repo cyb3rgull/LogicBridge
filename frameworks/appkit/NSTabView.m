@@ -314,6 +314,18 @@ static const CGFloat NSTabViewBoxBottomInset = 10;
     return YES;
 }
 
+// LogicBridge (R584): the chosen tab's contents say how high the tab view has to be. Contents that grow with the tab view tie their
+// constraints to it; a view that does not say so (Logic's settings, tab "Sound Library": no autoresizing) is placed by frame here, so nothing tied it to
+// the tab view, and whatever fits the window to its contents made the tab view 0 high: the window shrank to a strip without its tabs.
+- (NSSize) intrinsicContentSize {
+    NSSize size = [super intrinsicContentSize]; NSView *view = [_selectedItem view];
+    if (view != nil && [view superview] == self && (![view translatesAutoresizingMaskIntoConstraints] || !([view autoresizingMask] & NSViewHeightSizable)) && [[view constraints] count] > 0) {
+        const CGFloat fit = [view fittingSize].height;
+        if (fit > 0) { NSTabViewMargins m = NSTabViewContentMargins(_type, _controlSize); size.height = MAX(size.height, fit + m.top + m.bottom); }
+    }
+    return size;
+}
+
 - (NSRect) contentRect {
     NSTabViewMargins m = NSTabViewContentMargins(_type, _controlSize);
     NSRect bounds = [self bounds];
@@ -565,6 +577,7 @@ static const CGFloat NSTabViewBoxBottomInset = 10;
                 [self addSubview: [item view]];
                 [[item view] setFrame: [self contentRect]];
             }
+            [self invalidateIntrinsicContentSize];
             [self setNeedsDisplay: YES];
             // A binding of the selected index follows (LogicBridge R562): the Drum Kit Designer chooses the tabs of its Edit panel here and
             // reads the choice back through the binding; without it Crash and Kick kept the tabs of the Toms.

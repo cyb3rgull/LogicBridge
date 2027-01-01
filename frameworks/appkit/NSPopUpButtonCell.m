@@ -314,7 +314,9 @@ static void LBKeepTitle(NSPopUpButtonCell *cell, BOOL keeps) {
 // so a cell whose stored title was written afterwards (subclasses such as Logic's MAPopUpButtonCell, which draws
 // [self title] itself) kept showing NSButtonCell's placeholder "Button" in front of a populated menu.
 - (void) _lbRefreshStoredTitle {
-    if (!NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu || LBKeepsTitle(self, _menu))
+    // (R584: an item of the cell's own, too: a subclass whose -synchronizeTitleAndSelectedItem does not reach this one showed no title in Logic's
+    // automation pop-ups of the track headers.)
+    if (NS_EXTRA(NSPopUpButtonCell, self)->_usesItemFromMenu ? LBKeepsTitle(self, _menu) : [super menuItem] == nil)
         return;
     NSMenuItem *item = [self _displayedItem];
     NSString *shown = item != nil ? [item title] : (NS_EXTRA(NSPopUpButtonCell, self)->_pullsDown ? nil : @"");

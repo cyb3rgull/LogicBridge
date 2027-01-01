@@ -1299,6 +1299,11 @@ static NSArray *onScreenWindowDescriptions(void) {
     if (title == nil)
         title = @"";
 
+    // A file's path as the title (the audio file editor in a window of its own) is written the Windows way.
+    if ([title length] > 11 && [title hasPrefix: @"/Volumes/"] && [title characterAtIndex: 10] == '/')
+        title = [NSString stringWithFormat: @"%C:%@", [title characterAtIndex: 9],
+                                            [[title substringFromIndex: 10] stringByReplacingOccurrencesOfString: @"/" withString: @"\\"]];
+
     if (NS_EXTRA(NSWindow, self)->_isDocumentEdited && [title length] > 0) // (a plug-in window without a title was named "*")
         title = [@"* " stringByAppendingString: title];
 
@@ -6382,8 +6387,15 @@ static NSButton *LBCancelButton(NSView *view) {
             [cancel performClick: nil];
             return;
         }
-        if ([NSApp modalWindow] == self)
-            return;
+        // (R584: its Cancel button may be one of SwiftUI's, which is no button here; it answers to Escape. Closing the window itself left Logic waiting
+        // for the answer of a dialog that could no longer be used: the stem splitter after Alt+F4.)
+        NSString *escape = [NSString stringWithFormat: @"%C", (unichar) 27];
+        for (int up = 0; up < 2; up++)
+            [NSApp postEvent: [NSEvent keyEventWithType: up ? NSEventTypeKeyUp : NSEventTypeKeyDown location: NSZeroPoint modifierFlags: 0
+                                              timestamp: [[NSApp currentEvent] timestamp] windowNumber: [self windowNumber] context: nil
+                                             characters: escape charactersIgnoringModifiers: escape isARepeat: NO keyCode: 53]
+                     atStart: NO];
+        return;
     }
     [self performClose: nil];
 }

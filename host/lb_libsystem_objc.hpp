@@ -824,15 +824,15 @@ inline const char** Progname()
 	return &name;
 }
 
-typedef LB_SYSV void ArcBufFn(void*, std::size_t);
+// (the host's own function, with the Windows calling convention: darling_windows_host_symbol() gives the plain address)
+extern "C" void darling_windows_arc4random_buf(void* buffer, std::size_t bytes);
 LB_SYSV inline std::uint32_t Arc4randomUniform(std::uint32_t bound)
 {
 	if (bound < 2) return 0;
-	auto* fill = reinterpret_cast<ArcBufFn*>(darling_windows_host_symbol("_arc4random_buf"));
 	const std::uint32_t minimum = (0u - bound) % bound; // reject values below this
 	for (;;) {
 		std::uint32_t r = 0;
-		if (fill) fill(&r, sizeof(r)); else r = static_cast<std::uint32_t>(GetTickCount64() * 2654435761u);
+		::darling_windows_arc4random_buf(&r, sizeof(r));
 		if (r >= minimum) return r % bound;
 	}
 }

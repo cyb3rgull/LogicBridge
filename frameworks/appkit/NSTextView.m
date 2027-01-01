@@ -50,6 +50,7 @@
 #import <AppKit/NSTextStorage.h>
 #import <AppKit/NSTextTab.h>
 #import <AppKit/NSTextView.h>
+#import <objc/runtime.h>
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSWorkspace.h>
 #import <Foundation/NSKeyedArchiver.h>
@@ -258,6 +259,10 @@ static NSArray *NSTextViewFitRangesToLength(NSArray *ranges, NSUInteger textLeng
         caret = MIN([[fallback objectAtIndex: 0] rangeValue].location, textLength);
     return [NSArray arrayWithObject: [NSValue valueWithRange: NSMakeRange(caret, 0)]];
 }
+
+@interface NSTextView (LBMarkedText)
+- (BOOL) wantsNotificationForMarkedText;
+@end
 
 @implementation NSTextView
 
@@ -3657,6 +3662,20 @@ typedef NS_ENUM(NSInteger, NSTextViewKillKind) {
     NS_EXTRA(NSTextView, self)->_updatingMarkedText = NO;
 
     [self setNeedsDisplay: YES];
+    if ([self wantsNotificationForMarkedText])
+        [self didChangeText];
+}
+
+// LogicBridge (R585): a cell hands its field editor what -[NSCell wantsNotificationForMarkedText] answers: whether the delegate hears of text
+// that is still being composed. MAToolKit's search fields do so when they set up their editor, and the exception ended that half way.
+static char wantsMarkedKey;
+
+- (BOOL) wantsNotificationForMarkedText {
+    return objc_getAssociatedObject(self, &wantsMarkedKey) != nil;
+}
+
+- (void) setWantsNotificationForMarkedText: (BOOL) flag {
+    objc_setAssociatedObject(self, &wantsMarkedKey, flag ? self : nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
 // Commits the marked text: it stays and stops being marked, and the delegate

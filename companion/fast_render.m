@@ -396,6 +396,7 @@ static NSUInteger colorSignature(CGColorRef color) {
     size_t count = CGColorGetNumberOfComponents(color);
     const CGFloat *components = CGColorGetComponents(color);
     for (size_t i = 0; components != NULL && i < count; i++) h = mixFloat(h, components[i]);
+    if (CGColorGetPattern(color) != NULL) h = mix(h, (NSUInteger) CGColorGetPattern(color)); // (all patterns have the same components)
     return h;
 }
 
@@ -1171,6 +1172,68 @@ static uint64_t textureOf(LBPass *pass, CALayer *layer, id image) {
     return entry->id_;
 }
 
+// R585: a background colour made of a pattern (+colorWithPatternImage:). It was filled with its components, which are white (Logic's step sequencer shows
+// how likely a step plays with such a layer). One texture holds several of the pattern's cells; it is laid out from the layer's origin.
+@interface NSObject (LBPattern) - (CGRect) bounds; - (CGAffineTransform) matrix; - (CGFloat) xstep; - (CGFloat) ystep; - (void) drawInContext: (CGContextRef) context; @end
+@interface LBPatternPicture : NSObject { @public CGFloat unit; CGSize cell; size_t width, height; NSMutableData *pixels; } @end
+@implementation LBPatternPicture
+- (void) dealloc { [pixels release]; [super dealloc]; }
+@end
+static LBPatternPicture *pictureOfPattern(id pattern, CGFloat unit) {
+    static char madeKey;
+    LBPatternPicture *made = objc_getAssociatedObject(pattern, &madeKey);
+    if (made != nil && made->unit == unit) return made->width > 0 ? made : nil;
+    made = [[[LBPatternPicture alloc] init] autorelease];
+    made->unit = unit;
+    objc_setAssociatedObject(pattern, &madeKey, made, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGAffineTransform m = [pattern matrix];
+    CGRect bounds = [pattern bounds];
+    CGFloat x = fabs([pattern xstep] * m.a), y = fabs([pattern ystep] * m.d); // (a turned pattern: as if it were not turned)
+    if (!(x * unit >= 1 && y * unit >= 1 && x * unit <= 4096 && y * unit <= 4096)) return nil;
+    size_t w = (size_t) round(x * unit), h = (size_t) round(y * unit), across = MAX(1, 256 / w), down = MAX(1, 256 / h), row = w * across * 4;
+    NSMutableData *pixels = [NSMutableData dataWithLength: row * h * down];
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate([pixels mutableBytes], w, h, 8, row, rgb, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(rgb);
+    if (context == NULL) return nil;
+    CGContextScaleCTM(context, w / x * fabs(m.a), h / y * fabs(m.d));
+    CGContextTranslateCTM(context, -bounds.origin.x, -bounds.origin.y);
+    [pattern drawInContext: context];
+    CGContextRelease(context);
+    char *to = [pixels mutableBytes];
+    for (size_t j = 0; j < h; j++) for (size_t i = 1; i < across; i++) memcpy(to + j * row + i * w * 4, to + j * row, w * 4);
+    for (size_t j = 1; j < down; j++) memcpy(to + j * h * row, to, h * row);
+    made->pixels = [pixels retain]; made->width = w * across; made->height = h * down;
+    made->cell = CGSizeMake(made->width / unit, made->height / unit);
+    return made;
+}
+static void fillPattern(LBPass *pass, const LBGpuQuad *base, id pattern, CGAffineTransform m, CGRect local, CGRect device, CGRect clip, CGFloat unit, CGFloat radius, CGFloat opacity, BOOL flipped) {
+    LBPatternPicture *picture = sHooks->upload != NULL && unit > 0 ? pictureOfPattern(pattern, unit) : nil;
+    if (picture == nil) return;
+    LBGpuTextureEntryFast *entry = entryFor(pass->state, picture);
+    if (entry->image != picture) {
+        [entry->image release]; entry->image = [picture retain];
+        sHooks->upload(entry->id_, [picture->pixels bytes], (uint32_t) picture->width, (uint32_t) picture->height, (uint32_t) picture->width * 4, 0, 0, 0, 0);
+        entry->width = picture->width; entry->height = picture->height;
+    }
+    CGSize size = picture->cell;
+    CGPoint moved = CGPointZero;
+    if (m.b == 0 && m.c == 0) { CGPoint o = CGPointApplyAffineTransform(CGPointZero, m); moved = CGPointMake(onPixel(o.x) - o.x, onPixel(o.y) - o.y); } // its pixels on those of the screen
+    for (CGFloat y = 0; y < local.size.height; y += size.height) for (CGFloat x = 0; x < local.size.width; x += size.width) {
+        CGRect r = CGRectMake(x, y, size.width, size.height);
+        if (!CGRectIntersectsRect(CGRectInset(CGRectApplyAffineTransform(r, m), -1, -1), clip)) continue;
+        LBGpuQuad q = *base;
+        q.tex = entry->id_; q.uv[2] = q.uv[3] = 1;
+        CGPoint o = CGPointApplyAffineTransform(CGPointMake(x, flipped ? y : y + size.height), m);
+        CGFloat vy = flipped ? size.height : -size.height;
+        place(&q, CGPointMake(o.x + moved.x, o.y + moved.y), CGPointMake(m.a * size.width, m.b * size.width), CGPointMake(m.c * vy, m.d * vy));
+        q.color[0] = q.color[1] = q.color[2] = q.color[3] = opacity;
+        rectOut(CGRectIntersection(clip, device), q.clip);
+        if (radius > 0) { q.flags |= 2; rectOut(device, q.shape); q.shapeRadius = radius; }
+        addQuad(pass, &q, 2, 0, 0, 0, 0);
+    }
+}
+
 static BOOL isPicture(id object) { static CFTypeID type; if (type == 0) type = CGImageGetTypeID(); return CFGetTypeID((CFTypeRef) object) == type; }
 
 // An NSImage that companion/layer_image.m left as it is: the bitmap AppKit makes of it for this size, as QuartzCore's code did.
@@ -1278,7 +1341,9 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
     if (!c->transform && near) {
         CGColorRef background = GET(backgroundColor, layer.backgroundColor);
         if (!p.still) background = LBAnimatedColor(layer, "backgroundColor", pass->time, background);
-        if (background != NULL && CGColorGetAlpha(background) > 0) {
+        if (background != NULL && CGColorGetPattern(background) != NULL) {
+            if (inside) fillPattern(pass, &base, (id) CGColorGetPattern(background), m, local, device, clip, unit, radius, opacity, flipped);
+        } else if (background != NULL && CGColorGetAlpha(background) > 0) {
             LBGpuQuad q = base;
             placeRect(&q, m, local);
             colorOut(background, opacity, q.color);

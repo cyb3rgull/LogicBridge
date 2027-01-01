@@ -30,6 +30,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <AppKit/NSScrollView.h>
 #import <AppKit/NSScroller.h>
 
+@interface NSScroller (LBDirection)
+- (void) _lbRunsAcross: (BOOL) across;
+@end
+
 @interface _NSScrollViewFloatingSubviewsContainerView : NSView {
     NSScrollView *_scrollView;
 }
@@ -348,6 +352,8 @@ static Class _rulerViewClass = nil;
         _verticalScroller = [[keyed decodeObjectForKey: @"NSVScroller"] retain];
         _horizontalScroller =
                 [[keyed decodeObjectForKey: @"NSHScroller"] retain];
+        [_verticalScroller _lbRunsAcross: NO];
+        [_horizontalScroller _lbRunsAcross: YES];
         [_verticalScroller setTarget: self];
         [_verticalScroller setAction: @selector(_verticalScroll:)];
         [_horizontalScroller setTarget: self];
@@ -477,6 +483,8 @@ static Class _rulerViewClass = nil;
         if (_verticalScroller == nil)
             [vScroller release];
         _horizontalScroller = [hScroller isKindOfClass: [NSScroller class]] ? hScroller : nil;
+        [_verticalScroller _lbRunsAcross: NO];
+        [_horizontalScroller _lbRunsAcross: YES];
         if (_horizontalScroller == nil)
             [hScroller release];
         _headerClipView = [headerClip isKindOfClass: [NSClipView class]] ? headerClip : nil;
@@ -1068,6 +1076,8 @@ static Class _rulerViewClass = nil;
     [_verticalScroller removeFromSuperview];
     [_verticalScroller release];
     _verticalScroller = scroller;
+    if ([scroller isKindOfClass: [NSScroller class]])
+        [scroller _lbRunsAcross: NO];
     [_verticalScroller setTarget: self];
     [_verticalScroller setAction: @selector(_verticalScroll:)];
 
@@ -1103,6 +1113,8 @@ static Class _rulerViewClass = nil;
     [_horizontalScroller removeFromSuperview];
     [_horizontalScroller release];
     _horizontalScroller = scroller;
+    if ([scroller isKindOfClass: [NSScroller class]])
+        [scroller _lbRunsAcross: YES];
     [_horizontalScroller setTarget: self];
     [_horizontalScroller setAction: @selector(_horizontalScroll:)];
 
@@ -1347,6 +1359,8 @@ static CGFloat clampMagnification(NSScrollView *self, CGFloat value) {
 }
 
 - (void) tile {
+    [_verticalScroller _lbRunsAcross: NO]; // (an archive can hand over a scroller before it is complete)
+    [_horizontalScroller _lbRunsAcross: YES];
     NSRect frame;
 
     [self createHeaderAndCornerViewsIfNeeded];

@@ -131,7 +131,17 @@ static Class sNSColor;
 static void *plainColor(id color) { return color != nil && sNSColor != Nil && MSG(signed char, Class)(color, S("isKindOfClass:"), sNSColor) ? MSG(void *)(color, S("CGColor")) : (void *) color; }
 #define LB_COLOR(n) static void (*sColor##n)(id, SEL, void *); static void LBColor##n(id self, SEL cmd, id color) { sColor##n(self, cmd, color != nil && object_getClass(color) != sPlainColor ? plainColor(color) : (void *) color); }
 static Class sPlainColor;
-LB_COLOR(0) LB_COLOR(1) LB_COLOR(2)
+LB_COLOR(1) LB_COLOR(2)
+// R585: two patterns are not the same colour; the layer compares only the components, which are white for every one of them.
+static void (*sColor0)(id, SEL, void *);
+static void LBColor0(id self, SEL cmd, id color) {
+    void *value = color != nil && object_getClass(color) != sPlainColor ? plainColor(color) : (void *) color;
+    if (value != NULL && CGColorGetPattern((CGColorRef) value) != NULL) {
+        CGColorRef old = MSG(CGColorRef)(self, S("backgroundColor"));
+        if (old != NULL && CGColorGetPattern(old) != CGColorGetPattern((CGColorRef) value)) sColor0(self, cmd, NULL);
+    }
+    sColor0(self, cmd, value);
+}
 static void LBInstallLayerColors(Class layer) {
     sNSColor = objc_getClass("NSColor"); sPlainColor = objc_getClass("O2Color");
     struct { const char *name; void (**old)(id, SEL, void *); void (*changed)(id, SEL, id); } all[] = {

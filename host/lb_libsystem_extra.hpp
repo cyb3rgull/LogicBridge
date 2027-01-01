@@ -322,15 +322,15 @@ LB_SYSV inline double Drand48()
 	return static_cast<double>(g_rand48) / static_cast<double>(1ull << 48);
 }
 LB_SYSV inline void Srand48(long seed) { std::lock_guard l(RandMutex()); g_rand48 = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(seed)) << 16) | 0x330E; }
-LB_SYSV inline void Srand(unsigned seed) { std::srand(seed); }
-LB_SYSV inline void Sranddev() { std::random_device d; std::srand(d()); }
+LB_SYSV inline void Srand(unsigned seed) { lb_darwin::RandSeed(seed); }
+LB_SYSV inline void Sranddev() { std::random_device d; lb_darwin::RandSeed(d()); }
 LB_SYSV inline void Arc4randomStir() {}
 // initstate/setstate: random() here has one generator; the caller's state buffer is only handed back.
 inline char* g_random_state = nullptr;
 LB_SYSV inline char* Initstate(unsigned seed, char* state, std::size_t)
 {
 	std::lock_guard l(RandMutex());
-	char* previous = g_random_state; g_random_state = state; std::srand(seed);
+	char* previous = g_random_state; g_random_state = state; lb_darwin::Srandom(seed);
 	static char initial[8]; return previous ? previous : initial;
 }
 LB_SYSV inline char* Setstate(char* state)

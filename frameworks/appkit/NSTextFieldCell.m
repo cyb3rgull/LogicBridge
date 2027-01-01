@@ -541,11 +541,31 @@ __attribute__((visibility("hidden"))) NSString *LBKeyWord(NSString *english) {
     return [names objectForKey: english] ?: english;
 }
 
+static BOOL LBIsModifierSign(unichar c) { return c == 0x2303 || c == 0x2325 || c == 0x21E7 || c == 0x2318; }
 static NSAttributedString *LBWindowsKeys(NSAttributedString *value) {
     NSString *text = [value string];
     NSUInteger length = [text length], i = 0;
-    if (length == 0 || length > 8)
+    if (length == 0)
         return value;
+    if (length > 8) {
+        // (R584: the keys inside a sentence, too: "... when you use Repeat Once (Cmd-R)" in Logic's window for repeating regions)
+        NSMutableAttributedString *changed = nil;
+        for (NSUInteger end = length; end-- > 1;) {
+            if (!LBIsModifierSign([text characterAtIndex: end - 1]) || LBIsModifierSign([text characterAtIndex: end]) || [text characterAtIndex: end] <= ' ')
+                continue;
+            NSUInteger start = end - 1;
+            while (start > 0 && LBIsModifierSign([text characterAtIndex: start - 1]))
+                start--;
+            NSRange keys = NSMakeRange(start, end + 1 - start);
+            if (keys.length <= 5) {
+                if (changed == nil)
+                    changed = [[value mutableCopy] autorelease];
+                [changed replaceCharactersInRange: keys withAttributedString: LBWindowsKeys([value attributedSubstringFromRange: keys])];
+            }
+            end = start + 1;
+        }
+        return changed != nil ? changed : value;
+    }
     // (a digit in the picture of a key, for the function keys: the fonts here have no such picture for all of them)
     if ([text characterAtIndex: length - 1] == 0x20E3) {
         NSString *plain = [[text stringByReplacingOccurrencesOfString: @"\u20E3" withString: @""] stringByReplacingOccurrencesOfString: @"\uFE0F" withString: @""];
@@ -668,6 +688,32 @@ static NSAttributedString *LBWindowsKeys(NSAttributedString *value) {
             titleRect.size.height += more;
             if (!down)
                 titleRect.origin.y -= more;
+        }
+    }
+    // (R584: a label of several lines whose last one would be cut, because the letters of the font here are a little wider than those of the system
+    // font on the Mac, is drawn a little smaller, by 15 percent at the most: Logic's question before it applies a region's tempo to the project.)
+    if ([self wraps] && ![self isEditable] && ![self isBezeled] && ![self isBordered] && titleRect.size.height > 1.5 * [[self font] pointSize] && titleRect.size.width > 20) {
+        NSSize room = NSMakeSize(titleRect.size.width, NSStringDrawerLargeDimension);
+        NSAttributedString *smaller = drawValue;
+        for (int step = 0; step <= 5; step++) {
+            NSSize needs = [[NSStringDrawer sharedStringDrawer] sizeOfAttributedString: smaller fittingInSize: room maximumNumberOfLines: 0
+                                                                         lastLineRange: NULL hasHiddenText: NULL];
+            if (needs.height <= titleRect.size.height + 2) {
+                drawValue = smaller;
+                break;
+            }
+            if (step == 5)
+                break;
+            NSMutableAttributedString *next = [[drawValue mutableCopy] autorelease];
+            NSUInteger at = 0, length = [next length];
+            while (at < length) {
+                NSRange run;
+                NSFont *font = [next attribute: NSFontAttributeName atIndex: at effectiveRange: &run];
+                if (font != nil)
+                    [next addAttribute: NSFontAttributeName value: [NSFont fontWithDescriptor: [font fontDescriptor] size: [font pointSize] * (1 - 0.03 * (step + 1))] range: run];
+                at = NSMaxRange(run);
+            }
+            smaller = next;
         }
     }
     [drawValue _clipAndDrawInRect: titleRect

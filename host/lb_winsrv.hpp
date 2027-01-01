@@ -1144,7 +1144,7 @@ inline bool MenuEntryAt(HMENU menu, POINT at, HMENU& in, int& item)
 }
 // R583: the wheel scrolls a menu that is longer than the screen (Windows menus only have their two arrows; each step is a press on one of them), and
 // a menu that begins with a search field (Logic's plug-in menus) is searched by typing: the menu stays open, the guest fills it anew.
-constexpr UINT kMnSelectItem = 0x1E5, kMnGetMenu = 0x1E1, kMnSizeWindow = 0x1E2, kMnCloseHierarchy = 0x1E4, kMnButtonDown = 0x1ED;
+constexpr UINT kMnSelectItem = 0x1E5, kMnGetMenu = 0x1E1, kMnSizeWindow = 0x1E2, kMnCloseHierarchy = 0x1E4, kMnButtonDown = 0x1ED, kMnButtonUp = 0x1EF;
 constexpr WPARAM kMnNoItem = 0xFFFFFFFF, kMnArrowDown = 0xFFFFFFFC, kMnArrowUp = 0xFFFFFFFD;
 constexpr UINT kMsgMenuFilled = WM_APP + 54, kMenuSearchRow = 0xFFFE, kMenuSearchChanged = 0xFFFFFFFF;
 struct MenuSearch { std::atomic<bool> on{false}; std::mutex lock; std::wstring text; HANDLE changed = nullptr, done = nullptr; bool placed = false; POINT place{}; };
@@ -1159,22 +1159,38 @@ inline HWND MenuWindowOf(HMENU menu)
 	}, reinterpret_cast<LPARAM>(&f));
 	return f.found;
 }
+inline bool IsMenuWindow(HWND h) { wchar_t name[16] = L""; return h && GetClassNameW(h, name, 16) && std::wcscmp(name, L"#32768") == 0; }
+// A menu that does not fit on the screen: its handle and the height of an entry, otherwise nullptr.
+inline HMENU LongMenu(HWND h, LONG& row)
+{
+	HMENU menu = reinterpret_cast<HMENU>(SendMessageW(h, kMnGetMenu, 0, 0)); const int n = menu ? GetMenuItemCount(menu) : 0; if (n <= 0) return nullptr;
+	RECT first{}, end{}, win{}; GetWindowRect(h, &win);
+	if (!GetMenuItemRect(nullptr, menu, 0, &first) || !GetMenuItemRect(nullptr, menu, static_cast<UINT>(n - 1), &end) || end.bottom - first.top <= win.bottom - win.top) return nullptr;
+	row = (std::max)(1L, first.bottom - first.top); return menu;
+}
 inline bool MenuWheel(const MSG* m, POINT at)
 {
-	static int rest = 0; static HWND last = nullptr;
-	HWND h = WindowFromPoint(at); wchar_t name[16] = L""; if (h) GetClassNameW(h, name, 16);
-	if (std::wcscmp(name, L"#32768") != 0) return false;
-	HMENU menu = reinterpret_cast<HMENU>(SendMessageW(h, kMnGetMenu, 0, 0)); const int n = menu ? GetMenuItemCount(menu) : 0; if (n <= 0) return false;
-	RECT first{}, end{}, win{}; GetWindowRect(h, &win);
-	if (!GetMenuItemRect(nullptr, menu, 0, &first) || !GetMenuItemRect(nullptr, menu, static_cast<UINT>(n - 1), &end) || end.bottom - first.top <= win.bottom - win.top) return true; // (all of it is there)
+	static int rest = 0, quick = 0; static HWND last = nullptr; static DWORD turned = 0;
+	HWND h = WindowFromPoint(at); if (!IsMenuWindow(h)) return false;
+	LONG row = 1; HMENU menu = LongMenu(h, row); const bool under_pointer = menu != nullptr;
+	if (!menu) { // all of it is there: a long submenu that is open next to it
+		struct Find { HWND found; } f{nullptr};
+		EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM lp) -> BOOL { LONG r; if (!IsWindowVisible(w) || !IsMenuWindow(w) || !LongMenu(w, r)) return TRUE; reinterpret_cast<Find*>(lp)->found = w; return FALSE; }, reinterpret_cast<LPARAM>(&f));
+		if (!f.found) return true;
+		h = f.found; menu = LongMenu(h, row);
+	}
+	RECT win{}; GetWindowRect(h, &win);
 	const int delta = GET_WHEEL_DELTA_WPARAM(m->wParam); UINT lines = 3; SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-	if (last != h || (rest < 0) != (delta < 0)) rest = 0;
-	last = h; const int page = (std::max)(1, static_cast<int>((win.bottom - win.top) / (std::max)(1L, first.bottom - first.top)) - 2);
-	rest += delta * (lines == WHEEL_PAGESCROLL ? page : (std::min)(static_cast<int>(lines), page));
+	static bool down = false; const bool same = last == h && down == (delta < 0);
+	if (!same) rest = 0;
+	quick = same && std::abs(delta) >= WHEEL_DELTA && m->time - turned < 80 ? quick + 1 : 0; turned = m->time; down = delta < 0; // (a list of hundreds: up to three times as far)
+	last = h; const int page = (std::max)(1, static_cast<int>((win.bottom - win.top) / row) - 2);
+	rest += delta * (lines == WHEEL_PAGESCROLL ? page : (std::min)(static_cast<int>(lines) * (1 + (std::min)(quick, 8) / 4), page));
 	const int rows = rest / WHEEL_DELTA; if (rows == 0) return true;
 	rest -= rows * WHEEL_DELTA;
 	for (int i = std::abs(rows); i > 0; --i) SendMessageW(h, kMnButtonDown, rows < 0 ? kMnArrowDown : kMnArrowUp, 0);
-	const int under = MenuItemFromPoint(nullptr, menu, at); // (the entry now under the pointer; this also ends the press on the arrow)
+	SendMessageW(h, kMnSelectItem, kMnNoItem, 0); SendMessageW(h, kMnButtonUp, kMnNoItem, 0); // the press ends, on nothing: otherwise the menu waits for the button and takes no key
+	const int under = under_pointer ? MenuItemFromPoint(nullptr, menu, at) : -1; // (the entry now under the pointer)
 	SendMessageW(h, kMnSelectItem, under >= 0 ? static_cast<WPARAM>(under) : kMnNoItem, 0);
 	return true;
 }

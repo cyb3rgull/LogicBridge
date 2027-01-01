@@ -3005,6 +3005,7 @@ static void postFrameChange(NSView *self) {
         // no layout result.
         if (!NSEqualSizes(bounds.size, _bounds.size) && geometryIsLayoutInput(self))
             layoutInputsChanged(self);
+        const BOOL moved = !NSEqualPoints(bounds.origin, _bounds.origin);
         _bounds = bounds;
         invalidateTransform(self);
         configureLayerGeometry(self);
@@ -3013,6 +3014,14 @@ static void postFrameChange(NSView *self) {
         // Test: tests/appkit-clipview-scroll-moves-layer-backed-document.m
         for (NSView *child in _subviews)
             updateLayerContextFrames(child);
+
+        // LogicBridge (R584): what was out of sight was never drawn, and has to be when it is moved into sight. A clip view tells its document
+        // itself (-scrollToPoint:); the names beside Logic's mixer float above it, in a view whose bounds only follow: those that were
+        // above the upper edge at first stayed empty.
+        if (moved && _layer != nil && ![self isKindOfClass: [NSClipView class]])
+            for (NSView *child in _subviews)
+                if (![child isHidden])
+                    ((void (*)(id, SEL)) objc_msgSend)(child, @selector(_lbVisibleRectChanged));
 
         [_window _lbCursorRectsMovedInView: self]; // this also invalidates
                                                       // tracking areas
@@ -6809,7 +6818,13 @@ static BOOL drawnRectsCover(NSView *self, const NSRect *rects, NSInteger count, 
                 }
             }
             // (R560: an opaque one, too, while it is compared: edges between two pixels got denser with every drawing, so that no picture was like the last.)
-            if (_layer != nil && viewBeingPrinted == nil && !updatesLayer && (looked != 0 || ![self isOpaque]) && !clearBacking && !LBIsEmptyBitmap(graphicsPort)) {
+            // (R584: and an opaque one at a scale such as 1.35: where two of its areas meet between two pixels both cover the pixel only in part, and
+            // some of the old picture stayed: thin lines of other tracks' names between the track headers after splitting a region or sorting.)
+            static int keepBetween = -1;
+            if (keepBetween < 0) keepBetween = getenv("LB_KEEP_BETWEEN_PIXELS") != NULL;
+            CGAffineTransform toPixels = CGContextGetUserSpaceToDeviceSpaceTransform(graphicsPort);
+            BOOL betweenPixels = !keepBetween && (fabs(toPixels.a - floor(toPixels.a + 0.5)) > 0.001 || fabs(toPixels.d - floor(toPixels.d + 0.5)) > 0.001);
+            if (_layer != nil && viewBeingPrinted == nil && !updatesLayer && (looked != 0 || betweenPixels || ![self isOpaque]) && !clearBacking && !LBIsEmptyBitmap(graphicsPort)) {
                 CFAbsoluteTime perfClear = LBPerfEnabled() ? CFAbsoluteTimeGetCurrent() : 0;
                 // Onyx2D uses the enclosing pixel viewport for a rectangular clip.
                 // Clear complete pixels inside it, even at a fractional ancestor
@@ -6881,6 +6896,10 @@ static BOOL drawnRectsCover(NSView *self, const NSRect *rects, NSInteger count, 
                         LBPerfAdd(class_getName([self class]), CFAbsoluteTimeGetCurrent() - started, rect.size.width * rect.size.height);
                     } else
                         LBDrawView(self, rect);
+                } @catch (NSException *problem) {
+                    // Reported, and the view counts as drawn, as on macOS: marked as not drawn it was drawn again at once, without end, and nothing
+                    // else of the program got a turn any more.
+                    [NSApp reportException: problem];
                 } @finally {
                     NSAppearanceEndCurrentDrawing(previousAppearance);
                 }

@@ -1,4 +1,4 @@
-"""payload.py <installed version> <starter.exe> <Uninstall.exe> <out> [bin=<other LogicPro.exe>] [companion=<other liblbappkitcompat.dylib>] [coredata=<other CoreData>] [scan=<other lbvst3scan.exe>] [appkit=<other AppKit>] [swiftui=<other SwiftUI>] [accelerate=<other Accelerate>]: the Windows part of the setup as a folder and as windows.7z, from a version that runs here.
+"""payload.py <installed version> <starter.exe> <Uninstall.exe> <out> [bin=<other LogicPro.exe>] [companion=<other liblbappkitcompat.dylib>] [coredata=<other CoreData>] [scan=<other lbvst3scan.exe>] [appkit=<other AppKit>] [swiftui=<other SwiftUI>] [accelerate=<other Accelerate>] [corefoundation=<other CoreFoundation>]: the Windows part of the setup as a folder and as windows.7z, from a version that runs here.
 Left out: everything of Apple's (fonts, symbols), the user's folders, tests, older copies beside the libraries. The list of what was taken is contents.txt."""
 import collections, glob, hashlib, os, re, shutil, subprocess, sys
 base, starter, remover, out = [os.path.abspath(a) for a in sys.argv[1:5]]; other = dict(a.split('=', 1) for a in sys.argv[5:]); here = os.path.dirname(os.path.abspath(__file__)); quellen = os.path.dirname(here); runtime = os.path.dirname(quellen); work = os.path.dirname(base)
@@ -44,9 +44,9 @@ open(conf, 'w', encoding='utf-8', newline='\n').write(s.replace('  <alias><famil
 put(starter, tree + r'\Logic Pro.exe'); put(remover, R + r'\Uninstall.exe'); put(work + r'\r579\manager\out\LogicBridge Manager.exe', tree + r'\LogicBridge Manager.exe'); put(work + r'\r579\manager\probe\build\aucheck', R + r'\bin\aucheck'); put(other.get('bin', base + r'\bin\LogicPro.exe'), R + r'\bin\LogicPro.exe')
 if 'companion' in other: put(other['companion'], P + r'\usr\lib\liblbappkitcompat.dylib')
 if 'coredata' in other: open(L(P + r'\System\Library\Frameworks\CoreData.framework\Versions\A\CoreData'), 'wb').write(clean(open(other['coredata'], 'rb').read()))
-for key, places in (('appkit', ('AppKit', r'Versions\C\AppKit')), ('swiftui', ('SwiftUI', r'Versions\A\SwiftUI')), ('accelerate', ('Accelerate', r'Versions\A\Accelerate'))):
+for key, places in (('appkit', ('AppKit', r'Versions\C\AppKit')), ('swiftui', ('SwiftUI', r'Versions\A\SwiftUI')), ('accelerate', ('Accelerate', r'Versions\A\Accelerate')), ('corefoundation', ('CoreFoundation', r'Versions\A\CoreFoundation'))):
 	for place in places if key in other else ():
-		at = P + '\\System\\Library\\Frameworks\\' + {'appkit': 'AppKit', 'swiftui': 'SwiftUI', 'accelerate': 'Accelerate'}[key] + '.framework\\' + place; assert os.path.isfile(L(at)), at; open(L(at), 'wb').write(clean(open(other[key], 'rb').read()))
+		at = P + '\\System\\Library\\Frameworks\\' + {'appkit': 'AppKit', 'swiftui': 'SwiftUI', 'accelerate': 'Accelerate', 'corefoundation': 'CoreFoundation'}[key] + '.framework\\' + place; assert os.path.isfile(L(at)), at; open(L(at), 'wb').write(clean(open(other[key], 'rb').read()))
 put(other.get('scan', base + r'\bin\lbvst3scan.exe'), R + r'\bin\lbvst3scan.exe'); put(base + r'\bin\lbaudioscan.exe', R + r'\bin\lbaudioscan.exe')
 # Microsoft's C++ runtime, which a freshly set up Windows does not have (starter/logic_start.cpp, cppRuntime, puts it in its place when it is needed)
 vc = sorted(glob.glob(r'C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT'), key=lambda p: [int(n) for n in re.search(r'MSVC\\([\d.]+)', p)[1].split('.')])[-1]

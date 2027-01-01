@@ -20,7 +20,23 @@
      [super setFrameSize: size];
      [self checkSpaceForParts];
  }
-@@ -521,8 +525,10 @@
+@@ -512,6 +516,15 @@
+     return NS_EXTRA(NSScroller, self)->sFlags.isHoriz ? NO : YES;
+ }
+ 
++// LogicBridge (R584): the scroll view knows which of its two this is. The shape in the archive does not: the vertical one of Logic's staff
++// styles is archived less high than wide, so it ran across, and its knob was a dot at the lower end.
++- (void) _lbRunsAcross: (BOOL) across {
++    if (NS_EXTRA(NSScroller, self)->sFlags.isHoriz == (across ? 1 : 0))
++        return;
++    NS_EXTRA(NSScroller, self)->sFlags.isHoriz = across ? 1 : 0;
++    [self setNeedsDisplay: YES];
++}
++
+ - (float) floatValue {
+     return _floatValue;
+ }
+@@ -521,8 +534,10 @@
  }
  
  - (void) setKnobProportion: (CGFloat) proportion {
@@ -32,7 +48,7 @@
  }
  
  - (NSScrollArrowPosition) arrowsPosition {
-@@ -557,9 +563,26 @@
+@@ -557,9 +572,26 @@
  }
  
  
@@ -59,7 +75,7 @@
      if (zeroToOneValue > 1)
          zeroToOneValue = 1;
      if (zeroToOneValue < 0)
-@@ -574,7 +597,7 @@
+@@ -574,7 +606,7 @@
      if (_knobProportion > 1)
          _knobProportion = 1;
  
@@ -68,7 +84,7 @@
  }
  
  - (double) doubleValue {
-@@ -587,9 +610,10 @@
+@@ -587,9 +619,10 @@
      if (zeroToOneValue < 0)
          zeroToOneValue = 0;
  

@@ -2,6 +2,7 @@
 // names, paths, addresses and the names of projects are taken out before anything is written (Cleaner).
 #pragma once
 #include "win.hpp"
+#include "../plugins/vst3/lb_secret.hpp"
 #include "../setup/version.h"
 #include <dxgi1_6.h>
 #include <psapi.h>
@@ -113,7 +114,7 @@ struct Cleaner {
 		return r;
 	}
 	string line(const string& s) const { if (s.empty()) return s; wstring t = wide(s); if (t.find(L":\\\\") != wstring::npos) for (size_t i = 0; (i = t.find(L"\\\\", i)) != wstring::npos; i++) t.erase(i, 1); // (written as JSON)
-		 return utf8(numbers(words(paths(t)))); }
+		 return utf8(lb_secret::Hide(numbers(words(paths(t))))); }
 	string text(const string& s) const { string r; r.reserve(s.size()); for (size_t at = 0; at < s.size();) { const size_t e = std::min(s.find('\n', at), s.size()); r += line(s.substr(at, e - at)); if (e < s.size()) r += '\n'; at = e + 1; } return r; }
 };
 
