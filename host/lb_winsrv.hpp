@@ -2142,7 +2142,22 @@ LB_SYSV inline void MenuDestroy(std::uint64_t menu) { if (menu) DestroyMenu(rein
 LB_SYSV inline void MenuReset(std::uint64_t menu)
 {
 	HMENU m = reinterpret_cast<HMENU>(menu);
-	for (int n = GetMenuItemCount(m); n > 0; --n) RemoveMenu(m, static_cast<UINT>(n - 1), MF_BYPOSITION);
+	for (int n = GetMenuItemCount(m); n > 0; --n) {
+		MENUITEMINFOW mii{}; mii.cbSize = sizeof(mii); mii.fMask = MIIM_BITMAP; const bool read = GetMenuItemInfoW(m, static_cast<UINT>(n - 1), TRUE, &mii);
+		RemoveMenu(m, static_cast<UINT>(n - 1), MF_BYPOSITION);
+		if (read && reinterpret_cast<std::uintptr_t>(mii.hbmpItem) > 16) DeleteObject(mii.hbmpItem); // (small numbers are Windows' own pictures)
+	}
+}
+// The picture of the entry appended last: premultiplied BGRA, device pixels. Windows keeps a column for it between the check mark and the title.
+LB_SYSV inline void MenuImage(std::uint64_t menu, const std::uint32_t* pixels, std::uint32_t width, std::uint32_t height)
+{
+	HMENU m = reinterpret_cast<HMENU>(menu); const int n = GetMenuItemCount(m);
+	if (n <= 0 || !pixels || width == 0 || height == 0 || width > 512 || height > 512) return;
+	BITMAPINFO info{}; info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); info.bmiHeader.biWidth = static_cast<LONG>(width); info.bmiHeader.biHeight = -static_cast<LONG>(height); info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32;
+	void* bits = nullptr; HBITMAP picture = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0); if (!picture) return;
+	std::memcpy(bits, pixels, static_cast<std::size_t>(width) * height * 4);
+	MENUITEMINFOW mii{}; mii.cbSize = sizeof(mii); mii.fMask = MIIM_BITMAP; mii.hbmpItem = picture;
+	if (!SetMenuItemInfoW(m, static_cast<UINT>(n - 1), TRUE, &mii)) DeleteObject(picture);
 }
 // flags: 1 separator, 2 disabled, 4 checked, 8 has submenu
 LB_SYSV inline void MenuAppend(std::uint64_t menu, std::uint32_t ident, std::uint32_t flags, const char* utf8, std::uint64_t submenu)
@@ -2374,7 +2389,7 @@ inline std::uintptr_t Resolve(const char* name)
 		LB_E("lbws_next_event", NextEvent), LB_E("lbws_mouse_location", MouseLocation), LB_E("lbws_mouse_buttons", MouseButtons), LB_E("lbws_beep", Beep), LB_E("lbws_pointer_hold", PointerHold), LB_E("lbws_window_sizing", WindowSizing), LB_E("lbws_window_takes", WindowTakes), LB_E("lbws_cursor_named", CursorNamed), LB_E("lbws_cursor_image", CursorImage), LB_E("lbws_cursor_set", CursorSet),
 		LB_E("lbws_double_click_interval", DoubleClickInterval),
 		LB_E("lbws_menu_create", MenuCreate), LB_E("lbws_menu_destroy", MenuDestroy), LB_E("lbws_menu_reset", MenuReset),
-		LB_E("lbws_menu_append", MenuAppend), LB_E("lbws_window_set_menu", WindowSetMenu), LB_E("lbws_menu_popup", MenuPopup), LB_E("lbws_menu_search", MenuSearchMode), LB_E("lbws_menu_search_text", MenuSearchText), LB_E("lbws_menu_popup_more", MenuPopupMore), LB_E("lbws_menu_anchor", MenuAnchor),
+		LB_E("lbws_menu_append", MenuAppend), LB_E("lbws_menu_image", MenuImage), LB_E("lbws_window_set_menu", WindowSetMenu), LB_E("lbws_menu_popup", MenuPopup), LB_E("lbws_menu_search", MenuSearchMode), LB_E("lbws_menu_search_text", MenuSearchText), LB_E("lbws_menu_popup_more", MenuPopupMore), LB_E("lbws_menu_anchor", MenuAnchor),
 		LB_E("lbws_menu_ready", MenuReady), LB_E("lbws_screen_scale", ScreenScale), LB_E("lbws_screen_refresh_rate", ScreenRefreshRate), LB_E("lbws_wait_vblank", WaitVblank), LB_E("lbws_current_thread_id", CurrentThreadId), LB_E("lbws_menu_tracking", MenuTracking), LB_E("lbws_screen_content_area", ScreenContentArea),
 		LB_E("lbws_key_symbol", KeySymbol), LB_E("lbws_user_alert", UserAlert), LB_E("lbws_compose", Compose), LB_E("lbws_keyboard_layout_name", KeyboardLayoutName),
 	};

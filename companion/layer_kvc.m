@@ -149,7 +149,7 @@ __attribute__((constructor)) static void LBInstallLayerKeyValueCoding(void) {
 // CAEmitterCell: the class of the prefix had no methods at all, so the first message to it raised and the editor of the
 // plug-in that sent it (Step FX, Phat FX: the glow under a dragged XY pad) was given up for the plain list of controls.
 // A cell is a container of values here, as documented (each property, its default, a name, sub-cells, key-value coding).
-// QUIRK: the particles themselves are not drawn; said once on stderr.
+// The particles are drawn by particles.inc.
 static const char LBCellKey;
 static id LBCellValues(id cell, BOOL make) {
     id values = objc_getAssociatedObject(cell, &LBCellKey);
@@ -223,11 +223,6 @@ static void LBCell_setUndefined(id cell, SEL _cmd, id value, id key) {
         LBCellWrite(cell, name, value);
 }
 static id LBCell_make(id cls, SEL _cmd) {
-    static BOOL said;
-    if (!said) {
-        said = YES;
-        fprintf(stderr, "LogicBridge: particles (CAEmitterLayer) are not drawn\n");
-    }
     id cell = ((id (*)(id, SEL)) objc_msgSend)(((id (*)(id, SEL)) objc_msgSend)(cls, sel_registerName("alloc")), sel_registerName("init"));
     return ((id (*)(id, SEL)) objc_msgSend)(cell, sel_registerName("autorelease"));
 }

@@ -107,6 +107,11 @@ inline void walk(const wstring& base, std::vector<Entry>& out, UINT64& bytes) {
 	for (auto& e : out) for (wchar_t c : e.to) { ours |= c == 0xF03A || c == 0xF03F || c == 0xF05C || c == 0xF07C; stick |= c >= 0xF020 && c <= 0xF029; }
 	for (auto& e : out) { wstring to; for (size_t at = 0; at <= e.to.size();) { const size_t end = std::min(e.to.find(L'\\', at), e.to.size()); const wstring part = e.to.substr(at, end - at); to += (at ? L"\\" : L"") + stored(stick && !ours ? fromStick(part) : part); at = end + 1; } e.to = to; }
 }
+// In a Logic Pro that this setup has installed, a link to a file is a second name of it (makeLinks): an update makes it one again, no second copy. The deepest name is the file itself.
+inline void secondNames(Source& s) {
+	std::map<std::pair<DWORD, UINT64>, std::vector<Entry*>> same; for (auto& e : s.entries) { if (e.dir || e.link) continue; HANDLE h = CreateFileW(raw(s.path + L"\\" + e.to).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) continue; BY_HANDLE_FILE_INFORMATION i{}; if (GetFileInformationByHandle(h, &i) && i.nNumberOfLinks > 1) same[{i.dwVolumeSerialNumber, UINT64(i.nFileIndexHigh) << 32 | i.nFileIndexLow}].push_back(&e); CloseHandle(h); }
+	for (auto& [id, names] : same) { Entry* own = *std::max_element(names.begin(), names.end(), [](auto* a, auto* b) { return a->to.size() < b->to.size(); }); wstring to = own->to; std::replace(to.begin(), to.end(), L'\\', L'/'); for (auto* e : names) if (e != own) { string up; for (wchar_t c : e->to) if (c == L'\\') up += "../"; e->link = true; e->target = up + utf8(to); s.bytes -= e->size; e->size = 0; } }
+}
 inline wstring leaf(wstring p) { while (p.size() > 3 && p.back() == L'\\') p.pop_back(); const size_t i = p.find_last_of(L'\\'); return i == wstring::npos ? p : p.substr(i + 1); }
 // The first app of this kind below a folder, nearest first. Links are not followed.
 inline wstring findApp(const wstring& top, std::vector<wstring>* images) {
@@ -151,7 +156,7 @@ inline Source identify(const wstring& given) {
 	if (path.find(L'*') != wstring::npos) { s.name = L"Logic Pro"; if (!fromImage(s, path)) throw Failure{Fault::Read, s.name}; return s; } // (this setup carries it)
 	if (isFile(path)) { if (!fromImage(s, path)) throw Failure{Fault::NotLogic, s.name}; return s; }
 	if (!isDir(path)) throw Failure{Fault::Read, given}; std::vector<wstring> images; const wstring app = findApp(path, &images);
-	if (!app.empty()) { s.path = app; describe(s, slurp(app + L"\\Contents\\Info.plist")); walk(app, s.entries, s.bytes); return s; } // (lost links: restoreLinks)
+	if (!app.empty()) { s.path = app; describe(s, slurp(app + L"\\Contents\\Info.plist")); walk(app, s.entries, s.bytes); if (isFile(app.substr(0, app.find_last_of(L'\\') + 1) + L"Runtime\\installed.txt")) secondNames(s); return s; } // (lost links: restoreLinks)
 	for (size_t i = 0; i < images.size() && i < 8; i++) if (fromImage(s, images[i])) return s;
 	throw Failure{Fault::NotLogic, s.name};
 }

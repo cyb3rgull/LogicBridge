@@ -22,10 +22,11 @@ int quiet(int n, wchar_t** a) {
 		else if (what == L"--record") { // <seconds> <folder> [marks at these seconds]: the whole way without the window (tests)
 			Library lib; record::Recorder r; r.at = at; r.options.pictures = true; if (!r.start()) return 4; std::vector<int> marks; for (int i = 4; i < n && iswdigit(a[i][0]); i++) marks.push_back(_wtoi(a[i])); const int end = _wtoi(one.c_str()); size_t m = 0;
 			while (r.now() < end && r.phase != record::Phase::Ended) { Sleep(100); if (m < marks.size() && r.now() >= marks[m]) r.mark("test " + std::to_string(++m)); } r.stop(); say = "marks " + std::to_string(r.marks) + ", hangs " + std::to_string(r.hangs) + "\n" + engine::utf8(r.save("A test by \xC3\xA4 hand", two)) + "\n"; }
+		else if (what == L"--newest") { const auto f = update::newest(stop); say = f.version + "\n" + f.url + "\n" + f.sum + "\n" + std::to_string(f.size) + "\n" + (update::newer(f.version, update::mine()) ? "newer" : "not newer") + " than " + update::mine() + "\n"; if (one == L"--fetch") { engine::Progress p; const ULONGLONG t = GetTickCount64(); const auto file = update::fetch(f, p); say += engine::utf8(file) + "\n" + std::to_string(GetTickCount64() - t) + " ms\n"; } }
 		else if (what == L"--last") { Library lib; record::Recorder r; r.at = at; say = engine::utf8(r.save("", one)) + "\n"; }
 		else if (what == L"--pictures") { std::vector<int> l; for (int i = 4; i < n && iswdigit(a[i][0]); i++) l.push_back(_wtoi(a[i])); engine::makeDirs(one); for (int k : l.empty() ? std::vector<int>{0} : l) code |= !manager::pictures(one, k, float(_wtof(two.c_str()))); }
 		else code = 2;
-	} catch (const mac::Stop& s) { code = 10 + int(s.what); say += std::string("refused: ") + troubleName(s.what) + ": " + engine::utf8(s.detail) + "\n"; } catch (const engine::Failure& f) { code = 9; say += "failed: " + engine::utf8(f.detail) + "\n"; }
+	} catch (const mac::Stop& s) { code = 10 + int(s.what); say += std::string("refused: ") + troubleName(s.what) + ": " + engine::utf8(s.detail) + "\n"; } catch (const update::Stop& f) { code = 30 + int(f.what); say += "update: " + f.detail + "\n"; } catch (const engine::Failure& f) { code = 9; say += "failed: " + engine::utf8(f.detail) + "\n"; }
 	if (!log.empty()) engine::put(log, say); return code;
 }
 }

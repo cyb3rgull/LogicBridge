@@ -48,7 +48,7 @@ Only your projects, and sounds and settings if you choose to keep them.
 This is not legal advice. LogicBridge contains no code of Logic Pro or macOS and skips no copy protection. Apple's licence terms limit on which computers its software may be used, and laws differ between countries. Please check that for yourself.
 
 ### Does it collect data?
-No. LogicBridge itself sends nothing. Logic Pro contacts Apple's servers when you download sounds.
+No. LogicBridge itself sends nothing about you. Since 0.585 the LogicBridge Manager asks GitHub for the newest version when it is opened; this can be switched off in its settings. Logic Pro contacts Apple's servers when you download sounds.
 
 ### How can I report a problem?
 Open an issue with your Windows version, graphics card and sound device. The logs of the last sessions are in `%LOCALAPPDATA%\Logic Pro\Logs`. Look through them before you attach one, because they contain names of folders and projects. Never attach parts of Logic Pro.

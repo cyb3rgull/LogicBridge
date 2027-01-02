@@ -1,0 +1,675 @@
+--- a/NSGestureRecognizer.m
++++ b/NSGestureRecognizer.m
+@@ -21,6 +21,345 @@
+ #import <AppKit/AppKitIvarLayout.h>
+ #import <AppKit/NSView.h>
+ #import "NSGestureRecognizer-Private.h"
++
++#import <objc/runtime.h>
++#import <Foundation/NSIndexSet.h>
++
++@class _LBGestureFailureContext;
++
++// Per-recognizer storage leaves the public superclass layout unchanged.
++// A non-owning target may disappear before the next turn. Hold the selected
++// target and selector for precisely the lifetime of the queued transition.
++__attribute__((visibility("hidden")))
++@interface _LBGestureTransition : NSObject {
++@public
++    NSGestureRecognizerState state;
++    id target;
++    SEL action;
++}
++@end
++@implementation _LBGestureTransition
++- (void)dealloc {
++    [target release];
++    [super dealloc];
++}
++@end
++
++__attribute__((visibility("hidden")))
++@interface _LBGestureDelivery : NSObject {
++@public
++    NSUInteger handlers;
++    _LBGestureFailureContext *failureContext; // window owns context; context owns its members
++    // Admission belongs to an input stream, independent of action delivery.
++    BOOL primary;
++    NSMutableIndexSet *otherButtons;
++    unsigned char magnify, rotate;
++    BOOL draining;
++    BOOL reportedChange;
++    NSGestureRecognizerState presented;
++    NSMutableArray *pending;
++    NSTimer *timer;
++}
++@end
++@implementation _LBGestureDelivery
++- (void)dealloc {
++    [otherButtons release];
++    [pending release];
++    [timer invalidate];
++    [timer release];
++    [super dealloc];
++}
++@end
++
++static char lbGestureDeliveryKey;
++static _LBGestureDelivery *LBDelivery(NSGestureRecognizer *recognizer, BOOL create) {
++    _LBGestureDelivery *delivery = objc_getAssociatedObject(recognizer, &lbGestureDeliveryKey);
++    if (!delivery && create) {
++        delivery = [_LBGestureDelivery new];
++        objc_setAssociatedObject(recognizer, &lbGestureDeliveryKey, delivery, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        [delivery release];
++    }
++    return delivery;
++}
++
++static void LBForgetStreams(NSGestureRecognizer *recognizer) {
++    _LBGestureDelivery *delivery = LBDelivery(recognizer, NO);
++    if (!delivery) return;
++    delivery->primary = NO;
++    [delivery->otherButtons removeAllIndexes];
++    delivery->magnify = delivery->rotate = 0;
++}
++
++static void LBArmDelivery(NSGestureRecognizer *recognizer, _LBGestureDelivery *delivery) {
++    if (delivery->handlers || delivery->draining || delivery->timer || !delivery->pending) return;
++    delivery->timer = [[NSTimer timerWithTimeInterval: 0 target: recognizer
++                                            selector: @selector(_lbDeliverGestureActions:)
++                                            userInfo: nil repeats: NO] retain];
++    [[NSRunLoop currentRunLoop] addTimer: delivery->timer forMode: NSRunLoopCommonModes];
++}
++
++// The public recognizer remains Possible while its recognition is blocked.
++// Keep results past the normal automatic reset, for the lifetime of the attempt.
++@interface NSGestureRecognizer (LBFailureArbitration)
++- (void) _lbApplyState: (NSGestureRecognizerState) state;
++- (NSGestureRecognizerState) _lbRawState;
++- (BOOL) _lbParticipatesInPrimary;
++- (NSEvent *) _lbRecognitionEvent;
++- (void) _lbUseRecognitionEvent: (NSEvent *) event;
++@end
++
++typedef NS_ENUM(unsigned char, LBRecognitionResult) {
++    LBUndecided, LBRecognized, LBFailed
++};
++
++__attribute__((visibility("hidden")))
++@interface _LBGestureFailureEntry : NSObject {
++@public
++    NSGestureRecognizer *recognizer;
++    NSMutableIndexSet *requirements;
++    LBRecognitionResult result;
++    BOOL requestedBegin;
++    NSGestureRecognizerState waiting;
++    NSEvent *event;
++}
++- (void) clearRequest;
++@end
++@implementation _LBGestureFailureEntry
++- (void) clearRequest {
++    waiting = NSGestureRecognizerStatePossible;
++    requestedBegin = NO;
++    [event release];
++    event = nil;
++}
++- (void) dealloc {
++    [self clearRequest];
++    [requirements release];
++    [recognizer release];
++    [super dealloc];
++}
++@end
++
++__attribute__((visibility("hidden")))
++@interface _LBGestureFailureContext : NSObject {
++    NSArray *members;
++    BOOL active;
++    BOOL resolving;
++}
++- (instancetype) initWithRecognizers: (NSArray *) recognizers;
++- (void) requestState: (NSGestureRecognizerState) state forRecognizer: (NSGestureRecognizer *) recognizer;
++- (BOOL) awaitsDiscreteRecognition: (NSGestureRecognizer *) recognizer;
++- (NSGestureRecognizerState) requestedStateForRecognizer: (NSGestureRecognizer *) recognizer;
++- (BOOL) hasUnresolvedRecognizers;
++- (void) invalidate;
++@end
++
++static BOOL LBRequiresFailure(NSGestureRecognizer *waiting, NSGestureRecognizer *prerequisite) {
++    if ([waiting shouldRequireFailureOfGestureRecognizer: prerequisite] ||
++        [prerequisite shouldBeRequiredToFailByGestureRecognizer: waiting])
++        return YES;
++    id<NSGestureRecognizerDelegate> delegate = [waiting delegate];
++    if ([delegate respondsToSelector: @selector(gestureRecognizer:shouldRequireFailureOfGestureRecognizer:)] &&
++        [delegate gestureRecognizer: waiting shouldRequireFailureOfGestureRecognizer: prerequisite])
++        return YES;
++    delegate = [prerequisite delegate];
++    return [delegate respondsToSelector: @selector(gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:)] &&
++           [delegate gestureRecognizer: prerequisite shouldBeRequiredToFailByGestureRecognizer: waiting];
++}
++
++static BOOL LBStateRecognizes(NSGestureRecognizerState state) {
++    return state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged ||
++           state == NSGestureRecognizerStateEnded;
++}
++
++static BOOL LBPermitsSimultaneous(NSGestureRecognizer *first, NSGestureRecognizer *second) {
++    id<NSGestureRecognizerDelegate> delegate = [first delegate];
++    return [delegate respondsToSelector: @selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:)] &&
++           [delegate gestureRecognizer: first shouldRecognizeSimultaneouslyWithGestureRecognizer: second];
++}
++
++@implementation _LBGestureFailureContext
++- (instancetype) initWithRecognizers: (NSArray *) recognizers {
++    if (!(self = [super init])) return nil;
++    NSMutableArray *entries = [NSMutableArray array];
++    for (NSGestureRecognizer *recognizer in recognizers) {
++        if (![recognizer _lbParticipatesInPrimary]) continue;
++        _LBGestureFailureEntry *entry = [_LBGestureFailureEntry new];
++        entry->recognizer = [recognizer retain];
++        entry->requirements = [NSMutableIndexSet new];
++        [entries addObject: entry];
++        [entry release];
++    }
++    members = [entries copy];
++    BOOL needed = NO;
++    for (_LBGestureFailureEntry *entry in members) {
++        NSUInteger index = 0;
++        for (_LBGestureFailureEntry *other in members) {
++            if (other != entry && LBRequiresFailure(entry->recognizer, other->recognizer)) {
++                [entry->requirements addIndex: index];
++                needed = YES;
++                if (getenv("LB_MANUAL_TRACE"))
++                    fprintf(stderr, "LB_GESTURE_REQUIRE waiting=%s prerequisite=%s\n",
++                            object_getClassName(entry->recognizer), object_getClassName(other->recognizer));
++            }
++            index++;
++        }
++    }
++    if (!needed) {
++        [self release];
++        return nil;
++    }
++    active = YES;
++    for (_LBGestureFailureEntry *entry in members)
++        LBDelivery(entry->recognizer, YES)->failureContext = self;
++    return self;
++}
++
++- (_LBGestureFailureEntry *) entryForRecognizer: (NSGestureRecognizer *) recognizer {
++    for (_LBGestureFailureEntry *entry in members)
++        if (entry->recognizer == recognizer) return entry;
++    return nil;
++}
++
++- (BOOL) awaitsDiscreteRecognition: (NSGestureRecognizer *) recognizer {
++    _LBGestureFailureEntry *entry = [self entryForRecognizer: recognizer];
++    return active && entry && entry->waiting == NSGestureRecognizerStateEnded;
++}
++
++- (NSGestureRecognizerState) requestedStateForRecognizer: (NSGestureRecognizer *) recognizer {
++    _LBGestureFailureEntry *entry = [self entryForRecognizer: recognizer];
++    return active && entry ? entry->waiting : NSGestureRecognizerStatePossible;
++}
++
++- (BOOL) hasUnresolvedRecognizers {
++    for (_LBGestureFailureEntry *entry in members)
++        if (entry->result == LBUndecided) return YES;
++    return NO;
++}
++
++// A committed recognition defeats its dependents even if the recognizers
++// otherwise permit simultaneous recognition. Cancellation after Began does
++// not turn a successfully recognized gesture into a failed prerequisite.
++- (LBRecognitionResult) prerequisiteResult: (_LBGestureFailureEntry *) entry {
++    BOOL blocked = NO;
++    for (NSUInteger index = [entry->requirements firstIndex]; index != NSNotFound;
++         index = [entry->requirements indexGreaterThanIndex: index]) {
++        _LBGestureFailureEntry *other = [members objectAtIndex: index];
++        if (other->result == LBRecognized) return LBRecognized;
++        if (other->result == LBUndecided) blocked = YES;
++    }
++    return blocked ? LBUndecided : LBFailed;
++}
++
++- (void) applyState: (NSGestureRecognizerState) state toEntry: (_LBGestureFailureEntry *) entry {
++    NSGestureRecognizer *recognizer = entry->recognizer;
++    [recognizer _lbApplyState: state];
++    NSGestureRecognizerState actual = [recognizer _lbRawState];
++    if (!active || entry->result != LBUndecided) return;
++    if (LBStateRecognizes(actual)) {
++        entry->result = LBRecognized;
++        [entry clearRequest];
++        // Resolve ordinary recognition conflicts too, including a recognition
++        // made by a timer between two pointer messages.
++        for (_LBGestureFailureEntry *other in members) {
++            if (other == entry || other->result != LBUndecided || !active) continue;
++            NSGestureRecognizer *competitor = other->recognizer;
++            if ([recognizer canPreventGestureRecognizer: competitor] &&
++                [competitor canBePreventedByGestureRecognizer: recognizer] &&
++                !LBPermitsSimultaneous(recognizer, competitor) &&
++                !LBPermitsSimultaneous(competitor, recognizer)) {
++                [other clearRequest];
++                other->result = LBFailed;
++                [competitor _lbApplyState: NSGestureRecognizerStateFailed];
++                [competitor _resetIfFinished];
++            }
++        }
++    } else if (actual == NSGestureRecognizerStateFailed || actual == NSGestureRecognizerStateCancelled) {
++        entry->result = LBFailed;
++        [entry clearRequest];
++        _LBGestureDelivery *delivery = LBDelivery(recognizer, NO);
++        if (!delivery || !delivery->handlers)
++            [recognizer _resetIfFinished];
++    }
++}
++
++- (void) settle {
++    if (resolving || !active) return;
++    resolving = YES;
++    @try {
++        BOOL changed;
++        do {
++            changed = NO;
++            for (_LBGestureFailureEntry *entry in members) {
++                if (!active || entry->result != LBUndecided) continue;
++                LBRecognitionResult prerequisites = [self prerequisiteResult: entry];
++                if (prerequisites == LBRecognized) {
++                    [self applyState: NSGestureRecognizerStateFailed toEntry: entry];
++                    changed = YES;
++                } else if (prerequisites == LBFailed && entry->waiting != NSGestureRecognizerStatePossible) {
++                    NSGestureRecognizerState pending = entry->waiting;
++                    BOOL began = entry->requestedBegin;
++                    NSEvent *event = [entry->event retain];
++                    [entry clearRequest];
++                    [entry->recognizer _lbUseRecognitionEvent: event];
++                    [event release];
++                    if (began && pending != NSGestureRecognizerStateBegan)
++                        [self applyState: NSGestureRecognizerStateBegan toEntry: entry];
++                    if (!began || pending == NSGestureRecognizerStateBegan || entry->result == LBRecognized)
++                        [self applyState: pending toEntry: entry];
++                    changed = YES;
++                }
++            }
++        } while (changed && active);
++    } @finally {
++        resolving = NO;
++    }
++}
++
++- (void) requestState: (NSGestureRecognizerState) state forRecognizer: (NSGestureRecognizer *) recognizer {
++    _LBGestureFailureEntry *entry = [self entryForRecognizer: recognizer];
++    if (!active || !entry) {
++        [recognizer _lbApplyState: state];
++        return;
++    }
++    if (entry->result == LBFailed ||
++        (entry->result == LBRecognized && [recognizer _lbRawState] == NSGestureRecognizerStatePossible))
++        return;
++    if (entry->result == LBUndecided && LBStateRecognizes(state)) {
++        LBRecognitionResult prerequisites = [self prerequisiteResult: entry];
++        if (prerequisites == LBUndecided) {
++            entry->requestedBegin |= state == NSGestureRecognizerStateBegan ||
++                                     state == NSGestureRecognizerStateChanged;
++            entry->waiting = state;
++            NSEvent *event = [[recognizer _lbRecognitionEvent] retain];
++            [entry->event release];
++            entry->event = event;
++            return;
++        }
++        if (prerequisites == LBRecognized) state = NSGestureRecognizerStateFailed;
++    }
++    if (entry->result == LBUndecided && state == NSGestureRecognizerStateCancelled)
++        state = NSGestureRecognizerStateFailed;
++    [self applyState: state toEntry: entry];
++    [self settle];
++}
++
++- (void) invalidate {
++    if (!active) return;
++    active = NO;
++    for (_LBGestureFailureEntry *entry in members) {
++        _LBGestureDelivery *delivery = LBDelivery(entry->recognizer, NO);
++        if (delivery && delivery->failureContext == self)
++            delivery->failureContext = nil;
++        [entry clearRequest];
++    }
++}
++
++- (void) dealloc {
++    [self invalidate];
++    [members release];
++    [super dealloc];
++}
++@end
+ 
+ // Private. Darling has no force touch input, so the recognizer never fires.
+ @interface NSImmediateActionGestureRecognizer : NSGestureRecognizer {
+@@ -181,6 +520,14 @@
+ }
+ 
+ - (void) _setView: (NSView *) view {
++    if (_view != view) {
++        _LBGestureDelivery *delivery = LBDelivery(self, NO);
++        if (delivery && delivery->failureContext && _state == NSGestureRecognizerStatePossible) {
++            [self setState: NSGestureRecognizerStateFailed];
++            [self _resetIfFinished];
++        }
++        LBForgetStreams(self);
++    }
+     _view = view;
+ }
+ 
+@@ -189,36 +536,198 @@
+ }
+ 
+ - (void) setEnabled: (BOOL) enabled {
++    if (_enabled == enabled)
++        return;
+     _enabled = enabled;
+-    if (!enabled && (_state == NSGestureRecognizerStateBegan || _state == NSGestureRecognizerStateChanged))
++    if (!enabled) {
++        _LBGestureDelivery *delivery = LBDelivery(self, NO);
++        if (delivery && delivery->failureContext && _state == NSGestureRecognizerStatePossible)
++            [self setState: NSGestureRecognizerStateFailed];
++        LBForgetStreams(self);
++    }
++    // A pending pan or press can already own a start point or timer even
++    // though its threshold has not yet been reached.
++    if (!enabled && _state == NSGestureRecognizerStatePossible && _lastEvent != nil) {
++        switch ([_lastEvent type]) {
++        case NSEventTypeLeftMouseDown: case NSEventTypeLeftMouseDragged:
++        case NSEventTypeRightMouseDown: case NSEventTypeRightMouseDragged:
++        case NSEventTypeOtherMouseDown: case NSEventTypeOtherMouseDragged:
++            [self reset];
++            break;
++        default: break;
++        }
++        return;
++    }
++    if (!enabled && (_state == NSGestureRecognizerStateBegan || _state == NSGestureRecognizerStateChanged)) {
++        // LogicBridge (R587): another recognizer of the same press can take it over and switch this one off before its target has heard
++        // of anything (Remix FX: the view's own tracking and the dispatcher above it). Such a gesture never was: reported afterwards,
++        // its "began" and "cancelled" pressed the pad a second time and let it go at once, while the mouse was still down.
++        _LBGestureDelivery *delivery = LBDelivery(self, NO);
++        NSUInteger kept = NSNotFound, count = delivery ? [delivery->pending count] : 0;
++        for (NSUInteger i = 0; i < count; i++)
++            if (((_LBGestureTransition *) [delivery->pending objectAtIndex: i])->state == NSGestureRecognizerStateBegan)
++                kept = i;
+         [self setState: NSGestureRecognizerStateCancelled];
++        if (kept != NSNotFound && [delivery->pending count] > kept)
++            [delivery->pending removeObjectsInRange: NSMakeRange(kept, [delivery->pending count] - kept)];
++        if (kept != NSNotFound && ![delivery->pending count]) {
++            [delivery->pending release];
++            delivery->pending = nil;
++        }
++    }
+     if (!enabled)
+         [self _resetIfFinished];
+ }
+ 
++- (void) _lbDeliverGestureActions: (NSTimer *) timer {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (!delivery || (timer && timer != delivery->timer)) return;
++    [self retain];
++    [delivery->timer invalidate];
++    [delivery->timer release];
++    delivery->timer = nil;
++    @try {
++        if (delivery->handlers || delivery->draining || !delivery->pending) return;
++        // Detach first. A target may disable the recognizer in its action.
++        // Such a cancellation belongs to the next batch, never this iteration.
++        NSMutableArray *batch = delivery->pending;
++        delivery->pending = nil;
++        delivery->draining = YES;
++        @try {
++            for (_LBGestureTransition *transition in batch) {
++                delivery->presented = transition->state;
++                static int traceDelivery = -1;
++                if (traceDelivery < 0) traceDelivery = getenv("LB_MANUAL_TRACE") != NULL;
++                if (transition->state == NSGestureRecognizerStateBegan) delivery->reportedChange = NO;
++                if (traceDelivery && _lastEvent &&
++                    (transition->state != NSGestureRecognizerStateChanged || !delivery->reportedChange)) {
++                    delivery->reportedChange |= transition->state == NSGestureRecognizerStateChanged;
++                    fprintf(stderr, "LB_APP_ACTION w=%ld received=%.0f state=%ld target=%s action=%s delta=%.2f,%.2f\n",
++                            (long)[_lastEvent windowNumber], [_lastEvent timestamp] * 1e9,
++                            (long)transition->state, object_getClassName(transition->target),
++                            sel_getName(transition->action), (double)[_lastEvent deltaX], (double)[_lastEvent deltaY]);
++                }
++                [transition->target performSelector: transition->action withObject: self];
++            }
++        } @finally {
++            delivery->presented = NSGestureRecognizerStatePossible;
++            delivery->draining = NO;
++            [self _resetIfFinished];
++            [batch release];
++            LBArmDelivery(self, delivery);
++        }
++    } @finally {
++        [self release];
++    }
++}
++
++// Direct sendEvent: dispatch can outrun the timer. Deliver the prior event
++// before replacing _lastEvent or letting a subclass overwrite its samples.
++- (void) _lbBeginGestureEvent {
++    _LBGestureDelivery *delivery = LBDelivery(self, YES);
++    if (!delivery->handlers && !delivery->draining && delivery->pending)
++        [self _lbDeliverGestureActions: nil];
++    delivery->handlers++;
++}
++
++- (void) _lbEndGestureEvent {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    delivery->handlers--;
++    LBArmDelivery(self, delivery);
++}
++
+ - (NSGestureRecognizerState) state {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (delivery && delivery->presented != NSGestureRecognizerStatePossible)
++        return delivery->presented;
+     return _state;
+ }
+ 
+++ (id) _lbFailureContextForRecognizers: (NSArray *) recognizers {
++    return [[[_LBGestureFailureContext alloc] initWithRecognizers: recognizers] autorelease];
++}
++
++- (NSGestureRecognizerState) _lbRawState { return _state; }
++- (NSGestureRecognizerState) _lbTrackingState {
++    if (_state == NSGestureRecognizerStatePossible) {
++        _LBGestureDelivery *delivery = LBDelivery(self, NO);
++        if (delivery && delivery->failureContext)
++            return [delivery->failureContext requestedStateForRecognizer: self];
++    }
++    return _state;
++}
++- (NSEvent *) _lbRecognitionEvent { return _lastEvent; }
++- (void) _lbUseRecognitionEvent: (NSEvent *) event {
++    [event retain];
++    [_lastEvent release];
++    _lastEvent = event;
++}
++
+ - (void) setState: (NSGestureRecognizerState) state {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    _LBGestureFailureContext *context = delivery ? [delivery->failureContext retain] : nil;
++    if (context) {
++        @try {
++            [context requestState: state forRecognizer: self];
++        } @finally {
++            [context release];
++        }
++    } else {
++        [self _lbApplyState: state];
++    }
++}
++
++- (void) _lbApplyState: (NSGestureRecognizerState) state {
+     BOOL starting = _state == NSGestureRecognizerStatePossible &&
+                     (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateEnded);
+     if (starting && [_delegate respondsToSelector: @selector(gestureRecognizerShouldBegin:)] &&
+         ![_delegate gestureRecognizerShouldBegin: self])
+         state = NSGestureRecognizerStateFailed;
++    static int lbTraceMouse = -1;
++    if (lbTraceMouse < 0) lbTraceMouse = getenv("LB_MANUAL_TRACE") != NULL;
++    if (lbTraceMouse && _lastEvent && state != _state &&
++        ([_lastEvent type] == NSLeftMouseDown || [_lastEvent type] == NSLeftMouseDragged ||
++         [_lastEvent type] == NSLeftMouseUp)) {
++        fprintf(stderr, "LB_APP_GESTURE w=%ld received=%.0f view=%s recognizer=%s state=%ld->%ld action=%s target=%s pos=%.2f,%.2f delta=%.2f,%.2f flags=0x%lx\n",
++                (long)[_lastEvent windowNumber], [_lastEvent timestamp] * 1e9,
++                _view ? object_getClassName(_view) : "-", object_getClassName(self),
++                (long)_state, (long)state, _action ? sel_getName(_action) : "-",
++                _target ? object_getClassName(_target) : "-",
++                [_lastEvent locationInWindow].x, [_lastEvent locationInWindow].y,
++                (double)[_lastEvent deltaX], (double)[_lastEvent deltaY],
++                (unsigned long)[_lastEvent modifierFlags]);
++    }
++    if (state == NSGestureRecognizerStateCancelled || state == NSGestureRecognizerStateFailed ||
++        state == NSGestureRecognizerStateEnded)
++        LBForgetStreams(self);
+     _state = state;
+-    if (state != NSGestureRecognizerStatePossible && state != NSGestureRecognizerStateFailed && _action != NULL)
+-        [_target performSelector: _action withObject: self];
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (delivery) delivery->presented = NSGestureRecognizerStatePossible;
++    if (state != NSGestureRecognizerStatePossible && state != NSGestureRecognizerStateFailed &&
++        _action != NULL && _target != nil) {
++        if (!delivery) delivery = LBDelivery(self, YES);
++        _LBGestureTransition *transition = [_LBGestureTransition new];
++        transition->target = [_target retain];
++        transition->action = _action;
++        transition->state = state;
++        if (!delivery->pending) delivery->pending = [NSMutableArray new];
++        [delivery->pending addObject: transition];
++        [transition release];
++        LBArmDelivery(self, delivery);
++    }
+ }
+ 
+ - (void) reset {
++    LBForgetStreams(self);
+ }
+ 
+ - (void) _resetIfFinished {
+     if (_state == NSGestureRecognizerStateEnded || _state == NSGestureRecognizerStateCancelled ||
+         _state == NSGestureRecognizerStateFailed) {
++        _LBGestureDelivery *delivery = LBDelivery(self, NO);
++        if (delivery && (delivery->pending || delivery->draining)) return;
++        [self reset];
+         _state = NSGestureRecognizerStatePossible;
+-        [self reset];
+     }
+ }
+ 
+@@ -336,13 +845,94 @@
+     return view ? [view convertPoint: location fromView: nil] : location;
+ }
+ 
++// AppKit asks once at the beginning of a stream. A veto excludes the
++// recognizer from the rest of that stream, including delegate arbitration.
++- (BOOL) _lbAskForStream: (NSEvent *) event {
++    return _enabled && _state != NSGestureRecognizerStateFailed &&
++        (![_delegate respondsToSelector: @selector(gestureRecognizer:shouldAttemptToRecognizeWithEvent:)] ||
++         [_delegate gestureRecognizer: self shouldAttemptToRecognizeWithEvent: event]) && _enabled;
++}
++
++- (void) _lbPreparePrimaryPress: (NSEvent *) event {
++    _LBGestureDelivery *delivery = LBDelivery(self, YES);
++    delivery->primary = NO;
++    delivery->primary = [self _lbAskForStream: event];
++}
++
++- (BOOL) _lbParticipatesInPrimary {
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    return delivery && delivery->primary;
++}
++
++- (BOOL) _lbAdmitsEvent: (NSEvent *) event {
++    _LBGestureDelivery *delivery = LBDelivery(self, YES);
++    NSEventType type = [event type];
++    switch (type) {
++    case NSLeftMouseDown: case NSLeftMouseDragged: case NSLeftMouseUp: {
++        BOOL accepted = delivery->primary;
++        if (type == NSLeftMouseUp) delivery->primary = NO;
++        return accepted;
++    }
++    case NSRightMouseDown: case NSRightMouseDragged: case NSRightMouseUp:
++    case NSOtherMouseDown: case NSOtherMouseDragged: case NSOtherMouseUp: {
++        NSInteger button = (type == NSRightMouseDown || type == NSRightMouseDragged || type == NSRightMouseUp)
++            ? 1 : MAX(2, [event buttonNumber]);
++        if (type == NSRightMouseDown || type == NSOtherMouseDown) {
++            [delivery->otherButtons removeIndex: button];
++            if (![self _lbAskForStream: event]) return NO;
++            if (!delivery->otherButtons) delivery->otherButtons = [NSMutableIndexSet new];
++            [delivery->otherButtons addIndex: button];
++            return YES;
++        }
++        BOOL accepted = [delivery->otherButtons containsIndex: button];
++        if (type == NSRightMouseUp || type == NSOtherMouseUp)
++            [delivery->otherButtons removeIndex: button];
++        return accepted;
++    }
++    case NSEventTypeMagnify: case NSEventTypeRotate: {
++        // MayBegin and the following Began share a decision. A new Began
++        // also starts cleanly when the old view missed the final phase.
++        enum { Asked = 1, Accepted = 2, Tentative = 4 };
++        unsigned char *stream = type == NSEventTypeMagnify ? &delivery->magnify : &delivery->rotate;
++        NSEventPhase phase = [event phase];
++        if (phase == NSEventPhaseNone) {
++            *stream = 0;
++            return [self _lbAskForStream: event];
++        }
++        if ((phase & NSEventPhaseMayBegin) ||
++            ((phase & NSEventPhaseBegan) && !(*stream & Tentative))) {
++            *stream = Asked | ((phase & NSEventPhaseMayBegin) ? Tentative : 0);
++            if ([self _lbAskForStream: event] && (*stream & Asked)) *stream |= Accepted;
++        }
++        if (phase & NSEventPhaseBegan) *stream &= ~Tentative;
++        BOOL accepted = (*stream & Accepted) != 0;
++        if (phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) *stream = 0;
++        return accepted;
++    }
++    default:
++        return [self _lbAskForStream: event];
++    }
++}
++
+ // Called by NSWindow: returns NO when the recognizer does not take the event.
+ - (BOOL) _receiveEvent: (NSEvent *) event {
+-    if (!_enabled || _state == NSGestureRecognizerStateFailed)
+-        return NO;
+-    if ([_delegate respondsToSelector: @selector(gestureRecognizer:shouldAttemptToRecognizeWithEvent:)] &&
+-        ![_delegate gestureRecognizer: self shouldAttemptToRecognizeWithEvent: event])
+-        return NO;
++    BOOL available = _enabled && _state != NSGestureRecognizerStateFailed;
++    BOOL accepts = available && [self _lbAdmitsEvent: event];
++    // Distinguish a dormant recognizer, a delegate veto and a recognizer
++    // that accepted the event without changing state. Never re-call a delegate.
++    static int tracing = -1;
++    if (tracing < 0) tracing = getenv("LB_MANUAL_TRACE") != NULL;
++    if (tracing && ([event type] == NSLeftMouseDown || [event type] == NSLeftMouseUp)) {
++        fprintf(stderr, "LB_APP_ATTEMPT w=%ld received=%.0f type=%ld view=%s recognizer=%s state=%ld available=%d accepted=%d action=%s\n",
++                (long)[event windowNumber], [event timestamp] * 1e9, (long)[event type],
++                _view ? object_getClassName(_view) : "-", object_getClassName(self),
++                (long)_state, (int)available, (int)accepts, _action ? sel_getName(_action) : "-");
++    }
++    if (!accepts) return NO;
++    _LBGestureDelivery *delivery = LBDelivery(self, NO);
++    if (delivery && [delivery->failureContext awaitsDiscreteRecognition: self] &&
++        ([event type] == NSLeftMouseDragged || [event type] == NSLeftMouseUp))
++        return YES;
+     [event retain];
+     [_lastEvent release];
+     _lastEvent = event;
+@@ -377,7 +967,7 @@
+ - (void) otherMouseDragged: (NSEvent *) event {}
+ - (void) magnifyWithEvent: (NSEvent *) event {}
+ - (void) rotateWithEvent: (NSEvent *) event {}
+-- (void) mouseCancelled: (NSEvent *) event {}
++- (void) mouseCancelled: (NSEvent *) event { LBForgetStreams(self); }
+ - (void) keyDown: (NSEvent *) event {}
+ - (void) keyUp: (NSEvent *) event {}
+ - (void) flagsChanged: (NSEvent *) event {}

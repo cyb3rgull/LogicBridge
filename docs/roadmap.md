@@ -32,7 +32,6 @@
 
 ## Ideas, not decided
 
-- An updater for LogicBridge
 - Support for later versions of Logic Pro
 
 ## Not planned

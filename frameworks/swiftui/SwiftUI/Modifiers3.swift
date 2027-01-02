@@ -425,8 +425,7 @@ extension View {
         return self
     }
     public func symbolVariant(_ variant: SymbolVariants) -> some View {
-        if variant != .none { _unsupported("symbolVariant(_:) (symbols keep their own variant)") }
-        return self
+        modifier(_EnvironmentKeyTransformModifier<SymbolVariants>(keyPath: \.symbolVariants, transform: { $0.bits |= variant.bits }))
     }
 }
 

@@ -134,7 +134,7 @@ inline bool pictures(const wstring& dir, int language, float scale) {
 
 // ---------------------------------------------------------------- the window
 struct Window : seven::Counted<IDropTarget> {
-	HWND h = nullptr; State s; Painter p; Ref<ID2D1Factory1> d2d; std::unique_ptr<stage::Stage> rt; float scale = 1; engine::Choice choice = engine::standard(); std::unique_ptr<engine::Source> source; engine::Bundle windows{}; engine::Progress progress; std::thread worker; bool closing = false; wstring leaving; /* the folder to take away */ UINT64 mine = 0; Ref<ITaskbarList3> bar;
+	HWND h = nullptr; State s; Painter p; Ref<ID2D1Factory1> d2d; std::unique_ptr<stage::Stage> rt; float scale = 1; engine::Choice choice = engine::standard(); std::unique_ptr<engine::Source> source; engine::Bundle windows{}; engine::Progress progress; std::thread worker; bool closing = false, update = false /* started by the manager: installs at once, over the program that is there */; wstring leaving; /* the folder to take away */ UINT64 mine = 0; Ref<ITaskbarList3> bar;
 	static constexpr UINT kFound = WM_APP + 1, kFault = WM_APP + 2, kEnd = WM_APP + 3, kTake = WM_APP + 4; engine::Failure failure{engine::Fault::None, L""};
 	Window() : Counted(__uuidof(IDropTarget)) {}
 	const Words& words() const { return *kLanguages[s.language].words; }
@@ -152,7 +152,7 @@ struct Window : seven::Counted<IDropTarget> {
 	void join() { if (worker.joinable()) worker.join(); }
 	void place() { s.place = choice.target; s.space = engine::freeSpace(choice.target); if (source) s.need = source->bytes + mine; }
 	void install() {
-		join(); choice.desktop = s.desktop; choice.projects = s.projects; choice.language = kLanguages[s.language].logic; progress.stop = false; progress.done = 0; progress.phase = 0; s.share = 0; s.phase = 0; s.step = Step::Run; if (bar) bar->SetProgressState(h, TBPF_NORMAL);
+		join(); choice.desktop = s.desktop; choice.projects = s.projects; choice.language = kLanguages[s.language].logic; if (update) { if (const std::string l = engine::noted(choice.target, "language"); !l.empty()) choice.language = engine::wide(l); update = false; } progress.stop = false; progress.done = 0; progress.phase = 0; s.share = 0; s.phase = 0; s.step = Step::Run; if (bar) bar->SetProgressState(h, TBPF_NORMAL);
 		worker = std::thread([this] { (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); try { engine::install(*source, windows, choice, progress); PostMessageW(h, kEnd, 0, 0); } catch (const engine::Failure& f) { failure = f; PostMessageW(h, kFault, 0, 0); } catch (...) { failure = {engine::Fault::Write, L""}; PostMessageW(h, kFault, 0, 0); } CoUninitialize(); });
 	}
 	void remove() { // (the program was closed, or this ends with a word about it)
@@ -200,7 +200,7 @@ struct Window : seven::Counted<IDropTarget> {
 		case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, s.hover != None && s.hover != Close ? IDC_HAND : IDC_ARROW)); return TRUE; } break;
 		case WM_KEYDOWN: if (w == VK_TAB) tab(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); else if (w == VK_DOWN && s.list) tab(1); else if (w == VK_UP && s.list) tab(-1); else if (w == VK_RETURN || w == VK_SPACE) { if (s.keys && s.focus != None) { for (auto& b : p.buttons) if (b.id == s.focus) { act(s.focus); break; } } else if (w == VK_RETURN && s.step == Step::Ready) act(Install); else if (w == VK_RETURN && s.step == Step::Done) act(Open); else if (w == VK_RETURN && s.step == Step::Gone) act(Close); } else if (w == VK_ESCAPE) { if (s.list) s.list = false; else if (s.step == Step::Run) act(Cancel); } return 0;
 		case kTake: { std::unique_ptr<wstring> path((wstring*)l); take(*path); return 0; }
-		case kFound: join(); s.version = source->version; place(); s.step = Step::Ready; s.focus = None; return 0; case kFault: failed(); return 0; case kEnd: join(); if (bar) bar->SetProgressState(h, TBPF_NOPROGRESS); if (closing) { DestroyWindow(h); return 0; } s.share = 1; s.step = leaving.empty() ? Step::Done : Step::Gone; FlashWindow(h, TRUE); return 0;
+		case kFound: join(); s.version = source->version; place(); s.step = Step::Ready; s.focus = None; if (update) act(Install); return 0; case kFault: failed(); return 0; case kEnd: join(); if (bar) bar->SetProgressState(h, TBPF_NOPROGRESS); if (closing) { DestroyWindow(h); return 0; } s.share = 1; s.step = leaving.empty() ? Step::Done : Step::Gone; FlashWindow(h, TRUE); return 0;
 		case WM_DPICHANGED: { const RECT* r = (const RECT*)l; SetWindowPos(h, nullptr, r->left, r->top, 0, 0, SWP_NOSIZE | SWP_NOZORDER); fit(false); return 0; } case WM_CLOSE: close(); return 0; case WM_DESTROY: progress.stop = true; join(); RevokeDragDrop(h); PostQuitMessage(0); return 0;
 		}
 		return DefWindowProcW(h, m, w, l);

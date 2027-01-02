@@ -32,9 +32,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 	SetCurrentDirectoryW(t); if (dir.find(L"lpremove-") != std::wstring::npos) { std::wstring line = L"cmd.exe /d /c for /l %i in (1,1,30) do @(del /q \"" + me + L"\" 2>nul & if exist \"" + me + L"\" (ping -n 2 127.0.0.1 >nul) else (rd \"" + dir + L"\" 2>nul))"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, t, &si, &pi); }
 	OleUninitialize(); return r;
 #endif
-	if (n > 1 && a[1][0] == L'-') r = quiet(n, a);
+	const bool update = n > 3 && !wcscmp(a[1], L"--update"); // <folder of the program> <three switches: icon, the manager's icon, projects>: by the manager, over the Logic Pro that is installed there
+	if (n > 1 && a[1][0] == L'-' && !update) r = quiet(n, a);
 	else { // (a file dropped on the program itself comes as its argument)
 		HANDLE one = CreateMutexW(nullptr, TRUE, L"Local\\LogicBridge.Setup"); if (GetLastError() == ERROR_ALREADY_EXISTS) { if (HWND h = FindWindowW(L"LogicBridgeSetup", nullptr)) SetForegroundWindow(h); return 0; }
-		try { Library lib; const auto [b, size] = resource(IDR_WINDOWS); ui::Window w; r = w.show(n > 1 ? std::wstring(a[1]) : engine::carried(0), {b, size}); w.rt = {}; w.p.target(nullptr); } catch (const engine::Failure& f) { MessageBoxW(nullptr, f.detail.c_str(), L"LogicBridge", MB_ICONERROR); } CloseHandle(one); }
+		try { Library lib; const auto [b, size] = resource(IDR_WINDOWS); ui::Window w; if (update) { w.update = true; w.choice.target = a[2]; const std::wstring k = a[3]; w.s.desktop = k.size() > 0 && k[0] == L'1'; w.choice.manager = k.size() > 1 && k[1] == L'1'; w.s.projects = k.size() > 2 && k[2] == L'1'; } r = w.show(update ? std::wstring(a[2]) + L"\\Logic Pro.app" : n > 1 ? std::wstring(a[1]) : engine::carried(0), {b, size}); w.rt = {}; w.p.target(nullptr); } catch (const engine::Failure& f) { MessageBoxW(nullptr, f.detail.c_str(), L"LogicBridge", MB_ICONERROR); } CloseHandle(one); }
 	OleUninitialize(); return r;
 }

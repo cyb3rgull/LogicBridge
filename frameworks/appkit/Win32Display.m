@@ -1915,6 +1915,7 @@ extern uint64_t lbws_menu_create(uint32_t bar);
 extern void lbws_menu_reset(uint64_t menu);
 extern void lbws_menu_destroy(uint64_t menu);
 extern void lbws_menu_append(uint64_t menu, uint32_t ident, uint32_t flags, const char *utf8, uint64_t submenu);
+extern void lbws_menu_image(uint64_t menu, const uint32_t *pixels, uint32_t width, uint32_t height) __attribute__((weak_import)); // (of the entry appended last; premultiplied BGRA, device pixels)
 extern void lbws_window_set_menu(uint64_t window, uint64_t menu);
 extern uint32_t lbws_menu_popup(uint64_t window, uint64_t menu, double sx, double sy);
 extern void lbws_menu_ready(void);
@@ -2116,13 +2117,80 @@ static void LBAppendSearchLine(uint64_t handle, NSSearchField *field) {
     lbws_menu_append(handle, 0, 1, NULL, 0);
 }
 
+// The picture of an entry, as macOS shows it before the title: a template in the colour of the text, paler when the entry cannot be chosen.
+// Windows shows the picture in place of the check mark: where a menu has both, each picture brings a column for the mark (marked), with the
+// mark of this entry's state.
+static void LBAppendMenuImage(uint64_t handle, NSImage *image, BOOL disabled, BOOL marked, NSInteger state) {
+    NSSize size = [image size];
+    CGFloat column = marked ? 17 : 0;
+    size.width += column;
+    CGFloat scale = [[NSScreen mainScreen] backingScaleFactor];
+    double width = ceil(size.width * scale), height = ceil(size.height * scale);
+    if (lbws_menu_image == NULL || !(width >= 1 && height >= 1 && width <= 512 && height <= 512))
+        return;
+    size_t row = (size_t) width * 4;
+    NSMutableData *pixels = [NSMutableData dataWithLength: row * (size_t) height];
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate([pixels mutableBytes], width, height, 8, row, colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    if (context == NULL) {
+        CGColorSpaceRelease(colorSpace);
+        return;
+    }
+    CGContextScaleCTM(context, scale, scale);
+    NSRect all = NSMakeRect(column, 0, size.width - column, size.height);
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext: [NSGraphicsContext graphicsContextWithGraphicsPort: context flipped: NO]];
+    [image drawInRect: all fromRect: NSZeroRect operation: NSCompositeSourceOver fraction: 1.0];
+    [NSGraphicsContext restoreGraphicsState];
+    CGContextFlush(context);
+    CGContextRelease(context);
+    uint8_t *byte = [pixels mutableBytes];
+    BOOL mask = [image isTemplate];
+    for (size_t n = row * (size_t) height; n > 0; n -= 4, byte += 4) {
+        if (mask)
+            byte[0] = byte[1] = byte[2] = byte[3]; // (white, premultiplied: the menus are dark)
+    }
+    if (marked && state != NSOffState) {
+        CGFloat middle = size.height / 2;
+        context = CGBitmapContextCreate([pixels mutableBytes], width, height, 8, row, colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+        if (context != NULL) {
+            CGContextScaleCTM(context, scale, scale);
+            CGContextSetRGBStrokeColor(context, 1, 1, 1, 1);
+            CGContextSetLineWidth(context, 1.1);
+            CGContextMoveToPoint(context, 1.5, state == NSOnState ? middle - 0.5 : middle);
+            if (state == NSOnState)
+                CGContextAddLineToPoint(context, 4.5, middle - 3.5);
+            CGContextAddLineToPoint(context, state == NSOnState ? 11 : 9.5, state == NSOnState ? middle + 3.5 : middle);
+            CGContextStrokePath(context);
+            CGContextFlush(context);
+            CGContextRelease(context);
+        }
+    }
+    CGColorSpaceRelease(colorSpace);
+    byte = [pixels mutableBytes];
+    for (size_t n = row * (size_t) height; n > 0; n -= 4, byte += 4) {
+        if (disabled)
+            for (int c = 0; c < 4; c++)
+                byte[c] = byte[c] * 2 / 5;
+    }
+    lbws_menu_image(handle, [pixels bytes], width, height);
+}
+
 // Fills the native menu from the NSMenu as it is now. deep 1 updates and fills the submenus too (a pop-up tracked
 // while the main thread waits cannot be refreshed submenu by submenu); deep 2 fills them as they are, without
 // asking anyone (the menu bar: every submenu is refreshed again when it opens, this is what shows if the
 // application does not answer in time).
 static void LBFillNativeMenu(NSMenu *menu, uint64_t handle, BOOL bar, int deep) {
     lbws_menu_reset(handle);
+    static int traced = -1;
+    if (traced < 0) traced = getenv("LB_TRACE_MENU_ITEMS") != NULL;
+    BOOL marked = NO;
+    for (NSMenuItem *item in bar ? nil : [menu itemArray])
+        marked |= ![item isHidden] && [item image] != nil && [item state] != NSOffState;
     for (NSMenuItem *item in [menu itemArray]) {
+        if (traced && !bar && ![item isHidden] && ([item image] || [[item attributedTitle] length] || [item indentationLevel] || [item view] || [item state] == NSMixedState || [[item subtitle] length] || [item isSectionHeader] || [[item toolTip] length]))
+            NSLog(@"LB_MENUITEM \"%@\" / \"%@\" image=%@ text=%@ indent=%ld view=%@ state=%ld subtitle=%@ header=%d tip=%@ key=%@", [menu title], [item title], [item image] ? NSStringFromSize([[item image] size]) : nil,
+                  [[item attributedTitle] length] ? [[item attributedTitle] description] : nil, (long) [item indentationLevel], [item view], (long) [item state], [item subtitle], [item isSectionHeader], [item toolTip], [item keyEquivalent]);
         if ([item isHidden])
             continue;
         // An alternate item replaces its predecessor while its modifier keys are held; without them it is not shown.
@@ -2177,6 +2245,8 @@ static void LBFillNativeMenu(NSMenu *menu, uint64_t handle, BOOL bar, int deep) 
         if ([item state] == NSOnState)
             flags |= 4;
         lbws_menu_append(handle, LBIdentForItem(item), flags, [title UTF8String], sub);
+        if (!bar && [item image] != nil)
+            LBAppendMenuImage(handle, [item image], (flags & 2) != 0, marked, [item state]);
     }
 }
 

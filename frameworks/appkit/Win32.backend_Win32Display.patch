@@ -1094,12 +1094,13 @@
  
  - (void) beep {
      if (lbws_beep != NULL)
-@@ -1195,10 +1913,14 @@
+@@ -1195,10 +1913,15 @@
  // contents stay Logic's. LB_INWINDOW_MENU=1 brings back the bar drawn inside the window.
  extern uint64_t lbws_menu_create(uint32_t bar);
  extern void lbws_menu_reset(uint64_t menu);
 +extern void lbws_menu_destroy(uint64_t menu);
  extern void lbws_menu_append(uint64_t menu, uint32_t ident, uint32_t flags, const char *utf8, uint64_t submenu);
++extern void lbws_menu_image(uint64_t menu, const uint32_t *pixels, uint32_t width, uint32_t height) __attribute__((weak_import)); // (of the entry appended last; premultiplied BGRA, device pixels)
  extern void lbws_window_set_menu(uint64_t window, uint64_t menu);
  extern uint32_t lbws_menu_popup(uint64_t window, uint64_t menu, double sx, double sy);
  extern void lbws_menu_ready(void);
@@ -1109,7 +1110,7 @@
  extern void lbws_mouse_location(double *x, double *y);
  extern void (*LBHostMenuEventHandler)(uint32_t type, uint64_t menu, uint32_t ident);
  extern NSMenuItem *(*LBNativeTrackContextMenu)(NSMenu *menu, NSWindow *window);
-@@ -1236,8 +1958,35 @@
+@@ -1236,8 +1959,35 @@
      LBIdentByItem = [[NSMapTable weakToStrongObjectsMapTable] retain];
  }
  
@@ -1145,7 +1146,7 @@
      NSNumber *known = [LBNativeHandleByMenu objectForKey: menu];
      if (known != nil)
          return [known unsignedLongLongValue];
-@@ -1247,6 +1996,9 @@
+@@ -1247,6 +1997,9 @@
      NSNumber *number = [NSNumber numberWithUnsignedLongLong: handle];
      [LBNativeHandleByMenu setObject: number forKey: menu];
      [LBMenuByNativeHandle setObject: menu forKey: number];
@@ -1155,7 +1156,7 @@
      return handle;
  }
  
-@@ -1261,19 +2013,20 @@
+@@ -1261,19 +2014,20 @@
      return next;
  }
  
@@ -1181,7 +1182,7 @@
      NSString *name = nil;
      switch (c) {
      case '\r': case 0x03: name = @"Enter"; break;
-@@ -1298,8 +2051,69 @@
+@@ -1298,8 +2052,128 @@
          else
              name = [[NSString stringWithCharacters: &c length: 1] uppercaseString];
      }
@@ -1249,10 +1250,85 @@
 +    text = [@"\U0001F50D\uFE0E  " stringByAppendingString: [text stringByReplacingOccurrencesOfString: @"&" withString: @"&&"]];
 +    lbws_menu_append(handle, 0xFFFE, typed ? 0 : 2, [text UTF8String], 0);
 +    lbws_menu_append(handle, 0, 1, NULL, 0);
++}
++
++// The picture of an entry, as macOS shows it before the title: a template in the colour of the text, paler when the entry cannot be chosen.
++// Windows shows the picture in place of the check mark: where a menu has both, each picture brings a column for the mark (marked), with the
++// mark of this entry's state.
++static void LBAppendMenuImage(uint64_t handle, NSImage *image, BOOL disabled, BOOL marked, NSInteger state) {
++    NSSize size = [image size];
++    CGFloat column = marked ? 17 : 0;
++    size.width += column;
++    CGFloat scale = [[NSScreen mainScreen] backingScaleFactor];
++    double width = ceil(size.width * scale), height = ceil(size.height * scale);
++    if (lbws_menu_image == NULL || !(width >= 1 && height >= 1 && width <= 512 && height <= 512))
++        return;
++    size_t row = (size_t) width * 4;
++    NSMutableData *pixels = [NSMutableData dataWithLength: row * (size_t) height];
++    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++    CGContextRef context = CGBitmapContextCreate([pixels mutableBytes], width, height, 8, row, colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
++    if (context == NULL) {
++        CGColorSpaceRelease(colorSpace);
++        return;
++    }
++    CGContextScaleCTM(context, scale, scale);
++    NSRect all = NSMakeRect(column, 0, size.width - column, size.height);
++    [NSGraphicsContext saveGraphicsState];
++    [NSGraphicsContext setCurrentContext: [NSGraphicsContext graphicsContextWithGraphicsPort: context flipped: NO]];
++    [image drawInRect: all fromRect: NSZeroRect operation: NSCompositeSourceOver fraction: 1.0];
++    [NSGraphicsContext restoreGraphicsState];
++    CGContextFlush(context);
++    CGContextRelease(context);
++    uint8_t *byte = [pixels mutableBytes];
++    BOOL mask = [image isTemplate];
++    for (size_t n = row * (size_t) height; n > 0; n -= 4, byte += 4) {
++        if (mask)
++            byte[0] = byte[1] = byte[2] = byte[3]; // (white, premultiplied: the menus are dark)
++    }
++    if (marked && state != NSOffState) {
++        CGFloat middle = size.height / 2;
++        context = CGBitmapContextCreate([pixels mutableBytes], width, height, 8, row, colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
++        if (context != NULL) {
++            CGContextScaleCTM(context, scale, scale);
++            CGContextSetRGBStrokeColor(context, 1, 1, 1, 1);
++            CGContextSetLineWidth(context, 1.1);
++            CGContextMoveToPoint(context, 1.5, state == NSOnState ? middle - 0.5 : middle);
++            if (state == NSOnState)
++                CGContextAddLineToPoint(context, 4.5, middle - 3.5);
++            CGContextAddLineToPoint(context, state == NSOnState ? 11 : 9.5, state == NSOnState ? middle + 3.5 : middle);
++            CGContextStrokePath(context);
++            CGContextFlush(context);
++            CGContextRelease(context);
++        }
++    }
++    CGColorSpaceRelease(colorSpace);
++    byte = [pixels mutableBytes];
++    for (size_t n = row * (size_t) height; n > 0; n -= 4, byte += 4) {
++        if (disabled)
++            for (int c = 0; c < 4; c++)
++                byte[c] = byte[c] * 2 / 5;
++    }
++    lbws_menu_image(handle, [pixels bytes], width, height);
  }
  
  // Fills the native menu from the NSMenu as it is now. deep 1 updates and fills the submenus too (a pop-up tracked
-@@ -1320,6 +2134,13 @@
+@@ -1308,7 +2182,15 @@
+ // application does not answer in time).
+ static void LBFillNativeMenu(NSMenu *menu, uint64_t handle, BOOL bar, int deep) {
+     lbws_menu_reset(handle);
++    static int traced = -1;
++    if (traced < 0) traced = getenv("LB_TRACE_MENU_ITEMS") != NULL;
++    BOOL marked = NO;
++    for (NSMenuItem *item in bar ? nil : [menu itemArray])
++        marked |= ![item isHidden] && [item image] != nil && [item state] != NSOffState;
+     for (NSMenuItem *item in [menu itemArray]) {
++        if (traced && !bar && ![item isHidden] && ([item image] || [[item attributedTitle] length] || [item indentationLevel] || [item view] || [item state] == NSMixedState || [[item subtitle] length] || [item isSectionHeader] || [[item toolTip] length]))
++            NSLog(@"LB_MENUITEM \"%@\" / \"%@\" image=%@ text=%@ indent=%ld view=%@ state=%ld subtitle=%@ header=%d tip=%@ key=%@", [menu title], [item title], [item image] ? NSStringFromSize([[item image] size]) : nil,
++                  [[item attributedTitle] length] ? [[item attributedTitle] description] : nil, (long) [item indentationLevel], [item view], (long) [item state], [item subtitle], [item isSectionHeader], [item toolTip], [item keyEquivalent]);
+         if ([item isHidden])
+             continue;
+         // An alternate item replaces its predecessor while its modifier keys are held; without them it is not shown.
+@@ -1320,6 +2202,13 @@
              continue;
          }
          NSString *title = [item title] ?: @"";
@@ -1266,7 +1342,7 @@
          // The first item of the main menu is the application menu; macOS shows it under the application's name
          // whatever the item's own title is.
          if (bar && item == [menu itemAtIndex: 0]) {
-@@ -1337,6 +2158,8 @@
+@@ -1337,6 +2226,8 @@
          if (submenu != nil) {
              sub = LBNativeHandleForMenu(submenu, NO);
              flags |= 8;
@@ -1275,7 +1351,7 @@
              if (deep && sub != 0) {
                  if (deep == 1)
                      [submenu _updateWithoutSubmenus];
-@@ -1347,7 +2170,9 @@
+@@ -1347,11 +2238,15 @@
              if (keys != nil)
                  title = [NSString stringWithFormat: @"%@\t%@", title, keys];
          }
@@ -1286,7 +1362,13 @@
              flags |= 2;
          if ([item state] == NSOnState)
              flags |= 4;
-@@ -1369,18 +2194,41 @@
+         lbws_menu_append(handle, LBIdentForItem(item), flags, [title UTF8String], sub);
++        if (!bar && [item image] != nil)
++            LBAppendMenuImage(handle, [item image], (flags & 2) != 0, marked, [item state]);
+     }
+ }
+ 
+@@ -1369,18 +2264,41 @@
      if (mainMenu == nil || [mainMenu numberOfItems] == 0)
          return;
      LBNativeMenuTables();
@@ -1334,7 +1416,7 @@
          uint64_t host = [(Win32Window *) platform lb_hostHandle];
          if (host != 0)
              lbws_window_set_menu(host, LBNativeBar);
-@@ -1394,7 +2242,102 @@
+@@ -1394,7 +2312,102 @@
      dispatch_async_f(dispatch_get_main_queue(), NULL, LBNativeMenuSync);
  }
  
@@ -1437,7 +1519,7 @@
      LBNativeMenuTables();
      if (type == 14) { // about to open: refresh from the NSMenu, then let the host show it
          NSMenu *menu = [LBMenuByNativeHandle objectForKey: [NSNumber numberWithUnsignedLongLong: handle]];
-@@ -1414,13 +2357,7 @@
+@@ -1414,13 +2427,7 @@
              lbws_menu_ready();
          }
      } else if (type == 15) {
@@ -1452,7 +1534,7 @@
      }
  }
  
-@@ -1435,10 +2372,32 @@
+@@ -1435,10 +2442,32 @@
      uint64_t host = [(Win32Window *) platform lb_hostHandle];
      if (handle == 0 || host == 0)
          return (NSMenuItem *) [NSNull null];
@@ -1485,7 +1567,7 @@
      return ident != 0 ? [LBItemByIdent objectForKey: [NSNumber numberWithUnsignedInt: ident]] : nil;
  }
  
-@@ -1479,7 +2438,8 @@
+@@ -1479,7 +2508,8 @@
      }
      return start;
  }
@@ -1495,7 +1577,7 @@
  {
      Dl_info from; const char *image = "?"; unsigned long long offset = 0;
      if (caller != NULL && dladdr(caller, &from) != 0 && from.dli_fname != NULL) {
-@@ -1487,20 +2447,39 @@
+@@ -1487,20 +2517,39 @@
          image = slash > back ? slash + 1 : back != NULL ? back + 1 : from.dli_fname;
          offset = (unsigned long long)((uintptr_t)caller - (uintptr_t)from.dli_fbase);
      }

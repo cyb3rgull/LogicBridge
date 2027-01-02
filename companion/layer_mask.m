@@ -597,7 +597,7 @@ static void LBSetMask(id self, SEL cmd, id mask) {
             entry->next = sMasked;
             sMasked = entry;
             sMaskedCount++;
-            objc_setAssociatedObject(self, &kEntryKey, holder, OBJC_ASSOCIATION_RETAIN);
+            objc_setAssociatedObject(self, &kEntryKey, holder, OBJC_ASSOCIATION_RETAIN_NONATOMIC); // (an atomic one is handed out retained and autoreleased: the entry stayed in the list until the pool was emptied, after its layer was gone)
         }
         if (made != Nil && LBEntry(self) != NULL) object_setClass(self, made);
     }
@@ -670,6 +670,80 @@ static void LBCollectQuads(id self, SEL cmd, id quads, CGFloat scale, CGSize siz
     @finally { sRenderer = previous; sScale = previousScale; }
 }
 
+// ---- the shadow of a layer: what it covers with all in it (shadows.inc), and the shadow in a picture drawn by the software path
+static __thread id sShadeOf;       // the layer whose shape is being drawn: without its own shadow
+__attribute__((visibility("hidden"))) uint64_t LBTreeState(id layer) {
+    static uint64_t moving;
+    LBScan scan;
+    memset(&scan, 0, sizeof scan);
+    scan.hash = 11;
+    LBScanTree(layer, &scan, YES, 0);
+    if (scan.unsupported) return 0;
+    if (scan.animating) scan.hash = LBMix(scan.hash, ++moving);
+    scan.hash = LBMix(scan.hash, LBFlag(layer, "contentsAreFlipped"));
+    return scan.hash ? scan.hash : 1;
+}
+__attribute__((visibility("hidden"))) CGRect LBTreeExtent(id layer) { return LBExtent(layer, 0); }
+// `local` (in the layer's coordinates) in a bitmap of this size, its first row the top on screen, with an empty margin.
+__attribute__((visibility("hidden"))) CGContextRef LBTreePicture(id layer, double unit, CGRect local, long wide, long high, long margin) {
+    static id own;
+    BOOL flipped = LBFlag(layer, "contentsAreFlipped");
+    CGContextRef c = LBBitmap(wide, high);
+    if (c == NULL) return NULL;
+    id renderer = sRenderer;
+    if (renderer == nil) { // (only set while there are masks)
+        if (own == nil) own = MSG(id)(MSG(id)((id) objc_getClass("CARenderer"), SELN("alloc")), SELN("init"));
+        sRenderer = own; sScale = unit; sTarget = CGSizeMake(1e6, 1e6);
+    }
+    // the first row is at y = high: there lies the top, which is the least y of a layer whose coordinates run down
+    CGAffineTransform m = CGAffineTransformMake(unit, 0, 0, flipped ? -unit : unit, margin - local.origin.x * unit,
+                                                flipped ? high - margin + local.origin.y * unit : high - margin - CGRectGetMaxY(local) * unit);
+    id still = sStill, shade = sShadeOf;
+    sStill = sShadeOf = layer;
+    @try { LBDrawLayer(c, layer, CGAffineTransformConcat(CGAffineTransformInvert(LBPlacement(layer)), m), 1, flipped != LBFlag(layer, "isGeometryFlipped")); }
+    @finally { sStill = still; sShadeOf = shade; sRenderer = renderer; }
+    return c;
+}
+typedef void (*LBSoftImp)(id, SEL, id, double, CGFloat, signed char, CGContextRef, int);
+static LBSoftImp sSoft;
+static void LBSoftRender(id self, SEL cmd, id layer, double time, CGFloat opacity, signed char flipped, CGContextRef context, int depth) {
+    float shadow = layer != sShadeOf ? MSG(float)(layer, SELN("shadowOpacity")) : 0;
+    CGColorRef color = shadow > 0 ? (CGColorRef) LBObj(layer, "shadowColor") : NULL;
+    if (color == NULL || !(CGColorGetAlpha(color) > 0) || LBFlag(layer, "masksToBounds") || LBFlag(layer, "isHidden") || LBObj(layer, "mask") != nil || getenv("LB_NO_LAYER_SHADOWS")) {
+        sSoft(self, cmd, layer, time, opacity, flipped, context, depth);
+        return;
+    }
+    CGAffineTransform at = CGAffineTransformConcat(LBPlacement(layer), CGContextGetCTM(context));
+    CGSize offset = MSG(CGSize)(layer, SELN("shadowOffset"));
+    double unit = sqrt(fabs(at.a * at.d - at.b * at.c)), blur = 2 * LBNum(layer, "shadowRadius") * unit;
+    CGSize away = CGSizeMake(at.a * offset.width + at.c * offset.height, at.b * offset.width + at.d * offset.height);
+    CGColorRef shown = CGColorCreateCopyWithAlpha(color, CGColorGetAlpha(color) * fmin(1, shadow));
+    CGPathRef path = (CGPathRef) LBObj(layer, "shadowPath");
+    CGContextSaveGState(context);
+    if (path != NULL) { // (the shape is drawn far outside, only its shadow lies in the picture)
+        const CGFloat far = 30000;
+        CGRect bounds = LBRectOf(layer, "bounds");
+        CGContextConcatCTM(context, LBPlacement(layer));
+        CGContextTranslateCTM(context, -bounds.origin.x, -bounds.origin.y);
+        CGAffineTransform back = CGAffineTransformInvert(CGContextGetCTM(context));
+        CGContextTranslateCTM(context, back.a * -far, back.b * -far);
+        CGContextSetShadowWithColor(context, CGSizeMake(away.width + far, away.height), blur, shown);
+        CGContextSetAlpha(context, opacity * MSG(float)(layer, SELN("opacity")));
+        CGContextSetRGBFillColor(context, 0, 0, 0, 1);
+        CGContextAddPath(context, path);
+        CGContextFillPath(context);
+        CGContextRestoreGState(context);
+        sSoft(self, cmd, layer, time, opacity, flipped, context, depth);
+    } else {
+        CGContextSetShadowWithColor(context, away, blur, shown);
+        CGContextBeginTransparencyLayer(context, NULL);
+        sSoft(self, cmd, layer, time, opacity, flipped, context, depth);
+        CGContextEndTransparencyLayer(context);
+        CGContextRestoreGState(context);
+    }
+    CGColorRelease(shown);
+}
+
 // -[CALayer renderInContext:], which QuartzCore here did not have: the layer and its sublayers as they are shown now, in the
 // layer's own coordinates. Logic's kits make their drag pictures and textures with it.
 static void LBPrepareTree(id layer, int depth) {
@@ -716,6 +790,7 @@ __attribute__((constructor)) static void LBInstallLayerMasks(void) {
     sDamage = (LBDamageImp) method_setImplementation(damage, (IMP) LBMeasureDamage);
     sQuads = (LBQuadsImp) method_setImplementation(quads, (IMP) LBCollectQuads);
     sSetMask = method_setImplementation(setMask, (IMP) LBSetMask);
+    sSoft = (LBSoftImp) method_setImplementation(draw, (IMP) LBSoftRender);
     Method layout = class_getInstanceMethod(layer, SELN("layoutIfNeeded")), display = class_getInstanceMethod(layer, SELN("displayIfNeeded"));
     if (layout != NULL) sLayout = method_setImplementation(layout, (IMP) LBLayoutIfNeeded);
     if (display != NULL) sDisplay = method_setImplementation(display, (IMP) LBDisplayIfNeeded);

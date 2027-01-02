@@ -5,7 +5,7 @@
 #include <shobjidl.h>
 #include <propkey.h>
 namespace engine {
-struct Choice { wstring target, data, music, language; bool desktop = true, projects = true, shell = true; };
+struct Choice { wstring target, data, music, language; bool desktop = true, projects = true, shell = true, manager = true; /* (an update: whether its icon is still wanted) */ };
 constexpr const wchar_t* kRemove = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Logic Pro";
 constexpr const wchar_t* kOwn = L"Runtime\\installed.txt"; // the mark of a folder that this program made
 
@@ -128,7 +128,7 @@ inline Report install(Source& s, const Bundle& windows, const Choice& c, Progres
 	} catch (...) { removeTree(part); if (moved) MoveFileExW(raw(old).c_str(), raw(c.target).c_str(), 0); throw; }
 	const wstring exe = c.target + L"\\Logic Pro.exe";
 	if (c.shell) {
-		offer(known(FOLDERID_Programs), exe); if (c.desktop) offer(known(FOLDERID_Desktop), exe); offerManager(known(FOLDERID_Programs), c.target); if (c.desktop) offerManager(known(FOLDERID_Desktop), c.target);
+		offer(known(FOLDERID_Programs), exe); if (c.desktop) offer(known(FOLDERID_Desktop), exe); offerManager(known(FOLDERID_Programs), c.target); if (c.manager && (c.desktop || isFile(known(FOLDERID_Desktop) + kManagerLink))) offerManager(known(FOLDERID_Desktop), c.target);
 		setValue(kRemove, L"DisplayName", L"Logic Pro"); setValue(kRemove, L"DisplayVersion", s.version); setValue(kRemove, L"DisplayIcon", iconOf(exe) + L",0"); setValue(kRemove, L"InstallLocation", c.target); setValue(kRemove, L"UninstallString", L"\"" + c.target + L"\\Runtime\\Uninstall.exe\""); setValue(kRemove, L"QuietUninstallString", L"\"" + c.target + L"\\Runtime\\Uninstall.exe\" --quiet"); setValue(kRemove, L"NoModify", 1); setValue(kRemove, L"NoRepair", 1); setValue(kRemove, L"EstimatedSize", DWORD(p.total / 1024));
 		if (c.projects) run(L"\"" + exe + L"\" --integrate", c.target, 120000);
 		SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exe.c_str(), nullptr); SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr); // (Explorer draws its icons again)

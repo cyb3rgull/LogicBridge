@@ -2,6 +2,27 @@
 
 Internal revisions carry the letter R. Only the last ones are listed.
 
+## 0.585 (R587) · 2 January 2027
+
+Everything that Logic Pro wanted drawn and LogicBridge left out, Remix FX, and an updater.
+
+**Updates from inside the LogicBridge Manager**
+- The manager looks for a newer version on GitHub when it is opened. One click on *Download and install* loads the setup, compares it with the SHA-256 that GitHub names and installs it over your version. It uses the Logic Pro that is already installed, so there is nothing to drop in again. Sounds, settings, language and projects stay.
+- Nothing is downloaded without your click, and looking for updates can be switched off in the settings.
+
+**Remix FX (issue #4)**
+- With *Lock* off, a pad or slider works while you hold it, and the sound is dry again when you let go.
+- The glowing trail under the pointer is drawn.
+
+**Logic no longer stops**
+- Logic could crash while something with a soft edge was being dragged, for example a Remix FX slider. The version before had this fault too.
+
+**Drawn for the first time**
+- Shadows of controls, pictures and text, gradients without a named colour space, tiled pictures, pattern fills, outlined text, pictures with a masked colour, single round corners, pictures with a fixed edge.
+- The numbers in the circles of the Session Player editor.
+- The pictures of all 17 tools in the tool menus, with the check mark beside them.
+- Several symbols that were empty squares or missing.
+
 ## 0.584 (R584) · 1 January 2027
 
 The result of a long test run: every menu, every editor, every settings tab and almost every effect and instrument of Logic was opened and used, the editors were also clicked at random, and whole songs were built for hours.

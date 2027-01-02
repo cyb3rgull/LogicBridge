@@ -1086,9 +1086,42 @@ private func _sized(_ image: NSImage?, _ points: CGFloat) -> NSImage? {
     return image.perform(apply, with: configuration)?.takeUnretainedValue() as? NSImage ?? image
 }
 
+internal enum _SymbolVariantsKey: EnvironmentKey { static var defaultValue: SymbolVariants { .none } }
+extension EnvironmentValues {
+    public var symbolVariants: SymbolVariants {
+        get { self[_SymbolVariantsKey.self] }
+        set { self[_SymbolVariantsKey.self] = newValue }
+    }
+}
+
+/// R587: the symbol a name stands for under `symbolVariant(_:)`: "2" in `.circle.fill` is "2.circle.fill". A variant there is no symbol for leaves the name.
+private func _symbolName(_ name: String, _ variants: SymbolVariants) -> String {
+    if variants == .none { return name }
+    var parts = name.split(separator: ".").map(String.init)
+    var filled = variants.contains(.fill)
+    if parts.count > 1, parts.last == "fill" { parts.removeLast(); filled = true }
+    var shape: String? = variants.contains(.circle) ? "circle" : variants.contains(.square) ? "square" : variants.contains(.rectangle) ? "rectangle" : nil
+    if let last = parts.last, parts.count > 1, ["circle", "square", "rectangle"].contains(last) { shape = nil }
+    let slash = variants.contains(.slash) && !parts.contains("slash")
+    let base = parts.joined(separator: ".")
+    let known = NSSelectorFromString("_lbHasSystemSymbol:")
+    guard let method = class_getClassMethod(NSImage.self, known) else { return name }
+    typealias Known = @convention(c) (AnyClass, Selector, NSString) -> ObjCBool
+    let has = unsafeBitCast(method_getImplementation(method), to: Known.self)
+    for (s, f, l) in [(shape, filled, slash), (shape, false, slash), (nil, filled, slash), (shape, filled, false), (nil, filled, false)] {
+        let candidate = base + (l ? ".slash" : "") + (s.map { "." + $0 } ?? "") + (f ? ".fill" : "")
+        if has(NSImage.self, known, candidate as NSString).boolValue { return candidate }
+    }
+    return name
+}
+
 extension Image: _PrimitiveView {
     func _resolve(_ ctx: _Context) -> [_Element] {
-        guard let box = provider as? _ImageBox else { return [] }
+        guard var box = provider as? _ImageBox else { return [] }
+        if case .system(let name) = box.source, ctx.env.symbolVariants != .none {
+            let shown = _symbolName(name, ctx.env.symbolVariants)
+            if shown != name { let other = _ImageBox(.system(shown)); other.resizable = box.resizable; other.template = box.template; box = other }
+        }
         // A symbol that cannot be drawn still takes the space of a glyph of the current font.
         // R574: a symbol is as large as the font around it asks for, as on macOS. Before, each had the size for 13 points.
         var fallback = _zeroSize, points: CGFloat = 13, key = ""

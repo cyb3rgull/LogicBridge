@@ -345,6 +345,42 @@ static void drawTurnRightDown(NSRect box, CGFloat line) {
     arrowHead(box, line, 0.7, 0.1, 0, -1, 0.22);
 }
 
+// Two arrows pointing at a line between them.
+static void drawArrowsToLine(NSRect box, CGFloat line) {
+    strokeLine(box, line, 0.1, 0.5, 0.9, 0.5);
+    strokeLine(box, line, 0.5, 1, 0.5, 0.66);
+    arrowHead(box, line, 0.5, 0.64, 0, -1, 0.16);
+    strokeLine(box, line, 0.5, 0, 0.5, 0.34);
+    arrowHead(box, line, 0.5, 0.36, 0, 1, 0.16);
+}
+
+// Keys as a filled plate: the black ones and the gaps between the white ones are left out.
+static void drawPianoKeysInverse(NSRect box, CGFloat line) {
+    NSRect plate = part(box, 0, 0.1, 1, 0.9);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect: plate xRadius: line * 1.5 yRadius: line * 1.5];
+    CGFloat wide = NSWidth(plate), high = NSHeight(plate), gap = MAX(0.6, line * 0.6);
+    for (int i = 1; i <= 2; i++) {
+        CGFloat x = NSMinX(plate) + wide * i / 3;
+        [path appendBezierPathWithRect: NSMakeRect(x - wide * 0.09, NSMidY(plate) - high * 0.06, wide * 0.18, high * 0.48)];
+        [path appendBezierPathWithRect: NSMakeRect(x - gap / 2, NSMinY(plate) + line, gap, high * 0.44 - line)];
+    }
+    [path setWindingRule: NSEvenOddWindingRule];
+    [path fill];
+}
+
+// A dashed square with a question mark in it.
+static void drawQuestionSquareDashed(NSRect box, CGFloat line) {
+    drawSquareDashed(box, line);
+    NSBezierPath *mark = strokePath(line);
+    [mark moveToPoint: at(box, 0.37, 0.63)];
+    [mark curveToPoint: at(box, 0.5, 0.76) controlPoint1: at(box, 0.37, 0.71) controlPoint2: at(box, 0.43, 0.76)];
+    [mark curveToPoint: at(box, 0.63, 0.63) controlPoint1: at(box, 0.57, 0.76) controlPoint2: at(box, 0.63, 0.71)];
+    [mark curveToPoint: at(box, 0.5, 0.41) controlPoint1: at(box, 0.63, 0.53) controlPoint2: at(box, 0.5, 0.53)];
+    [mark stroke];
+    NSPoint dot = at(box, 0.5, 0.27);
+    [[NSBezierPath bezierPathWithOvalInRect: NSMakeRect(dot.x - line * 0.65, dot.y - line * 0.65, line * 1.3, line * 1.3)] fill];
+}
+
 // A circle (dashed when dotted) with an arrow up or down in it.
 static void drawCircleArrow(NSRect box, CGFloat line, int direction, BOOL dotted) {
     CGFloat side = MIN(NSWidth(box), NSHeight(box));
@@ -758,10 +794,13 @@ static const struct {
     { "appearance", drawAppearance },
     { "applewatch", drawWatch },
     { "archivebox", drawArchiveBox },
+    { "arrow.down.and.line.horizontal.and.arrow.up", drawArrowsToLine },
     { "arrow.down.circle", drawCircleArrowDown },
     { "arrow.down.circle.dotted", drawCircleArrowDownDotted },
     { "arrow.down.to.line", drawArrowToLine },
     { "arrow.left.arrow.right", drawArrowsLeftRight },
+    { "pianokeys.inverse", drawPianoKeysInverse },
+    { "questionmark.square.dashed", drawQuestionSquareDashed },
     { "arrow.left.arrow.right.square", drawArrowsLeftRightSquare },
     { "arrow.right.and.smalltarget", drawArrowToTarget },
     { "arrow.turn.down.left", drawTurnDownLeft },
@@ -1219,7 +1258,7 @@ static const struct { const char *name; uint32_t code; } laterSymbols[] = {
 // Symbols that got another name; the drawing stayed.
 static const struct { const char *from, *to; } renamedSymbols[] = {
     { "speaker.wave.1", "speaker.1" }, { "speaker.wave.2", "speaker.2" }, { "speaker.wave.3", "speaker.3" },
-    { "line.3.horizontal", "line.horizontal.3" }, { "text.document", "doc.text" }, { "document", "doc" }, { "metronome.fill", "metronome" },
+    { "line.3.horizontal", "line.horizontal.3" }, { "text.document", "doc.text" }, { "document", "doc" }, { "metronome.fill", "metronome" }, { "arrow.triangle.2.circlepath", "arrow.2.circlepath" },
 };
 
 static NSNumber *symbolCode(NSString *name) {

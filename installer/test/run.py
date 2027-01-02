@@ -15,6 +15,10 @@ def stamp(p): return sorted((os.path.join(a, f), os.stat(L(os.path.join(a, f))).
 os.makedirs(top, exist_ok=True)
 for src in ['good.dmg', 'raw.img', 'with image', 'folder', r'folder\Downloads\some folder\Logic Pro.app', 'stick']:
 	before = stamp(pk + '\\' + src); r, t, s = install(pk + '\\' + src); ok, why = whole() if r == 0 else (False, ''); check('installs ' + src, r == 0 and ok and not [d for d in os.listdir(top + r'\Programs') if d != 'Logic Pro'], f'{s:.1f} s {t} {why}'); check('  source untouched', before == stamp(pk + '\\' + src))
+own = top + r'\Programs\Logic Pro\Logic Pro.app'
+made = t
+for again in (1, 2): r, t, s = install(own); ok, why = whole() if r == 0 else (False, ''); check(f'an update takes the Logic Pro that is installed ({again})', r == 0 and ok and os.listdir(top + r'\Programs') == ['Logic Pro'], f'{s:.1f} s {t} {why}')
+r, t, s = install(own, '--stop-at', '60'); check('a cancelled update changes nothing', r == 15 and whole()[0] and os.listdir(top + r'\Programs') == ['Logic Pro'], t); t = made
 root = top + r'\Programs\Logic Pro\Runtime'; P = root + r'\prefix-objc4'; lines = [l.split('\t') for l in open(root + r'\links.txt', encoding='utf-8').read().split('\n') if l]
 check('links of the runtime', len(lines) >= 50 and all(os.path.samefile(L(root + '\\' + a), L(root + '\\' + b)) for a, b in lines), str(len(lines))); check('shaders and icons made on this computer', 'shaders 1 icons 1' in t and any(f.endswith('.hlsl') for _, _, fs in os.walk(root + r'\metal') for f in fs) and os.path.isfile(root + r'\icons\app.ico') and open(root + r'\icons\project.ico', 'rb').read(4) == b'\0\0\1\0', t)
 check('the helper is gone again', not os.path.exists(root + r'\tools')); user = [l for l in open(root + r'\installed.txt').read().split('\n') if l.startswith('user=')][0][5:]

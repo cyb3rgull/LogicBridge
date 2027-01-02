@@ -59,6 +59,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <Onyx2D/O2Surface.h>
 #import <QuartzCore/CALayerContext.h>
 #import <QuartzCore/CATransaction.h>
+#import <AppKit/NSShadow.h>
 #import <AppKit/NSLayoutAnchor.h>
 #import <QuartzCore/CADisplayLink.h>
 #import <Foundation/NSHashTable.h>
@@ -4310,6 +4311,28 @@ static inline void clearOwnedBackingLayerDelegate(NSView *self) {
     }
 }
 
+// LogicBridge: the shadow of a view is the shadow of its layer (it was only kept: no view that Logic gives one
+// showed it). The values go over as they are; a view without a shadow leaves alone what its layer was given.
+static void LBShadowToLayer(NSView *self) {
+    CALayer *layer = self->_layer;
+    NSShadow *shadow = NS_EXTRA(NSView, self)->_shadow;
+    if (layer == nil)
+        return;
+    NSColor *color = [shadow shadowColor];
+    [CATransaction begin];
+    [CATransaction setDisableActions: YES];
+    if (shadow == nil || color == nil) {
+        [layer setShadowOpacity: 0];
+    } else {
+        NSSize offset = [shadow shadowOffset];
+        [layer setShadowColor: [color CGColor]];
+        [layer setShadowOffset: CGSizeMake(offset.width, offset.height)];
+        [layer setShadowRadius: [shadow shadowBlurRadius]];
+        [layer setShadowOpacity: 1];
+    }
+    [CATransaction commit];
+}
+
 - (void) _createLayersInTreeIfNeeded {
     if (!NSViewLayersEnabled)
         return;
@@ -4325,6 +4348,8 @@ static inline void clearOwnedBackingLayerDelegate(NSView *self) {
             [_layer setMasksToBounds: YES];
         configureLayerGeometry(self);
         configureLayerMask(self);
+        if (NS_EXTRA(NSView, self)->_shadow != nil)
+            LBShadowToLayer(self);
     }
 
     [self _addLayerToSuperlayer];
@@ -4511,7 +4536,10 @@ static char NSViewPressureConfigurationKey;
 - (void) setShadow: (NSShadow *) shadow {
     shadow = [shadow copy];
     [NS_EXTRA(NSView, self)->_shadow release];
+    BOOL had = NS_EXTRA(NSView, self)->_shadow != nil;
     NS_EXTRA(NSView, self)->_shadow = shadow;
+    if (had || shadow != nil)
+        LBShadowToLayer(self);
 }
 
 - (BOOL) needsDisplay {

@@ -55,7 +55,7 @@ enum { LB_FIELDS(X) f_count };
 static ptrdiff_t sOffset[f_count];
 static Class sLayer, sTransformLayer, sSurface;
 static SEL sContentsSelector;
-typedef struct { Class cls; uint32_t asked; BOOL transform, ownContents, displays, live; } LBClass; // asked: the values the class is asked for, a bit each
+typedef struct { Class cls; uint32_t asked; BOOL transform, ownContents, displays, live, emits; } LBClass; // asked: the values the class is asked for, a bit each
 static LBClass sClasses[512];
 
 #define X(name, type, encoding, getter) static inline type I_##name(CALayer *l) { return *(type *) ((char *) (void *) l + sOffset[f_##name]); }
@@ -74,6 +74,7 @@ static BOOL overridden(Class cls, SEL getter) {
         (dladdr((const void *) class_getMethodImplementation(sLayer, getter), &quartz) && info.dli_fbase == quartz.dli_fbase)) return YES;
     return info.dli_fname == NULL || strncmp(info.dli_fname, "/System/", 8) == 0 || strncmp(info.dli_fname, "/usr/lib/", 9) == 0;
 }
+static BOOL emits(Class cls);
 static LBClass *classOf(CALayer *layer) {
     Class cls = object_getClass(layer);
     size_t at = ((uintptr_t) cls >> 4) * 0x9E3779B97F4A7C15ull >> 55;
@@ -89,6 +90,7 @@ static LBClass *classOf(CALayer *layer) {
         made.ownContents = class_getMethodImplementation(cls, sContentsSelector) != class_getMethodImplementation(sLayer, sContentsSelector);
         made.displays = class_getMethodImplementation(cls, @selector(displayIfNeeded)) != class_getMethodImplementation(sLayer, @selector(displayIfNeeded));
         made.live = made.asked != 0 || made.ownContents || made.displays; // answers for itself: looked at in every frame
+        made.emits = emits(cls);
         *c = made;
         return c;
     }
@@ -569,6 +571,10 @@ static BOOL moveOver(const LBRecord *known, CGAffineTransform parent, CGRect cli
     if (!known->whole) return NO;
     return CGRectIsNull(known->subtree) || CGRectIsEmpty(known->subtree) ? !CGRectIsNull(known->subtree) || known->count == 1 : CGRectContainsRect(CGRectInset(clip, -0.001, -0.001), moved(known->subtree, *x, *y));
 }
+#include "particles.inc"
+#include "shadows.inc"
+static BOOL emits(Class cls) { for (Class c = sEmitterLayer; c != Nil && cls != Nil; cls = class_getSuperclass(cls)) if (cls == c) return YES; return NO; }
+
 static unsigned sWhy[12]; // LB_DRAG_STATS: layers measured anew, and for what: marked by the one above, not known, live, moved, clip, touched
 __attribute__((visibility("hidden"))) void LBMeasureStats(char *to, int room) {
     snprintf(to, room, "layers %u forced %u unknown %u live %u moved %u clip %u touched %u scaled %u fraction %u cut %u", sWhy[0], sWhy[1], sWhy[2], sWhy[3], sWhy[4], sWhy[5], sWhy[6], sWhy[7], sWhy[8], sWhy[9]);
@@ -586,6 +592,28 @@ static CGRect measure(LBFastRenderState *s, CALayer *layer, CFTimeInterval time,
     CGRect covered = measureOne(s, layer, time, parentOpacity, parent, clip, damage, forced, depth, live);
     s->gain = outer;
     return covered;
+}
+static void noteUndrawn(CALayer *layer) {
+    static NSMutableSet *said;
+    if (said == nil) said = [[NSMutableSet alloc] init];
+    NSMutableString *what = [NSMutableString string];
+    if ([layer cornerRadius] > 0 && ([layer maskedCorners] & 15) != 15) [what appendFormat: @" corners(%lu)", (unsigned long) [layer maskedCorners]];
+    if (((float (*)(id, SEL)) objc_msgSend)(layer, @selector(shadowOpacity)) > 0 && [layer shadowColor] != NULL && CGColorGetAlpha([layer shadowColor]) > 0 && *(id *) ((char *) (void *) layer + sMask) != nil)
+        [what appendFormat: @" shadow(%.2f radius %g offset %g,%g%s%s)", ((float (*)(id, SEL)) objc_msgSend)(layer, @selector(shadowOpacity)), [layer shadowRadius], [layer shadowOffset].width, [layer shadowOffset].height, [layer shadowPath] ? " path" : "", [layer masksToBounds] ? " masked" : ""];
+    if ([(id) layer compositingFilter] != nil) [what appendFormat: @" compositing(%@)", [(id) layer compositingFilter]];
+    if ([[(id) layer backgroundFilters] count]) [what appendFormat: @" behind(%@)", [(id) layer backgroundFilters]];
+    if ([[(id) layer filters] count]) [what appendFormat: @" filters(%@)", [(id) layer filters]];
+    if ([NSStringFromClass([layer class]) isEqualToString: @"CAReplicatorLayer"]) [what appendString: @" replicator"];
+    if ([layer respondsToSelector: @selector(type)] && [layer respondsToSelector: @selector(startPoint)] && ![[(id) layer valueForKey: @"type"] isEqual: @"axial"]) [what appendFormat: @" gradient(%@)", [(id) layer valueForKey: @"type"]];
+    CATransform3D t = [layer transform];
+    if (t.m13 != 0 || t.m23 != 0 || t.m14 != 0 || t.m24 != 0 || t.m34 != 0) [what appendString: @" perspective"];
+    for (id key in [layer animationKeys]) { id each = [layer animationForKey: key]; if ([NSStringFromClass([each class]) hasPrefix: @"CATransition"]) [what appendFormat: @" transition(%@)", key]; }
+    if ([what length] == 0) return;
+    NSString *line = [NSString stringWithFormat: @"%s of %s in %s:%@", object_getClassName(layer), [layer delegate] ? object_getClassName([layer delegate]) : "-", [layer superlayer] && [[layer superlayer] delegate] ? object_getClassName([[layer superlayer] delegate]) : "-", what];
+    if ([said containsObject: line] || [said count] > 3000) return;
+    [said addObject: line];
+    CGSize size = [layer bounds].size;
+    fprintf(stderr, "LB_UNDRAWN %s %gx%g\n", [line UTF8String], size.width, size.height);
 }
 static CGRect measureOne(LBFastRenderState *s, CALayer *layer, CFTimeInterval time, CGFloat parentOpacity, CGAffineTransform parent, CGRect clip,
                          LBDamage *damage, BOOL forced, int depth, BOOL *live) {
@@ -633,6 +661,9 @@ static CGRect measureOne(LBFastRenderState *s, CALayer *layer, CFTimeInterval ti
         if (c->live || (I_animations(layer) != nil && [I_animations(layer) count] != 0)) *live = YES;
         return CGRectNull;
     }
+    static int undrawn = -1; // LB_TRACE_UNDRAWN=1: what a layer asks for that is not drawn here, once for each kind of layer
+    if (undrawn < 0) undrawn = getenv("LB_TRACE_UNDRAWN") != NULL;
+    if (undrawn) noteUndrawn(layer);
     BOOL lively = c->live || !p.still || *(id *) ((char *) (void *) layer + sMask) != nil || isLiveContents(I_contents(layer));
     CGAffineTransform m = p.m;
     CGRect entire = CGRectApplyAffineTransform(CGRectMake(0, 0, p.bounds.size.width, p.bounds.size.height), m), device = CGRectIntersection(entire, clip);
@@ -640,9 +671,27 @@ static CGRect measureOne(LBFastRenderState *s, CALayer *layer, CFTimeInterval ti
     BOOL masks = GET(masksToBounds, layer.masksToBounds) && !c->transform;
     NSArray *sublayers = GET(sublayers, layer.sublayers);
     NSUInteger count = [sublayers count];
+    BOOL particles = NO;
+    if (c->emits) {
+        CGRect reach;
+        particles = stepParticles(layer, time, !p.still, &reach);
+        if (particles) { lively = YES; sStartTimer(layer, @selector(_startContextTimer)); } // and the next picture
+        reach = CGRectIsNull(reach) ? reach : CGRectApplyAffineTransform(CGRectOffset(reach, -p.bounds.origin.x, -p.bounds.origin.y), m);
+        reach = CGRectIntersection(reach, masks ? device : clip);
+        BOOL bare = count == 0 && I_contents(layer) == nil && GET(backgroundColor, layer.backgroundColor) == NULL && GET(borderWidth, layer.borderWidth) <= 0;
+        device = bare ? reach : CGRectIsNull(reach) || CGRectIsEmpty(reach) ? device : CGRectUnion(device, reach);
+    }
+    LBShade shade;
+    BOOL shaded = !c->transform && shadeOf(layer, &p, time, masks, &shade);
+    if (shaded) {
+        CGRect reach = shadeReach(&shade, m), seen = CGRectIntersection(reach, clip);
+        if (!CGRectContainsRect(clip, reach)) uncut = NO;
+        device = CGRectIsNull(seen) || CGRectIsEmpty(seen) ? device : CGRectIsNull(device) || CGRectIsEmpty(device) ? seen : CGRectUnion(device, seen);
+    }
     CALayer *small[32], **children = sublayersOf(sublayers, count, small, 32);
 
     NSUInteger h = 0x7a1d;
+    if (shaded) h = shadeSignature(h, &shade);
     h = mix(h, (NSUInteger) GET(contents, layer.contents));
     h = mixFloat(h, p.opacity);
     h = mix(h, colorSignature(GET(backgroundColor, layer.backgroundColor)));
@@ -655,6 +704,7 @@ static CGRect measureOne(LBFastRenderState *s, CALayer *layer, CFTimeInterval ti
     h = mixFloat(h, GET(contentsScale, layer.contentsScale));
     CGRect part = GET(contentsRect, layer.contentsRect);
     h = mixFloat(mixFloat(mixFloat(mixFloat(h, part.origin.x), part.origin.y), part.size.width), part.size.height);
+    if (I_contents(layer) != nil) { part = [layer contentsCenter]; h = mixFloat(mixFloat(mixFloat(mixFloat(h, part.origin.x), part.origin.y), part.size.width), part.size.height); }
     h = mixFloat(mixFloat(mixFloat(mixFloat(h, m.a), m.b), m.c), m.d);
     h = mix(mix(h, (NSUInteger) GET(minificationFilter, layer.minificationFilter)), (NSUInteger) GET(magnificationFilter, layer.magnificationFilter));
     // A layer that covers its whole clip before and after a move keeps its rectangle: the place counts as well, where one can see it.
@@ -673,6 +723,7 @@ static CGRect measureOne(LBFastRenderState *s, CALayer *layer, CFTimeInterval ti
     h = mix(h, placed);
     if (s->gain != 1) h = mixFloat(h, s->gain);
     if (!p.still && [[layer animationKeys] count] > 0) h = mixFloat(h, time); // changes every frame
+    if (particles) h = mixFloat(h, time);
 
     LBRecord *old = recordAt(s->records, s->room, layer);
     BOOL known = old->layer != NULL;
@@ -1102,15 +1153,16 @@ static BOOL besideOf(LBPass *pass, CALayer *layer, id surface, const long shown[
 // Makes sure the GPU has the pixels of `image`; the id of its texture (0: none).
 // R559: what is copied for the GPU while the layers are listed is copied beside this thread; nothing draws into the bitmaps of views meanwhile (host: lb_gpu.hpp).
 static void copyLater(BOOL later) { if (sHooks != NULL && sHooks->upload != NULL) sHooks->upload(later, NULL, 0, 0, 0, 0, 0, 0, 0); }
-static uint64_t textureOf(LBPass *pass, CALayer *layer, id image) {
+static uint64_t textureFor(LBPass *pass, CALayer *layer, id image, id key);
+static uint64_t textureOf(LBPass *pass, CALayer *layer, id image) { return textureFor(pass, layer, image, [image isKindOfClass: sSurface] ? image : (id) layer); }
+static uint64_t textureFor(LBPass *pass, CALayer *layer, id image, id key) {
     if (sHooks->upload == NULL) return 0;
     size_t width = CGImageGetWidth((CGImageRef) image), height = CGImageGetHeight((CGImageRef) image);
     if (width == 0 || height == 0 || width > 16384 || height > 16384) return 0;
     LBFastRenderState *s = pass->state;
     BOOL surface = [image isKindOfClass: sSurface];
     uintptr_t version = surface ? [layer _lbContentsVersion] : 0;
-    // A view's backing surface has its own texture; any other picture uses one texture per layer.
-    id key = surface ? image : (id) layer;
+    // (key: a view's backing surface has its own texture, as the picture of a particle; any other picture uses one texture per layer.)
     LBGpuTextureEntryFast *entry = entryFor(s, key);
     BOOL fresh = entry->width != width || entry->height != height;
     if (!surface && !fresh && entry->image == image) return entry->id_;
@@ -1265,6 +1317,45 @@ static void listLayer(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL 
     listOne(pass, layer, parentOpacity, flipped, parent, clip, rclip, rclipRadius, depth);
     pass->gain = outer;
 }
+// The particles of a layer, as they were measured for this picture.
+static void listParticles(LBPass *pass, CALayer *layer, const LBGpuQuad *base, CGAffineTransform m, CGPoint origin, CGFloat opacity, BOOL flipped) {
+    LBParticles *p = objc_getAssociatedObject(layer, &sParticlesKey);
+    if (p == nil || p->count == 0) return;
+    NSString *mode = [(id) layer renderMode];
+    BOOL adds = [mode isEqualToString: @"additive"], youngest = [mode isEqualToString: @"oldestLast"];
+    double larger = off(layer, "scale");
+    static int trace = -1;
+    if (trace < 0) trace = getenv("LB_TRACE_PARTICLES") != NULL;
+    for (size_t n = 0; n < p->count; n++) {
+        const LBParticle *q = &p->at[youngest ? p->count - 1 - n : n];
+        const LBCell *c = &p->cells[q->cell];
+        double scale = MAX(0, q->scale) * larger, w = c->wide * scale, h = c->high * scale, a = MIN(1, MAX(0, q->color[3])) * opacity, cs = cos(q->angle), sn = sin(q->angle);
+        if (w < 0.01 || h < 0.01 || a <= 0) continue;
+        LBGpuQuad one = *base;
+        one.tex = textureFor(pass, layer, c->contents, c->contents);
+        if (one.tex == 0) continue;
+        one.uv[0] = CGRectGetMinX(c->part); one.uv[2] = CGRectGetMaxX(c->part);
+        one.uv[1] = flipped ? CGRectGetMinY(c->part) : 1 - CGRectGetMaxY(c->part); one.uv[3] = one.uv[1] + c->part.size.height;
+        double v = flipped ? h : -h, x = q->x - origin.x, y = q->y - origin.y; // (its first row is its top on screen)
+        CGPoint ex = CGPointMake(cs * w, sn * w), ey = CGPointMake(-sn * v, cs * v), o = CGPointApplyAffineTransform(CGPointMake(x - (ex.x + ey.x) / 2, y - (ex.y + ey.y) / 2), m);
+        place(&one, o, CGPointMake(m.a * ex.x + m.c * ex.y, m.b * ex.x + m.d * ex.y), CGPointMake(m.a * ey.x + m.c * ey.y, m.b * ey.x + m.d * ey.y));
+        for (int i = 0; i < 3; i++) one.color[i] = MIN(1, MAX(0, q->color[i])) * a;
+        one.color[3] = adds ? 0 : a;
+        if (trace && n == 0) fprintf(stderr, "LB_PARTICLES listed: %g,%g %gx%g colour %g,%g,%g,%g clip %g,%g,%g,%g texture %llx flags %x\n", one.m[4], one.m[5], one.m[0], one.m[3], one.color[0], one.color[1], one.color[2], one.color[3], one.clip[0], one.clip[1], one.clip[2], one.clip[3], (unsigned long long) one.tex, one.flags);
+        addQuad(pass, &one, 2, 0, 0, 0, 0);
+    }
+}
+#include "shadows.inc"
+// Which corners are round (maskedCorners) when it is not all of them: the rectangle reaches further where none is, so that the round ones there are out of
+// sight. (One round corner, or two beside each other. QUIRK: three, or two across, are drawn with all four round.)
+static CGRect roundedAt(CGRect r, NSUInteger corners, CGAffineTransform m, CGFloat radius) {
+    corners &= 15;
+    if (corners == 15 || corners == 0 || radius <= 0 || m.b != 0 || m.c != 0) return r;
+    BOOL right = m.a < 0, up = m.d < 0; // (1: least x and y, 2: most x least y, 4: least x most y, 8: most both)
+    BOOL lx = corners & 5, mx = corners & 10, ly = corners & 3, my = corners & 12;
+    CGFloat l = (right ? mx : lx) ? 0 : radius, h = (right ? lx : mx) ? 0 : radius, b = (up ? my : ly) ? 0 : radius, t = (up ? ly : my) ? 0 : radius;
+    return CGRectMake(r.origin.x - l, r.origin.y - b, r.size.width + l + h, r.size.height + b + t);
+}
 static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL flipped, CGAffineTransform parent, CGRect clip, CGRect rclip, CGFloat rclipRadius, int depth) {
     LBClass own = *classOf(layer), *c = &own; // (a copy: the table may change while the sublayers are walked)
     LBPlace p;
@@ -1338,6 +1429,12 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
     rectOut(clip, base.clip);
     if (rclipRadius > 0) { base.flags |= 4; rectOut(rclip, base.rclip); base.rclipRadius = rclipRadius; }
 
+    NSUInteger corners = GET(maskedCorners, layer.maskedCorners);
+    LBShade shade;
+    if (!c->transform && shadeOf(layer, &p, pass->time, masks, &shade)) {
+        CGRect reach = CGRectIntersection(shadeReach(&shade, m), clip);
+        if (!CGRectIsNull(reach) && !CGRectIsEmpty(reach)) listShade(pass, layer, &base, &shade, m, unit, radius / unit, opacity, flipped);
+    }
     if (!c->transform && near) {
         CGColorRef background = GET(backgroundColor, layer.backgroundColor);
         if (!p.still) background = LBAnimatedColor(layer, "backgroundColor", pass->time, background);
@@ -1348,7 +1445,7 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
             placeRect(&q, m, local);
             colorOut(background, opacity, q.color);
             q.uv[2] = q.uv[3] = 1;
-            if (radius > 0) { q.flags |= 2; rectOut(device, q.shape); q.shapeRadius = radius; }
+            if (radius > 0) { q.flags |= 2; rectOut(roundedAt(device, corners, m, radius), q.shape); q.shapeRadius = radius; }
             else if (m.b != 0 || m.c != 0) q.flags |= 8; // turned: smooth edges (lb_gpu.hpp)
             addQuad(pass, &q, 0, 0, 0, 0, 0);
         }
@@ -1427,7 +1524,7 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
                                isEqualToString: kCAFilterNearest]) q.flags |= 1;
                 place(&q, o, ex, ey);
                 q.color[0] = q.color[1] = q.color[2] = q.color[3] = opacity;
-                if (radius > 0 && masks) { q.flags |= 2; rectOut(device, q.shape); q.shapeRadius = radius; }
+                if (radius > 0 && masks) { q.flags |= 2; rectOut(roundedAt(device, corners, m, radius), q.shape); q.shapeRadius = radius; }
                 // The bitmap of a view being resized reaches beyond it (NSView's LBKeepResized): cut off at the layer's bounds, in whole pixels.
                 static int traceLarger = -1;
                 if (traceLarger < 0) traceLarger = getenv("LB_TRACE_RESIZE") != NULL;
@@ -1450,6 +1547,26 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
                         place(&each, CGPointMake(o.x + ex.x * l / wide + ey.x * t / high, o.y + ex.y * l / wide + ey.y * t / high), CGPointMake(ex.x * (r - l) / wide, ex.y * (r - l) / wide),
                               CGPointMake(ey.x * (b - t) / high, ey.y * (b - t) / high));
                         each.uv[0] = of[0][i][0] / had[0]; each.uv[2] = of[0][i][1] / had[0]; each.uv[1] = of[1][j][0] / had[1]; each.uv[3] = of[1][j][1] / had[1];
+                        addQuad(pass, &each, kind, rawX, rawY, 0, 0);
+                    }
+                } else if (!mostlyPlain && kind != 1 && !CGRectEqualToRect([layer contentsCenter], CGRectMake(0, 0, 1, 1))) {
+                    // contentsCenter: only the middle is stretched, the corners and what is beside them keep their size (they shrink if there is no room).
+                    CGRect center = CGRectIntersection([layer contentsCenter], CGRectMake(0, 0, 1, 1));
+                    if (CGRectIsNull(center)) center = CGRectMake(0, 0, 1, 1);
+                    double low = flipped ? center.origin.y : 1 - CGRectGetMaxY(center), of[2][4] = {{0, center.origin.x, CGRectGetMaxX(center), 1}, {0, low, low + center.size.height, 1}}, at[2][4];
+                    for (int axis = 0; axis < 2; axis++) {
+                        double had = axis ? partSize.height : partSize.width, has = axis ? rect.size.height : rect.size.width;
+                        double first = of[axis][1] * had / has, last = (1 - of[axis][2]) * had / has, both = first + last;
+                        if (both > 1) { first /= both; last /= both; }
+                        at[axis][0] = 0; at[axis][1] = first; at[axis][2] = 1 - last; at[axis][3] = 1;
+                    }
+                    for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+                        const double l = at[0][i], r = at[0][i + 1], t = at[1][j], b = at[1][j + 1];
+                        if (r - l < 1e-6 || b - t < 1e-6) continue;
+                        LBGpuQuad each = q;
+                        place(&each, CGPointMake(o.x + ex.x * l + ey.x * t, o.y + ex.y * l + ey.y * t), CGPointMake(ex.x * (r - l), ex.y * (r - l)), CGPointMake(ey.x * (b - t), ey.y * (b - t)));
+                        each.uv[0] = q.uv[0] + (q.uv[2] - q.uv[0]) * of[0][i]; each.uv[2] = q.uv[0] + (q.uv[2] - q.uv[0]) * of[0][i + 1];
+                        each.uv[1] = q.uv[1] + (q.uv[3] - q.uv[1]) * of[1][j]; each.uv[3] = q.uv[1] + (q.uv[3] - q.uv[1]) * of[1][j + 1];
                         addQuad(pass, &each, kind, rawX, rawY, 0, 0);
                     }
                 } else if (!mostlyPlain) addQuad(pass, &q, kind, rawX, rawY, 0, 0);
@@ -1508,12 +1625,17 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
         }
     }
 
+    if (c->emits) {
+        LBGpuQuad each = base;
+        if (masks) { rectOut(visible, each.clip); if (radius > 0) { each.flags |= 4; rectOut(device, each.rclip); each.rclipRadius = radius; } }
+        listParticles(pass, layer, &each, m, p.bounds.origin, opacity, flipped);
+    }
     NSArray *sublayers = GET(sublayers, layer.sublayers);
     NSUInteger count = [sublayers count];
     if (count && (inside || !masks)) {
         [sublayers retain]; // an image drawn by code below may give the layer other ones
         CGAffineTransform sub = sublayerPlace(layer, c, &p);
-        CGRect childClip = masks ? visible : clip, childRclip = masks && radius > 0 ? device : rclip;
+        CGRect childClip = masks ? visible : clip, childRclip = masks && radius > 0 ? roundedAt(device, corners, m, radius) : rclip;
         CGFloat childRadius = masks && radius > 0 ? radius : rclipRadius;
         CALayer *small[32], **children = sublayersOf(sublayers, count, small, 32);
         // Back to front by zPosition, in their own order where that is equal (moved in place: almost always they are in order).
@@ -1548,7 +1670,19 @@ static void listOne(LBPass *pass, CALayer *layer, CGFloat parentOpacity, BOOL fl
         rectOut(device, q.shape);
         q.shapeRadius = radius;
         q.border = borderWidth * unit;
-        addQuad(pass, &q, 0, 0, 0, 0, 0);
+        if (radius > 0 && corners != 15 && m.b == 0 && m.c == 0) { // a quarter for each corner, round or not
+            CGFloat mx = onPixel(CGRectGetMidX(device)), my = onPixel(CGRectGetMidY(device));
+            for (int i = 0; i < 4; i++) {
+                LBGpuQuad each = q;
+                BOOL high = i & 1, top = i & 2;
+                CGRect part = CGRectMake(high ? mx : mx - 32768, top ? my : my - 32768, 32768, 32768);
+                part = CGRectIntersection(part, clip);
+                if (CGRectIsNull(part) || CGRectIsEmpty(part)) continue;
+                rectOut(part, each.clip);
+                if (!(corners & 1u << ((high != (m.a < 0)) + 2 * (top != (m.d < 0))))) each.shapeRadius = 0;
+                addQuad(pass, &each, 2, 0, 0, 0, 0);
+            }
+        } else addQuad(pass, &q, 0, 0, 0, 0, 0);
     }
     LB_LISTED();
 }
@@ -1684,5 +1818,6 @@ __attribute__((constructor)) static void LBInstallFastRender(void) {
     sOldQuads = (__typeof__(sOldQuads)) method_setImplementation(list, (IMP) gpuQuads);
     method_setImplementation(damage, (IMP) softDamage);
     sInstalled = YES;
+    installParticles();
     if (getenv("LB_NO_SHAPE_QUADS") == NULL) sShapeLayer = objc_getClass("CAShapeLayer");
 }

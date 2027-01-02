@@ -95,7 +95,8 @@ Das Setup installiert ein zweites Programm mit eigenem Symbol auf dem Desktop.
 
 - **Plug-ins:** `.dmg`, `.pkg`, `.zip` oder `.component` in das Fenster ziehen. Der Manager installiert die Audio Units darin, prüft jede einzelne und sagt klar, ob sie funktioniert.
 - **Protokoll:** Aufzeichnung starten, den Fehler nachstellen, den Moment mit *Strg+Alt+M* markieren. Heraus kommt eine ZIP-Datei für den Fehlerbericht. Namen, Pfade und Adressen werden vorher entfernt, und nichts wird von selbst verschickt.
-- **Einstellungen:** Sprache, Verknüpfungen, Dateityp `.logicx`, Ordner und Updates.
+- **Einstellungen:** Sprache, Verknüpfungen, Dateityp `.logicx` und Ordner.
+- **Updates:** Der Manager sieht beim Öffnen auf GitHub nach einer neueren Version (abschaltbar). Ein Klick lädt sie, prüft ihre SHA-256 und installiert sie über deine Version.
 
 Plug-ins nur für Apple-Prozessoren laufen nicht, und Kopierschutz wie iLok wird nicht umgangen.
 

@@ -117,7 +117,8 @@ The setup installs a second program with its own icon on the desktop.
 
 - **Plug-ins:** drop a `.dmg`, `.pkg`, `.zip` or `.component` into the window. The manager installs the Audio Units in it, tests each one and says plainly whether it works.
 - **Log:** record while you reproduce a fault, mark the moment with *Ctrl+Alt+M* and get one zip file for a bug report. Names, paths and addresses are removed first, and nothing is sent by itself.
-- **Settings:** language, shortcuts, the `.logicx` file type, folders and updates.
+- **Settings:** language, shortcuts, the `.logicx` file type and folders.
+- **Updates:** the manager looks on GitHub for a newer version when it is opened (this can be switched off). One click downloads it, checks its SHA-256 and installs it over your version.
 
 Plug-ins made only for Apple processors do not run, and copy protection such as iLok is not bypassed.
 

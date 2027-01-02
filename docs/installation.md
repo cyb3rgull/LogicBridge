@@ -72,7 +72,9 @@ LogicBridge contains no fonts of Apple. [Inter](https://github.com/rsms/inter), 
 
 ## Updating
 
-Close Logic and run the newer setup. It installs over the old version. Sounds, settings and projects stay.
+From 0.585 on, open the **LogicBridge Manager**. It looks for a newer version on GitHub and shows a dot at *Settings*. *Download and install* loads the setup, compares it with the SHA-256 that GitHub names and installs it over your version, with the Logic Pro that is already there. Close Logic first. Only the question for the newest version goes to GitHub; you can switch it off in the settings.
+
+You can also run a newer setup by hand. It installs over the old version. Either way, sounds, settings and projects stay.
 
 ## Removing
 

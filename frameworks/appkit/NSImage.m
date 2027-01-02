@@ -2636,6 +2636,11 @@ static NSImage *LBSymbolInColor(NSImage *shape, NSColor *color) {
     return shape;
 }
 
+// LogicBridge: whether there is a drawing for the name (SwiftUI's symbolVariant asks before it takes another one).
++ (BOOL) _lbHasSystemSymbol: (NSString *) name {
+    return [name length] > 0 && (NSImageSymbolHasGlyph(name) || NSImageSymbolFontSize(name, 13.0, NULL));
+}
+
 // Darling does not ship SF Symbols artwork (it is Apple's proprietary asset
 // catalog). A few symbols that apps commonly use have simple drawings of our
 // own (NSImageSymbolGlyphs.m), sized like a symbol at the configured point
@@ -2662,6 +2667,13 @@ static NSImage *LBSymbolInColor(NSImage *shape, NSColor *color) {
         symbolPoints *= 1.3;
     BOOL fromFont = NSImageSymbolFontSize(name, symbolPoints, &fontSize);
     if (!hasGlyph && !fromFont) {
+        // A name no symbol can have ("Tools/sinus": a symbol's name is small letters, digits and dots) is nil as on macOS:
+        // Logic asks for the system symbol first and takes the picture of its own catalog when there is none.
+        for (NSUInteger i = 0; i < [name length]; i++) {
+            unichar c = [name characterAtIndex: i];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.'))
+                return nil;
+        }
         static NSMutableSet *reported = nil;
         @synchronized(self) {
             if (reported == nil)

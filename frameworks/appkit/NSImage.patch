@@ -106,7 +106,7 @@
                      if (width * height <= 16 * 1024 * 1024 / 4 &&
                          NS_EXTRA(NSImage, self)->_cacheMode != NSImageCacheNever &&
                          [NSGraphicsContext currentContext] != nil) {
-@@ -2563,6 +2612,28 @@
+@@ -2563,6 +2612,33 @@
      description = [description copy];
      [NS_EXTRA(NSImage, self)->_accessibilityDescription release];
      NS_EXTRA(NSImage, self)->_accessibilityDescription = description;
@@ -132,10 +132,29 @@
 +    }
 +#endif
 +    return shape;
++}
++
++// LogicBridge: whether there is a drawing for the name (SwiftUI's symbolVariant asks before it takes another one).
+++ (BOOL) _lbHasSystemSymbol: (NSString *) name {
++    return [name length] > 0 && (NSImageSymbolHasGlyph(name) || NSImageSymbolFontSize(name, 13.0, NULL));
  }
  
  // Darling does not ship SF Symbols artwork (it is Apple's proprietary asset
-@@ -2632,6 +2703,7 @@
+@@ -2591,6 +2667,13 @@
+         symbolPoints *= 1.3;
+     BOOL fromFont = NSImageSymbolFontSize(name, symbolPoints, &fontSize);
+     if (!hasGlyph && !fromFont) {
++        // A name no symbol can have ("Tools/sinus": a symbol's name is small letters, digits and dots) is nil as on macOS:
++        // Logic asks for the system symbol first and takes the picture of its own catalog when there is none.
++        for (NSUInteger i = 0; i < [name length]; i++) {
++            unichar c = [name characterAtIndex: i];
++            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.'))
++                return nil;
++        }
+         static NSMutableSet *reported = nil;
+         @synchronized(self) {
+             if (reported == nil)
+@@ -2632,6 +2715,7 @@
      [image unlockFocus];
  #endif /* __BLOCKS__ */
      [image setTemplate: YES];
@@ -143,7 +162,7 @@
      [image setAccessibilityDescription: description];
      NS_EXTRA(NSImage, image)->_symbolConfiguration = [configuration retain];
      NS_EXTRA(NSImage, image)->_symbolName = [glyph copy];
-@@ -2709,6 +2781,14 @@
+@@ -2709,6 +2793,14 @@
      // configuration of any other kind does not change its size.
      // Test: tests/appkit-nsimage-symbol-name-catalog-actool.m
      NSAssetCatalog *source = NS_EXTRA(NSImage, self)->_catalogSymbolSource;
@@ -158,7 +177,7 @@
      if (source != nil) {
          CGFloat pointSize = [configuration _requestedPointSize];
          if (pointSize <= 0 && [configuration _requestedTextStyle] != nil)
-@@ -2718,6 +2798,11 @@
+@@ -2718,6 +2810,11 @@
                                             weight: [configuration _requestedWeight]
                                              scale: [configuration _requestedScale]];
          if (image != nil) {
@@ -170,7 +189,7 @@
              [NS_EXTRA(NSImage, image)->_symbolConfiguration release];
              NS_EXTRA(NSImage, image)->_symbolConfiguration =
                      [(configuration != nil ? configuration : [NSImageSymbolConfiguration configurationWithScale: 0]) retain];
-@@ -2799,9 +2884,18 @@
+@@ -2799,9 +2896,18 @@
  
  + (instancetype) configurationWithHierarchicalColor: (NSColor *) color {
      NSImageSymbolConfiguration *result = [[[self alloc] init] autorelease];
